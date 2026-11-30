@@ -51,6 +51,21 @@ class TransportSequencePipeline extends OperationsSequencePipeline
         return ['Transport Recommendation Agent', 'agt_transport_recommender'];
     }
 
+    protected function actionIdentity(): array
+    {
+        return ['Transport Action Agent', 'agt_transport_action'];
+    }
+
+    /** A notice for the transport in-charge. A draft: it is not sent and no assignment is changed. */
+    protected function draftFor(array $rec, array $state): ?string
+    {
+        if (! in_array($rec['kind'], ['rebalance_bus', 'over_capacity'], true)) {
+            return null;
+        }
+
+        return 'Notice to the transport in-charge (draft, not sent): ' . $rec['headline'] . '. ' . ($rec['detail'] ?? '') . ' Please review the assignment and confirm the change in the Transport module.';
+    }
+
     protected function summaryIdentity(): array
     {
         return ['Transport Summary Agent', 'agt_transport_summary'];

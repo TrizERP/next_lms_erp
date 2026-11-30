@@ -176,6 +176,56 @@ class ModuleAgentPipelineController extends AiController
         }
     }
 
+    /**
+     * The action ledger of an Admission / Transport / Inventory pipeline: everything its Action Agent completed or prepared,
+     * newest first, with the status of each and who decided it. Read by the dashboard and the Run Log.
+     */
+    public function actions(Request $request, string $module): JsonResponse
+    {
+        try {
+            [$pipeline, $scope] = $this->resolve($request, $module, false);
+            $ledger = $this->ledgerFor($pipeline);
+            $all = $ledger->current($pipeline->auditModule(), $scope->selectedInstituteId);
+            $status = (string) $request->input('status', '');
+            $rows = array_values(array_filter($all, fn ($a) => $status === '' || ($a['status'] ?? '') === $status));
+            usort($rows, fn ($a, $b) => strcmp((string) ($b['_at'] ?? ''), (string) ($a['_at'] ?? '')));
+
+            return $this->success(ucfirst($module) . ' actions loaded.', [
+                'module' => $module,
+                'counts' => $ledger->counts($all),
+                'actions' => array_map(fn ($a) => $ledger->stripMeta($a) + ['history' => $a['history'] ?? [], 'first_seen' => $a['first_seen'] ?? null, 'updated_at' => $a['_at'] ?? null], array_slice($rows, 0, min(500, max(1, (int) $request->input('limit', 200))))),
+            ]);
+        } catch (Throwable $e) {
+            return $this->handle($e);
+        }
+    }
+
+    /** An administrator approves or rejects ONE pending action. The agent never does this for them. */
+    public function decideAction(Request $request, string $module): JsonResponse
+    {
+        try {
+            [$pipeline, $scope] = $this->resolve($request, $module, true, true);
+            $request->validate(['action_id' => 'required|string|size:20', 'decision' => 'required|in:approve,reject', 'note' => 'nullable|string|max:500']);
+            $result = $this->ledgerFor($pipeline)->decide($pipeline->auditModule(), $scope, $scope->selectedInstituteId, (string) $request->input('action_id'), (string) $request->input('decision'), (string) $request->input('note', ''));
+            if (! $result['ok']) {
+                return $this->failure($result['error'], 422);
+            }
+
+            return $this->success($request->input('decision') === 'approve' ? 'Action approved and released to the person responsible. No record was changed.' : 'Action rejected. Nothing will be done.', ['action' => $result['action']]);
+        } catch (Throwable $e) {
+            return $this->handle($e);
+        }
+    }
+
+    private function ledgerFor(ModuleAgentPipeline $pipeline): \App\Services\AI\Operations\OperationsActionLedger
+    {
+        if (! $pipeline instanceof \App\Services\AI\Operations\OperationsSequencePipeline) {
+            throw new \RuntimeException('This pipeline has no action ledger.');
+        }
+
+        return app(\App\Services\AI\Operations\OperationsActionLedger::class);
+    }
+
     public function eso(Request $request, string $module): JsonResponse
     {
         try {
@@ -185,7 +235,9 @@ class ModuleAgentPipelineController extends AiController
                 'module' => $pipeline->module(),
                 'agents' => array_values($pipeline->agents()),
                 'execution_order' => array_map(static fn ($a) => $a['name'], array_values($pipeline->agents())),
-                'safety' => 'Read, analyse and draft only. No record is written, no message is sent, and the institute always comes from the signed-in session.',
+                'safety' => $pipeline instanceof \App\Services\AI\Operations\OperationsSequencePipeline
+                    ? 'The agents read, analyse and draft, and the Action Agent completes the work that needs no authority and prepares the rest as PENDING APPROVAL. Only an administrator can approve or reject. No official record is written, no message is sent, and the institute always comes from the signed-in session.'
+                    : 'Read, analyse and draft only. No record is written, no message is sent, and the institute always comes from the signed-in session.',
             ]]);
         } catch (Throwable $e) {
             return $this->handle($e);
