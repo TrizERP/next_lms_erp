@@ -59,6 +59,24 @@ class AdmissionSequencePipeline extends OperationsSequencePipeline
         return ['Admission Summary Agent', 'agt_admission_summary'];
     }
 
+    protected function actionIdentity(): array
+    {
+        return ['Admission Action Agent', 'agt_admission_action'];
+    }
+
+    /** A call script for an overdue follow-up. It is a draft: nobody is contacted by the agent. */
+    protected function draftFor(array $rec, array $state): ?string
+    {
+        if ($rec['kind'] !== 'overdue_followup') {
+            return null;
+        }
+        $name = trim(explode(' · ', (string) $rec['item'])[0]);
+
+        return "Call script (draft, not sent): \"Good day, this is the admissions office. We are following up on your enquiry for {$name}. "
+            . 'Would you like to visit the school, complete the registration, or do you need any information from us? '
+            . "Please tell us a convenient time to speak.\" After the call, record the outcome and the next follow-up date.";
+    }
+
     protected function issueLabels(): array
     {
         return [

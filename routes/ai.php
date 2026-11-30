@@ -436,6 +436,11 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
                     Route::get('run', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'run'])->defaults('module', $pipelineModule);
                     Route::get('history', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'history'])->defaults('module', $pipelineModule);
                     Route::post('pipeline', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'pipeline'])->defaults('module', $pipelineModule);
+                    if (in_array($pipelineModule, ['admission-flow', 'transport-flow', 'inventory-flow'], true)) {
+                        // The action ledger: read it, and let an administrator approve or reject a pending action.
+                        Route::get('actions', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'actions'])->defaults('module', $pipelineModule);
+                        Route::post('actions/decide', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'decideAction'])->defaults('module', $pipelineModule);
+                    }
                 });
             }
 

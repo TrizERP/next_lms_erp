@@ -53,6 +53,21 @@ class InventorySequencePipeline extends OperationsSequencePipeline
         return ['Inventory Recommendation Agent', 'agt_inventory_recommender'];
     }
 
+    protected function actionIdentity(): array
+    {
+        return ['Inventory Action Agent', 'agt_inventory_action'];
+    }
+
+    /** A chaser to the vendor for a late delivery. A draft: it is not sent. */
+    protected function draftFor(array $rec, array $state): ?string
+    {
+        if ($rec['kind'] !== 'po_delivery_overdue') {
+            return null;
+        }
+
+        return 'Message to the vendor (draft, not sent): "Dear Sir/Madam, regarding ' . $rec['item'] . ': ' . ($rec['detail'] ?? '') . ' Please confirm the delivery date for the remaining quantity."';
+    }
+
     protected function summaryIdentity(): array
     {
         return ['Inventory Summary Agent', 'agt_inventory_summary'];

@@ -677,7 +677,7 @@ abstract class ModuleAgentPipeline
 
     // ───────────────────────── persistence ─────────────────────────
 
-    private function persists(array $state): bool
+    protected function persists(array $state): bool
     {
         return ($state['options']['persist'] ?? true) !== false;
     }
