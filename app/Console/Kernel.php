@@ -42,6 +42,7 @@ class Kernel extends ConsoleKernel
         // (POST /api/ai/fees/agent/start) and due per its own interval. A
         // no-op for every tenant that hasn't explicitly opted in.
         $schedule->call(function () {
+            app(\App\Services\Fees\FeesAgentPipelineService::class)->tickSequentialLoops();
             app(\App\Services\AI\Fees\FeesAgentPipelineService::class)->tickActiveAgents();
         })->everyMinute()->name('fees-agent-tick')->withoutOverlapping();
 
@@ -52,6 +53,12 @@ class Kernel extends ConsoleKernel
         $schedule->call(function () {
             app(\App\Services\AI\Users\UsersAgentPipelineService::class)->tickActive();
             app(\App\Services\AI\Attendance\AttendanceAgentPipelineService::class)->tickActive();
+            app(\App\Services\AI\Fees\FeesSequencePipeline::class)->tickActive();
+            app(\App\Services\AI\Exam\ExamSequencePipeline::class)->tickActive();
+            app(\App\Services\AI\Timetable\TimetableSequencePipeline::class)->tickActive();
+            app(\App\Services\AI\Admission\AdmissionSequencePipeline::class)->tickActive();
+            app(\App\Services\AI\Transport\TransportSequencePipeline::class)->tickActive();
+            app(\App\Services\AI\Inventory\InventorySequencePipeline::class)->tickActive();
         })->everyMinute()->name('users-attendance-agent-tick')->withoutOverlapping(15);
 
         // MariaDB -> Neo4j outbox. Controllers flush inline so a change is

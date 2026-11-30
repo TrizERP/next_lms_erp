@@ -534,6 +534,25 @@ class TeachLearnCatalogueAgentController extends AiController
                     continue;
                 }
 
+                // A chapter Assessment is written after the Start Agents response; it is stored when a current-version row exists.
+                if (($item['document_kind'] ?? '') === 'assessment') {
+                    $row['document_kind'] = 'assessment';
+                    $paper = DB::table('content_master')
+                        ->where('sub_institute_id', $tenant)->where('chapter_id', $chapterId)->where('show_hide', 1)
+                        ->where('content_category', 'Assessment')
+                        ->where('description', 'like', '%' . \App\Services\Lms\ChapterAssessmentWriter::MARKER . '%')
+                        ->orderByDesc('id')->first(['id']);
+                    if ($paper) {
+                        $row['state'] = 'stored';
+                        $row['content_id'] = (int) $paper->id;
+                        $row['url'] = url('/api/lms-content-view/' . (int) $paper->id);
+                    } elseif ($why = \Illuminate\Support\Facades\Cache::get(\App\Services\Lms\TeachLearnAgentPipelineService::assessmentFailureKey($tenant, $chapterId))) {
+                        $row['state'] = 'failed';
+                        $row['error'] = (string) $why;
+                    }
+                    $out[] = $row;
+                    continue;
+                }
                 $kind = \App\Services\StudyDeck\Documents\DocumentKind::fromValue((string) ($item['document_kind'] ?? ''));
                 if ($kind === null) {
                     $out[] = ['state' => 'failed', 'error' => 'Unknown document kind.'] + $row;

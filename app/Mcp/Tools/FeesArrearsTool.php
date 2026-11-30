@@ -54,6 +54,11 @@ class FeesArrearsTool extends AbstractMcpTool
                     'items' => ['type' => 'integer'],
                     'description' => 'Optional student IDs to check.',
                 ],
+                'exclude_student_ids' => [
+                    'type' => 'array',
+                    'items' => ['type' => 'integer'],
+                    'description' => 'Student IDs to leave out BEFORE the limit is applied (e.g. recently reminded), so the sweep reaches the next students instead of re-checking the same ones.',
+                ],
             ],
             'additionalProperties' => false,
         ];

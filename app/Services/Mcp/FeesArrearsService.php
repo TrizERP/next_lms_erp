@@ -184,6 +184,10 @@ class FeesArrearsService
             $query->whereIn('e.student_id', array_map('intval', $arguments['student_ids']));
         }
 
+        if (! empty($arguments['exclude_student_ids']) && is_array($arguments['exclude_student_ids'])) {
+            $query->whereNotIn('e.student_id', array_map('intval', $arguments['exclude_student_ids']));
+        }
+
         // The academic year narrows the cohort only when it actually selects anybody.
         //
         // Same disagreement between roll and current term that StudentScope::placement()

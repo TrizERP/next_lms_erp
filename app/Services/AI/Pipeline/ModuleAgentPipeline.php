@@ -78,6 +78,12 @@ abstract class ModuleAgentPipeline
     /** Live headline counts for the module (read-only, cheap). */
     abstract public function liveState(int $inst, McpRequestContext $base, array $options): array;
 
+    /** How many rows of each result table are kept in the stored step (the live response always carries what the agent built). */
+    protected function auditRowCap(): int
+    {
+        return 50;
+    }
+
     /** Request option keys a run may carry from step 1 to the later steps. */
     protected function optionKeys(): array
     {
@@ -407,6 +413,7 @@ abstract class ModuleAgentPipeline
             $r = $this->execute($n, $state, $ctx);
         } catch (Throwable $e) {
             Log::warning($this->module() . ' pipeline agent ' . $n . ' failed: ' . $e->getMessage());
+            $this->auditCrash($state, $n, $e, (int) round((microtime(true) - $t) * 1000), $ctx);
             $state['next_step'] = null;
             Cache::put($this->stateKey($inst, $state['run_id']), $state, self::STATE_TTL_SECONDS);
             if (! empty($state['auto'])) {
@@ -654,9 +661,11 @@ abstract class ModuleAgentPipeline
     }
 
     /** Standard column/row table block for the UI. @param array<int, array{0:string,1:string}> $cols */
-    protected function table(string $key, string $title, array $cols, array $rows, ?int $total = null, ?string $note = null): array
+    protected function table(string $key, string $title, array $cols, array $rows, ?int $total = null, ?string $note = null, ?array $chart = null, bool $handoff = false): array
     {
         return [
+            'chart' => $chart,
+            'handoff' => $handoff,
             'key' => $key,
             'title' => $title,
             'columns' => array_map(static fn (array $c) => ['key' => $c[0], 'label' => $c[1]], $cols),
@@ -740,6 +749,30 @@ abstract class ModuleAgentPipeline
         }
     }
 
+    /**
+     * An agent that threw (a database outage, a bug) is on record as FAILED, like one that failed its gate, so the Run Log
+     * never shows a half-finished run that looks merely unfinished.
+     */
+    private function auditCrash(array $state, int $n, Throwable $e, int $ms, McpRequestContext $ctx): void
+    {
+        try {
+            $agent = $this->agents()[$n] ?? ['name' => 'Agent ' . $n, 'agent_id' => 'agent_' . $n, 'gate_name' => 'Gate ' . $n];
+            $message = 'The agent stopped with an error: ' . $e->getMessage();
+            $record = [
+                'step' => $n, 'agent_name' => $agent['name'], 'agent_id' => $agent['agent_id'], 'tool' => '', 'status' => 'failed',
+                'gate' => 'gate_' . $n, 'gate_score' => 0, 'duration_ms' => $ms, 'input' => [], 'output_summary' => [],
+                'records' => ['fetched' => 0, 'processed' => 0, 'produced' => 0], 'metrics' => [], 'tables' => [],
+                'findings' => [$message], 'sources' => [], 'actions' => $this->actions,
+                'received' => $n > 1 ? ($state['handoffs']['step_' . ($n - 1) . '_to_step_' . $n] ?? null) : null,
+            ];
+            $gate = ['gate' => 'gate_' . $n, 'name' => (string) ($agent['gate_name'] ?? 'Gate ' . $n), 'status' => 'failed', 'score' => 0,
+                'passed_checks' => 0, 'total_checks' => 1, 'checks' => ['agent_completed' => ['status' => 'failed', 'message' => $message]]];
+            $this->auditStep($state, $n, $record, $gate, null, $ctx);
+        } catch (Throwable $inner) {
+            Log::warning($this->module() . ' pipeline could not record the failed agent: ' . $inner->getMessage());
+        }
+    }
+
     /** One audit event per executed agent: the durable, tenant-scoped history the dashboards read. */
     private function auditStep(array $state, int $n, array $record, array $gate, ?int $agentRunId, McpRequestContext $ctx): void
     {
@@ -753,7 +786,8 @@ abstract class ModuleAgentPipeline
             return;
         }
 
-        $tables = array_map(static fn (array $t) => array_merge($t, ['rows' => array_slice($t['rows'], 0, 50)]), $record['tables']);
+        $cap = $this->auditRowCap();
+        $tables = array_map(static fn (array $t) => array_merge($t, ["rows" => array_slice($t["rows"], 0, $cap)]), $record["tables"]);
         app(AiAuditLogger::class)->record('module.' . $this->auditModule() . '.pipeline_step', $ctx, [
             'related_type' => $record['agent_id'],
             'related_id' => $n,
@@ -775,6 +809,8 @@ abstract class ModuleAgentPipeline
                 'findings' => $record['findings'],
                 'sources' => $record['sources'],
                 'actions' => $record['actions'],
+                'received' => $record['received'] ?? null,
+                'output_summary' => $record['output_summary'] ?? [],
                 'tables' => $tables,
                 'gate' => $gate,
             ],

@@ -29,6 +29,12 @@ class ModuleAgentPipelineController extends AiController
     public function __construct(
         private readonly UsersAgentPipelineService $users,
         private readonly AttendanceAgentPipelineService $attendance,
+        private readonly \App\Services\AI\Fees\FeesSequencePipeline $fees,
+        private readonly \App\Services\AI\Exam\ExamSequencePipeline $exam,
+        private readonly \App\Services\AI\Timetable\TimetableSequencePipeline $timetable,
+        private readonly \App\Services\AI\Admission\AdmissionSequencePipeline $admission,
+        private readonly \App\Services\AI\Transport\TransportSequencePipeline $transport,
+        private readonly \App\Services\AI\Inventory\InventorySequencePipeline $inventory,
     ) {
     }
 
@@ -131,6 +137,45 @@ class ModuleAgentPipelineController extends AiController
         }
     }
 
+    /**
+     * The stored detail of one run (the newest by default), the live automation state and the agent specification,
+     * in one read, so a dashboard can show every agent's real records while a cycle is running and after it.
+     */
+    public function run(Request $request, string $module): JsonResponse
+    {
+        try {
+            [$pipeline, $scope] = $this->resolve($request, $module, false);
+            $inst = $scope->selectedInstituteId;
+            $automation = $pipeline->autoState($inst);
+            $this->ensureWorkerWhileActive($automation);
+            $runId = $request->filled('run_id') ? (string) $request->input('run_id') : null;
+
+            return $this->success(ucfirst($module) . ' agent run loaded.', [
+                'module' => $module,
+                'agents' => array_values($pipeline->agents()),
+                'automation' => $automation,
+                'run' => app(PipelineHistoryService::class)->run($pipeline, $inst, $runId),
+            ]);
+        } catch (Throwable $e) {
+            return $this->handle($e);
+        }
+    }
+
+    /** Every stored agent execution of the institute, newest first, plus each cycle's final report — the pipeline's run log. */
+    public function history(Request $request, string $module): JsonResponse
+    {
+        try {
+            [$pipeline, $scope] = $this->resolve($request, $module, false);
+
+            return $this->success(ucfirst($module) . ' agent history loaded.', [
+                'module' => $module,
+                'agents' => array_values(array_map(static fn ($a) => ['order' => $a['order'], 'agent_id' => $a['agent_id'], 'name' => $a['name']], $pipeline->agents())),
+            ] + app(PipelineHistoryService::class)->history($pipeline, $scope->selectedInstituteId, (int) $request->input('limit', 200)));
+        } catch (Throwable $e) {
+            return $this->handle($e);
+        }
+    }
+
     public function eso(Request $request, string $module): JsonResponse
     {
         try {
@@ -176,6 +221,12 @@ class ModuleAgentPipelineController extends AiController
         $pipeline = match ($module) {
             'users' => $this->users,
             'attendance' => $this->attendance,
+            'fees-flow' => $this->fees,
+            'exam-flow' => $this->exam,
+            'timetable' => $this->timetable,
+            'admission-flow' => $this->admission,
+            'transport-flow' => $this->transport,
+            'inventory-flow' => $this->inventory,
             default => throw new \RuntimeException('Unknown agent pipeline.'),
         };
 

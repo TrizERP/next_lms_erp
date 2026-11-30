@@ -326,13 +326,13 @@ class FeesAgentPipelineService
      */
     public function runPipeline(int $subInstituteId, McpRequestContext $baseContext, array $options = []): array
     {
-        if (in_array((string) ($options['step'] ?? 'all'), ['1', '2', '3'], true)) {
+        if (in_array((string) ($options['step'] ?? 'all'), ['1', '2', '3', '4', '5'], true)) {
             return $this->runStep($subInstituteId, $baseContext, (int) $options['step'], $options);
         }
 
         unset($options['step']);
         $result = [];
-        for ($n = 1; $n <= 3; $n++) {
+        for ($n = 1; $n <= 5; $n++) {
             if (isset($result['run_id'])) {
                 $options['run_id'] = $result['run_id'];
             }
@@ -373,7 +373,7 @@ class FeesAgentPipelineService
                 'year' => $yearInfo['year'],
                 'year_source' => $yearInfo['source'],
                 'options' => array_intersect_key($options, array_flip([
-                    'standard_id', 'student_ids', 'custom_amounts', 'contact_overrides', 'min_amount', 'limit', 'evidence_limit', 'cooldown_days', 'period', 'channel', 'deadline', 'persist',
+                    'standard_id', 'student_ids', 'custom_amounts', 'contact_overrides', 'min_amount', 'limit', 'evidence_limit', 'cooldown_days', 'period', 'channel', 'deadline', 'persist', 'auto',
                 ])),
                 'steps' => [],
                 'gates' => [],
@@ -394,6 +394,31 @@ class FeesAgentPipelineService
             }
         }
 
+        // The next automatic cycle is due one interval after this one began, whoever is running it (an open screen
+        // or the background worker), so a failing cycle is never retried in a tight loop.
+        if ($step === 1 && ! empty($state['options']['auto'])) {
+            // One automatic cycle per institute at a time, whether an open screen or the background worker runs it, so
+            // a refresh, a second tab or a double click cannot run the same cycle twice.
+            if (empty($options['lease_held'])) {
+                if (! \Illuminate\Support\Facades\Cache::add('fees_seq_lease:' . $inst, 1, 900)) {
+                    return $this->gateFailure(0, 'A cycle for this institute is already running; this request did nothing.', ['cycle_in_progress' => true]);
+                }
+                $state['options']['owns_lease'] = true;
+            }
+            $this->scheduleNextLoopCycle($inst);
+        }
+
+        // An automatic cycle belongs to a running automation. Once it is stopped, no further agent starts.
+        if ($step > 1 && ! empty($state['options']['auto']) && ! $this->loopActive($inst)) {
+            $state['next_step'] = null;
+            $this->saveState($state);
+            if (! empty($state['options']['owns_lease'])) {
+                \Illuminate\Support\Facades\Cache::forget('fees_seq_lease:' . $inst);
+            }
+
+            return $this->gateFailure($step - 1, "Automation was stopped; the cycle was cancelled before Agent {$step}.", ['run_id' => $state['run_id'], 'cancelled' => true, 'automation_stopped' => true]);
+        }
+
         $context = new McpRequestContext(
             $base->userId, $base->role, $inst, $base->allowedInstituteIds ?: [$inst],
             $base->userProfileId, $base->clientId, $state['year'], $base->termId, $base->isAdmin, $base->isStudent
@@ -402,11 +427,21 @@ class FeesAgentPipelineService
         $this->actions = [];
         $this->kgTally = ['queries' => 0, 'edges_returned' => 0, 'neo4j_hits' => 0, 'sql_ontology_hits' => 0, 'errors' => 0, 'sample_paths' => []];
 
-        return match ($step) {
+        $ownsLease = ! empty($state['options']['owns_lease']);
+        $result = match ($step) {
             1 => $this->runAgent1($state, $context),
             2 => $this->runAgent2($state, $context),
-            default => $this->runAgent3($state, $context),
+            3 => $this->runAgent3($state, $context),
+            4 => $this->runAgent4($state, $context),
+            default => $this->runAgent5($state, $context),
         };
+
+        // The cycle this request owned is over once it fails or completes: hand the lease back.
+        if ($ownsLease && (! ($result['success'] ?? false) || ! empty($result['report_complete']))) {
+            \Illuminate\Support\Facades\Cache::forget('fees_seq_lease:' . $inst);
+        }
+
+        return $result;
     }
 
     // ───────────────────────── Agent 1 ─────────────────────────
@@ -425,6 +460,25 @@ class FeesAgentPipelineService
             'min_amount' => isset($opts['min_amount']) && $opts['min_amount'] !== '' ? (float) $opts['min_amount'] : null,
             'limit' => $scanLimit,
         ], static fn ($v) => $v !== null);
+
+        // Students reminded within the cooldown cannot be drafted again, so they are left out BEFORE the limit is applied.
+        // Otherwise the same top-balance students fill every scan, are held back, and nobody further down is ever reached.
+        // A scan aimed at named students keeps them all: their hold-back reason is shown in Agent 2 as before.
+        $cooldownDays = min(max((int) ($opts['cooldown_days'] ?? self::DEFAULT_COOLDOWN_DAYS), 0), 90);
+        $inCooldown = [];
+        if ($cooldownDays > 0 && empty($opts['student_ids'])) {
+            $sent = $this->call('fees.reminder_history', ['status' => 'sent', 'limit' => 200], $context);
+            $cutoff = Carbon::now()->subDays($cooldownDays);
+            foreach (($sent['data']['reminders'] ?? []) as $r) {
+                $sid = (int) ($r['student_id'] ?? 0);
+                if ($sid > 0 && ! empty($r['recorded_at']) && Carbon::parse($r['recorded_at'])->gte($cutoff)) {
+                    $inCooldown[$sid] = true;
+                }
+            }
+            if ($inCooldown !== []) {
+                $arrearsArgs['exclude_student_ids'] = array_keys($inCooldown);
+            }
+        }
 
         $position = $this->call('fees.position', ['limit' => 5], $context);
         $arrears = $this->call('fees.arrears', $arrearsArgs, $context);
@@ -496,8 +550,10 @@ class FeesAgentPipelineService
             'eligible_count' => count($candidates),
             'held_back_count' => $clearedCount + $failedCount,
             'records_passed' => count($candidates),
+            'skipped_in_cooldown' => count($inCooldown),
         ]) + [
             'output' => [
+                'skipped_in_cooldown' => count($inCooldown),
                 'ledger_headline' => $pos['headline'] ?? null,
                 'total_demand' => $pos['total_demand'] ?? null,
                 'total_collected' => $pos['total_collected'] ?? null,
@@ -796,7 +852,9 @@ class FeesAgentPipelineService
         $eligible = $state['eligible'];
         $t = microtime(true);
 
-        $channel = in_array($opts['channel'] ?? 'email', ['email', 'sms', 'whatsapp'], true) ? ($opts['channel'] ?? 'email') : 'email';
+        // Channels an administrator switched on for this institute. An explicit channel in the request is previewed too.
+        $enabledChannels = $this->delivery()->settings($inst)['channels'];
+        $channel = in_array($opts['channel'] ?? '', ['email', 'sms', 'whatsapp'], true) ? $opts['channel'] : ($enabledChannels[0] ?? 'email');
         $deadline = $this->deadline($opts['deadline'] ?? null);
 
         $preview = ['success' => false, 'message' => 'No eligible student to remind.'];
@@ -861,6 +919,60 @@ class FeesAgentPipelineService
             }
         }
 
+        // The same eligible list, previewed for every other enabled channel. Nothing is sent by a preview.
+        $previews = [$channel => $preview];
+        $previewArgs = [$channel => $reminderArgs];
+        if ($previewAttempted) {
+            $reminderTool = $this->registry->tool('fees.send_reminders');
+            foreach ($enabledChannels as $other) {
+                if ($other === $channel) {
+                    continue;
+                }
+                $c1 = microtime(true);
+                $otherArgs = ['channel' => $other] + $reminderArgs;
+                try {
+                    $previews[$other] = $reminderTool ? $reminderTool->preview($otherArgs, $context) : ['success' => false, 'message' => 'The reminder tool is not registered.'];
+                } catch (Throwable $e) {
+                    $previews[$other] = ['success' => false, 'message' => $e->getMessage()];
+                }
+                $previewArgs[$other] = $otherArgs;
+                $this->actions[] = [
+                    'type' => 'tool', 'tool' => 'fees.send_reminders (preview ' . $other . ')', 'arguments' => $otherArgs,
+                    'duration_ms' => (int) round((microtime(true) - $c1) * 1000),
+                    'success' => (bool) ($previews[$other]['success'] ?? false), 'summary' => mb_substr((string) ($previews[$other]['message'] ?? ''), 0, 200),
+                ];
+            }
+        }
+        $previews[$channel] = $preview; // keep the Knowledge-Graph-annotated primary preview
+
+        $channelFingerprints = [];
+        $channelSummaries = [];
+        foreach ($previews as $ch => $pv) {
+            $d = $pv['data'] ?? [];
+            $reachable = (int) ($d['recipient_count'] ?? 0);
+            if (! empty($d['fingerprint']) && $reachable > 0) {
+                $channelFingerprints[$ch] = (string) $d['fingerprint'];
+            }
+            $channelSummaries[$ch] = [
+                'channel' => $ch,
+                'enabled' => in_array($ch, $enabledChannels, true),
+                'success' => (bool) ($pv['success'] ?? false),
+                'message' => $pv['message'] ?? null,
+                'recipient_count' => $reachable,
+                'unreachable_count' => (int) ($d['unreachable_count'] ?? 0),
+                'total_outstanding' => $d['total_outstanding'] ?? 0,
+                'deadline' => $d['deadline'] ?? $deadline,
+                'fingerprint' => $d['fingerprint'] ?? null,
+                'sample_subject' => $d['sample_subject'] ?? null,
+                'sample_message' => $d['final_message'] ?? ($d['sample_message'] ?? null),
+                'recipients' => $d['recipients'] ?? [],
+                'unreachable' => $d['unreachable'] ?? [],
+                'warnings' => $d['warnings'] ?? [],
+            ];
+        }
+        $payloadFingerprint = $channelFingerprints === [] ? null : $this->delivery()->payloadFingerprint($channelFingerprints);
+        $payloadRecipients = array_sum(array_column($channelSummaries, 'recipient_count'));
+
         $gate = $this->gates->evaluateGate3($eligible, $preview, $previewAttempted);
         $this->noteGate($gate);
         $ms = (int) round((microtime(true) - $t) * 1000);
@@ -891,6 +1003,9 @@ class FeesAgentPipelineService
                 'recipient_count' => $recipientCount,
                 'unreachable_count' => $unreachableCount,
                 'total_outstanding' => $pd['total_outstanding'] ?? 0,
+                'enabled_channels' => $enabledChannels,
+                'channels' => array_values($channelSummaries),
+                'payload_fingerprint' => $payloadFingerprint,
                 'recipients' => $pd['recipients'] ?? [],
                 'unreachable' => $pd['unreachable'] ?? [],
                 'sample_subject' => $pd['sample_subject'] ?? null,
@@ -903,7 +1018,7 @@ class FeesAgentPipelineService
                 'records_processed' => $recipientCount + $unreachableCount,
                 'eligible_count' => $recipientCount,
                 'held_back_count' => $unreachableCount,
-                'records_passed' => 0,
+                'records_passed' => $payloadRecipients,
                 'tables_accessed' => $tablesAccessed,
                 'knowledge_graph' => $this->kgSummary(['cross_module_insights' => $kgInsightCount, 'insight_titles' => array_values(array_filter($kgInsightTitles))]),
                 'input_received' => [
@@ -919,6 +1034,10 @@ class FeesAgentPipelineService
         $state['steps'][] = $record;
         $state['gates']['gate_3'] = $gate;
         $state['preview'] = $preview;
+        $state['previews'] = $previews;
+        $state['preview_args'] = $previewArgs;
+        $state['payload_fingerprint'] = $payloadFingerprint;
+        $state['enabled_channels'] = $enabledChannels;
         $state['next_step'] = null;
         $loggedRef = $this->logStep($persist, $inst, $context, 3, 'fees.send_reminders', $reminderArgs + ['academic_year' => $state['year']], $gate['status'], $ms, [
             'academic_year' => $state['year'],
@@ -932,29 +1051,625 @@ class FeesAgentPipelineService
             'held_back_count' => $unreachableCount,
             'fingerprint' => $pd['fingerprint'] ?? null,
             'sent' => 0,
-            'summary' => sprintf('Drafted %d %s reminder preview(s); %d held back as unreachable. Awaiting admin approval.', $recipientCount, $channel, $unreachableCount),
+            'channels' => array_keys($channelFingerprints),
+            'payload_fingerprint' => $payloadFingerprint,
+            'summary' => sprintf('Drafted %d reminder(s) across %d channel(s); %d held back as unreachable. Handed to the delivery agent.', $payloadRecipients, count($channelFingerprints), $unreachableCount),
         ]);
         if ($loggedRef !== null) {
             $state['logged_run_references'][] = $loggedRef;
         }
         $this->saveState($state);
 
-        $report = $this->finishFromState($state, $gate['status'] === 'passed' ? 'completed' : 'completed_with_flags');
+        // A draft that failed its gate is where this run ends. A passed draft goes on to the delivery agent.
+        if ($gate['status'] !== 'passed') {
+            $report = $this->finishFromState($state, 'completed_with_flags');
+            $this->updateAgentStateRecord($inst, 'completed_with_flags', $this->calculateLiveSummaryCounts($inst, $state['year']));
 
-        $this->updateAgentStateRecord(
-            $inst,
-            $gate['status'] === 'passed' ? 'success' : 'completed_with_flags',
-            $this->calculateLiveSummaryCounts($inst, $state['year'])
-        );
+            return $report + [
+                'report_complete' => true,
+                'run_id' => $state['run_id'],
+                'step_result' => $record,
+                'gate' => $gate,
+                'next' => null,
+            ];
+        }
+
+        $handoff = $this->eso->validateHandoff('agent_3', 'agent_4', ['previews' => $previews, 'payload_fingerprint' => $payloadFingerprint]);
+        $state['handoffs']['step_3_to_step_4'] = $handoff;
+        $state['next_step'] = 4;
+        $this->saveState($state);
+
+        return [
+            'success' => true,
+            'run_id' => $state['run_id'],
+            'step' => 3,
+            'pipeline_status' => 'step_3_completed',
+            'step_result' => $record,
+            'gate' => $gate,
+            'handoff' => $handoff,
+            'report_complete' => false,
+            'next' => ['agent' => 4, 'name' => 'Reminder Delivery Agent', 'message' => $payloadRecipients . ' reminder(s) across ' . count($channelFingerprints) . ' channel(s) handed to Agent 4; it sends only what an administrator has approved.'],
+        ];
+    }
+
+    // ───────────────────────── Agent 4 ─────────────────────────
+    private function runAgent4(array $state, McpRequestContext $context): array
+    {
+        $inst = $state['inst'];
+        $opts = $state['options'];
+        $persist = ($opts['persist'] ?? true) !== false;
+        $auto = ! empty($opts['auto']);
+        $t = microtime(true);
+
+        $previews = $state['previews'] ?? [];
+        $previewArgs = $state['preview_args'] ?? [];
+        $payloadFp = $state['payload_fingerprint'] ?? null;
+        $delivery = $this->delivery();
+
+        // First, whatever an earlier approved delivery could not reach because a provider was down: the same
+        // recipients, under the same approval, and nobody who was already accepted.
+        $retry = $delivery->retryPending($context, [
+            'run_id' => $state['run_id'],
+            'should_continue' => fn (): bool => ! $auto || $this->loopActive($inst),
+        ]);
+
+        $outcome = 'nothing_to_send';
+        $approvalState = 'none';
+        $approval = null;
+        $result = null;
+        $message = 'Agent 3 produced no reminder payload (nobody eligible and reachable), so nothing was sent.';
+
+        if ($payloadFp !== null) {
+            $found = $delivery->approvalState($inst, $payloadFp);
+            $approvalState = $found['state'];
+            $approval = $found['approval'];
+
+            if ($approvalState === 'approved') {
+                $result = $delivery->deliver(
+                    $context,
+                    $approval,
+                    $previews,
+                    $previewArgs,
+                    [
+                        'run_id' => $state['run_id'],
+                        // Stop prevents the next channel, and the next retry, from starting.
+                        'should_continue' => fn (): bool => ! $auto || $this->loopActive($inst),
+                    ]
+                );
+                $outcome = match ($result['status']) {
+                    'completed' => 'delivered',
+                    'already_sent' => 'already_delivered',
+                    default => $result['status'],
+                };
+                $message = sprintf('Delivery %s: %d accepted by the provider, %d failed, %d skipped.', $result['status'], $result['totals']['accepted'], $result['totals']['failed'], $result['totals']['skipped']);
+            } elseif ($approvalState === 'consumed') {
+                $outcome = 'already_delivered';
+                $message = 'This exact batch was approved and delivered earlier; nothing is sent twice.';
+            } else {
+                $outcome = 'awaiting_approval';
+                $message = $approvalState === 'expired'
+                    ? 'The earlier approval of this batch has expired. Nothing was sent; an administrator must approve it again.'
+                    : 'No administrator has approved this exact batch yet. Nothing was sent. Review the previews and approve to deliver.';
+            }
+
+            $this->note($message, in_array($outcome, ['delivered', 'awaiting_approval', 'already_delivered', 'nothing_to_send'], true));
+        } else {
+            $this->note($message);
+        }
+
+        $channelRows = $result['channels'] ?? [];
+        $totals = $result['totals'] ?? ['accepted' => 0, 'failed' => 0, 'skipped' => 0, 'retryable_pending' => 0, 'attempts' => 0];
+        if ($retry !== null) {
+            foreach (array_keys($totals) as $k) {
+                $totals[$k] += (int) ($retry['totals'][$k] ?? 0);
+            }
+            $channelRows += $retry['channels'];
+            if ($outcome === 'nothing_to_send') {
+                $outcome = 'retried';
+                $message = sprintf('Retried recipients a provider could not reach earlier: %d accepted, %d still failing.', (int) $retry['totals']['accepted'], (int) $retry['totals']['failed']);
+            } else {
+                $message .= sprintf(' Also retried earlier failures: %d accepted.', (int) $retry['totals']['accepted']);
+            }
+        }
+        $references = [];
+        foreach ($channelRows as $c) {
+            foreach ((array) ($c['references'] ?? []) as $ref) {
+                $references[] = $ref;
+            }
+        }
+        // Delivery is whatever the providers themselves report; accepted is not delivered.
+        $confirmation = $references === [] ? ['confirmed_delivered' => 0, 'read' => 0, 'pending' => 0, 'not_confirmed' => 0, 'unknown' => 0, 'not_delivered' => 0] : $delivery->confirmation($context, $references);
+
+        $gate = $this->gates->evaluateGate4([
+            'payload_fingerprint' => $payloadFp,
+            // A retry runs under the approval that covered those recipients, even when this cycle has no payload of its own.
+            'approval_state' => ($retry !== null && $approvalState === 'none') ? 'approved' : $approvalState,
+            'channels' => $channelRows,
+            'delivery_event_id' => ($result['delivery_event_id'] ?? null) ?: ($retry !== null ? 'retry' : null),
+            'delivered_claims' => (int) $confirmation['confirmed_delivered'],
+            'confirmed_by_provider' => (int) $confirmation['confirmed_delivered'],
+        ]);
+        $this->noteGate($gate);
+        $ms = (int) round((microtime(true) - $t) * 1000);
+
+        $eligibleCount = count($state['eligible'] ?? []);
+        $draftedCount = (int) array_sum(array_map(static fn ($pv) => (int) ($pv['data']['recipient_count'] ?? 0), $previews));
+        $sentCount = (int) $totals['accepted'];
+
+        $record = $this->stepRecord(4, 'Reminder Delivery Agent', 'agt_fees_reminder_delivery', 'fees.send_reminders (deliver)', $gate, $ms, ['channels' => array_keys($previews), 'payload_fingerprint' => $payloadFp, 'approval' => $approvalState], [
+            'outcome' => $outcome,
+            'awaiting_approval' => $outcome === 'awaiting_approval',
+            'accepted' => $sentCount,
+            'failed' => (int) $totals['failed'],
+            'skipped' => (int) $totals['skipped'],
+            'retryable_pending' => (int) $totals['retryable_pending'],
+            'delivery_confirmed' => (int) $confirmation['confirmed_delivered'],
+            'records_received' => $draftedCount,
+            'records_fetched' => $draftedCount,
+            'records_processed' => $sentCount + (int) $totals['failed'] + (int) $totals['skipped'],
+            'records_passed' => $sentCount,
+        ]) + [
+            'output' => [
+                'outcome' => $outcome,
+                'message' => $message,
+                'awaiting_approval' => $outcome === 'awaiting_approval',
+                'payload_fingerprint' => $payloadFp,
+                'approval_state' => $approvalState,
+                'approval' => $approval,
+                'enabled_channels' => $state['enabled_channels'] ?? [],
+                'channels' => array_values($channelRows),
+                'totals' => $totals,
+                'delivery_confirmation' => $confirmation,
+                'retry' => $retry,
+                'delivery_event_id' => $result['delivery_event_id'] ?? null,
+                'accepted_means' => 'The provider accepted the message. It is not delivery; delivery appears only where the provider reports it.',
+                'records_received' => $draftedCount,
+                'records_fetched' => $draftedCount,
+                'records_processed' => $sentCount + (int) $totals['failed'] + (int) $totals['skipped'],
+                'records_passed' => $sentCount,
+                'tables_accessed' => ['tblstudent', 'sms_api_details', 'sms_sent_parents', 'ai_audit_logs'],
+                'knowledge_graph' => $this->kgSummary(),
+                'input_received' => [
+                    'eligible_from_agent_2' => $eligibleCount,
+                    'reminders_drafted_by_agent_3' => $draftedCount,
+                    'channels' => array_keys($previews),
+                    'payload_fingerprint' => $payloadFp,
+                ],
+            ],
+            'actions' => $this->actions,
+        ];
+
+        $state['steps'][] = $record;
+        $state['gates']['gate_4'] = $gate;
+        $state['delivery'] = ['outcome' => $outcome, 'result' => $result, 'confirmation' => $confirmation, 'approval_state' => $approvalState, 'drafted' => $draftedCount, 'eligible' => $eligibleCount];
+        $loggedRef = $this->logStep($persist, $inst, $context, 4, 'fees.send_reminders (deliver)', ['payload_fingerprint' => $payloadFp, 'academic_year' => $state['year']], $gate['status'], $ms, [
+            'academic_year' => $state['year'],
+            'outcome' => $outcome,
+            'accepted' => $sentCount,
+            'failed' => (int) $totals['failed'],
+            'skipped' => (int) $totals['skipped'],
+            'delivery_confirmed' => (int) $confirmation['confirmed_delivered'],
+            'delivery_event_id' => $result['delivery_event_id'] ?? null,
+            'summary' => $message,
+        ]);
+        if ($loggedRef !== null) {
+            $state['logged_run_references'][] = $loggedRef;
+        }
+
+        // A delivery that broke its own safety gate does not pass its output on.
+        if ($gate['status'] !== 'passed') {
+            $state['next_step'] = null;
+            $this->saveState($state);
+
+            return $this->gateFailure(4, 'Gate 4 failed: the delivery step did not meet its safety checks.', [
+                'run_id' => $state['run_id'], 'gate_4' => $gate, 'steps' => $state['steps'], 'step_result' => $record,
+            ]);
+        }
+
+        $handoff = $this->eso->validateHandoff('agent_4', 'agent_5', ['outcome' => $outcome]);
+        $state['handoffs']['step_4_to_step_5'] = $handoff;
+        $state['next_step'] = 5;
+        // A batch waiting for an administrator keeps its previews for as long as an approval would stay valid.
+        $this->saveState($state, $outcome === 'awaiting_approval' ? FeesReminderDeliveryService::APPROVAL_TTL_HOURS * 3600 : 3600);
+
+        return [
+            'success' => true,
+            'run_id' => $state['run_id'],
+            'step' => 4,
+            'pipeline_status' => 'step_4_completed',
+            'step_result' => $record,
+            'gate' => $gate,
+            'handoff' => $handoff,
+            'report_complete' => false,
+            'next' => ['agent' => 5, 'name' => 'Automation Summary Agent', 'message' => 'Delivery outcome (' . $outcome . ') handed to Agent 5 for the cycle summary.'],
+        ];
+    }
+
+    // ───────────────────────── Agent 5 ─────────────────────────
+    private function runAgent5(array $state, McpRequestContext $context): array
+    {
+        $inst = $state['inst'];
+        $opts = $state['options'];
+        $persist = ($opts['persist'] ?? true) !== false;
+        $t = microtime(true);
+
+        $delivery = $state['delivery'] ?? [];
+        $result = $delivery['result'] ?? null;
+        $totals = $result['totals'] ?? ['accepted' => 0, 'failed' => 0, 'skipped' => 0, 'retryable_pending' => 0, 'attempts' => 0];
+        $confirmation = $delivery['confirmation'] ?? ['confirmed_delivered' => 0];
+        $step1 = $state['steps'][0] ?? [];
+        $analysed = (int) (($state['arrearsData']['students_checked'] ?? 0));
+        $eligible = (int) ($delivery['eligible'] ?? count($state['eligible'] ?? []));
+        $held = count($state['held'] ?? []);
+        $drafted = (int) ($delivery['drafted'] ?? 0);
+        $channelsDrafted = max(1, count(array_filter($state['previews'] ?? [], static fn ($pv) => (int) ($pv['data']['recipient_count'] ?? 0) > 0)));
+        $outcome = (string) ($delivery['outcome'] ?? 'nothing_to_send');
+
+        $summary = [
+            'headline' => sprintf(
+                '%d student(s) analysed, %d eligible, %d excluded; %d reminder(s) drafted; %d accepted by providers, %d failed, %d confirmed delivered%s.',
+                $analysed, $eligible, $held, $drafted, (int) $totals['accepted'], (int) $totals['failed'], (int) ($confirmation['confirmed_delivered'] ?? 0),
+                $outcome === 'awaiting_approval' ? ' — waiting for administrator approval, nothing sent' : ''
+            ),
+            'outcome' => $outcome,
+            'students_analysed' => $analysed,
+            'eligible_recipients' => $eligible,
+            'excluded_students' => $held,
+            'reminders_drafted' => $drafted,
+            'messages_sent' => (int) $totals['accepted'],
+            'delivery_successes' => (int) ($confirmation['confirmed_delivered'] ?? 0),
+            'failures' => (int) $totals['failed'],
+            'skipped' => (int) $totals['skipped'],
+            'pending_retries' => (int) $totals['retryable_pending'],
+            'awaiting_approval' => $outcome === 'awaiting_approval',
+            'payload_fingerprint' => $state['payload_fingerprint'] ?? null,
+            'channels' => array_map(static fn ($c) => [
+                'channel' => $c['channel'] ?? null, 'status' => $c['status'] ?? null, 'accepted' => $c['accepted'] ?? 0,
+                'failed' => $c['failed'] ?? 0, 'skipped' => $c['skipped'] ?? 0, 'attempts' => $c['attempts'] ?? 0,
+            ], array_values($result['channels'] ?? [])),
+            'agents' => array_map(static fn ($st) => ['step' => $st['step'], 'agent' => $st['agent_name'], 'status' => $st['status'], 'duration_ms' => $st['duration_ms'], 'started_at' => $st['started_at'] ?? null, 'finished_at' => $st['finished_at'] ?? null, 'records_processed' => $st['output_summary']['records_processed'] ?? null], $state['steps']),
+            // Who was drafted a reminder this cycle (no contact details), kept so the cycle can be reviewed after the preview expires.
+            'drafted_students' => $this->draftedStudents($state['previews'] ?? []),
+        ];
+
+        $recordedId = null;
+        if ($persist) {
+            $recordedId = $this->delivery()->recordCycle($context, $state['run_id'], $summary + ['academic_year' => $state['year'], 'started_by' => $state['user']]);
+        }
+
+        $gate = $this->gates->evaluateGate5([
+            'eligible' => $eligible,
+            'drafted' => $drafted,
+            'channels_drafted' => $channelsDrafted,
+            'accepted' => (int) $totals['accepted'],
+            'failed' => (int) $totals['failed'],
+            'skipped' => (int) $totals['skipped'],
+            'delivered_claims' => (int) ($confirmation['confirmed_delivered'] ?? 0),
+            'confirmed_by_provider' => (int) ($confirmation['confirmed_delivered'] ?? 0),
+            'history_recorded' => ! $persist || $recordedId !== null,
+        ]);
+        $this->noteGate($gate);
+        $ms = (int) round((microtime(true) - $t) * 1000);
+
+        $record = $this->stepRecord(5, 'Automation Summary Agent', 'agt_fees_summary_master', 'fees.cycle_summary', $gate, $ms, ['run_id' => $state['run_id']], [
+            'outcome' => $outcome,
+            'students_analysed' => $analysed,
+            'eligible_recipients' => $eligible,
+            'excluded_students' => $held,
+            'reminders_drafted' => $drafted,
+            'messages_sent' => (int) $totals['accepted'],
+            'failures' => (int) $totals['failed'],
+            'records_received' => $drafted,
+            'records_fetched' => $drafted,
+            'records_processed' => $drafted,
+            'records_passed' => 0,
+        ]) + [
+            'output' => $summary + [
+                'cycle_audit_id' => $recordedId,
+                'records_received' => $drafted,
+                'records_fetched' => $drafted,
+                'records_processed' => $drafted,
+                'records_passed' => 0,
+                'tables_accessed' => ['ai_agent_runs', 'ai_audit_logs'],
+                'knowledge_graph' => $this->kgSummary(),
+                'input_received' => ['delivery_outcome' => $outcome, 'steps_run' => count($state['steps'])],
+            ],
+            'actions' => $this->actions,
+        ];
+
+        $state['steps'][] = $record;
+        $state['gates']['gate_5'] = $gate;
+        $state['cycle_summary'] = $summary;
+        $state['next_step'] = null;
+        $keepFor = $outcome === 'awaiting_approval' ? FeesReminderDeliveryService::APPROVAL_TTL_HOURS * 3600 : 3600;
+        $loggedRef = $this->logStep($persist, $inst, $context, 5, 'fees.cycle_summary', ['academic_year' => $state['year']], $gate['status'], $ms, ['summary' => $summary['headline'], 'cycle_audit_id' => $recordedId] + array_diff_key($summary, ['agents' => 1, 'channels' => 1]));
+        if ($loggedRef !== null) {
+            $state['logged_run_references'][] = $loggedRef;
+        }
+        $this->saveState($state, $keepFor);
+
+        $allPassed = ! in_array('failed', array_map(static fn ($g) => $g['status'] ?? '', $state['gates']), true);
+        $report = $this->finishFromState($state, $allPassed ? 'completed' : 'completed_with_flags');
+        $this->updateAgentStateRecord($inst, $allPassed ? 'success' : 'completed_with_flags', $this->calculateLiveSummaryCounts($inst, $state['year']));
 
         return $report + [
             'report_complete' => true,
             'run_id' => $state['run_id'],
             'step_result' => $record,
             'gate' => $gate,
+            'cycle_summary' => $summary,
             'next' => null,
         ];
     }
+
+    // ───────────────────────── approval, and the loop that needs no browser ─────────────────────────
+
+    /**
+     * An administrator approves the exact batch a run previewed; the delivery agent then sends it at once.
+     *
+     * The approval is bound to the payload fingerprint. The sender re-reads the live fee ledger and refuses
+     * any channel whose list no longer matches, so approving a stale preview can only send nothing.
+     *
+     * @return array<string,mixed>
+     */
+    public function approveDelivery(McpRequestContext $context, string $runId, string $payloadFingerprint): array
+    {
+        $inst = $context->selectedInstituteId;
+        $state = \Illuminate\Support\Facades\Cache::get($this->stateKey($inst, $runId));
+
+        if (! is_array($state) || ($state['inst'] ?? null) !== $inst) {
+            return ['success' => false, 'code' => 'run_not_found', 'message' => 'This preview was not found or has expired. Run the pipeline again, then approve the new preview.'];
+        }
+
+        $previews = $state['previews'] ?? [];
+        $arguments = $state['preview_args'] ?? [];
+        $enabled = $this->delivery()->settings($inst)['channels'];
+
+        $allFingerprints = [];
+        $channels = [];
+        foreach ($previews as $channel => $preview) {
+            $d = $preview['data'] ?? [];
+            if (empty($d['fingerprint']) || (int) ($d['recipient_count'] ?? 0) < 1) {
+                continue;
+            }
+            $allFingerprints[$channel] = (string) $d['fingerprint'];
+            if (in_array($channel, $enabled, true)) {
+                $channels[$channel] = [
+                    'fingerprint' => (string) $d['fingerprint'],
+                    'recipient_ids' => array_map('intval', array_column($d['recipients'] ?? [], 'student_id')),
+                    'recipient_count' => (int) $d['recipient_count'],
+                    'total_outstanding' => $d['total_outstanding'] ?? 0,
+                    'deadline' => $d['deadline'] ?? null,
+                ];
+            }
+        }
+
+        $current = $allFingerprints === [] ? null : $this->delivery()->payloadFingerprint($allFingerprints);
+        if ($current === null || ! hash_equals($current, $payloadFingerprint)) {
+            return ['success' => false, 'code' => 'fingerprint_mismatch', 'message' => 'The batch you approved is not the batch this run produced. Nothing was sent. Review the current preview and approve it.'];
+        }
+        if ($channels === []) {
+            return ['success' => false, 'code' => 'no_enabled_channel', 'message' => 'None of the channels in this batch is enabled for the institute. Enable a channel, run the pipeline again and approve the new preview.'];
+        }
+
+        $existing = $this->delivery()->approvalState($inst, $payloadFingerprint);
+        if ($existing['state'] === 'consumed') {
+            return ['success' => true, 'already_delivered' => true, 'message' => 'This exact batch was already approved and delivered; nothing is sent twice.', 'approval_id' => $existing['approval']['id'] ?? null];
+        }
+
+        $approvalId = $existing['state'] === 'approved'
+            ? (int) $existing['approval']['id']
+            : $this->delivery()->recordApproval($context, $runId, $payloadFingerprint, $channels);
+        if ($approvalId === null) {
+            return ['success' => false, 'code' => 'approval_not_recorded', 'message' => 'The approval could not be recorded, so nothing was sent.'];
+        }
+
+        // The sender reads the fee ledger, and fees belong to a year: use the year of the run that was previewed,
+        // not whatever year the approving request happened to carry.
+        $yearContext = new McpRequestContext(
+            $context->userId, $context->role, $inst, $context->allowedInstituteIds ?: [$inst],
+            $context->userProfileId, $context->clientId, (int) $state['year'], $context->termId, $context->isAdmin, $context->isStudent
+        );
+
+        $result = $this->delivery()->deliver($yearContext, ['id' => $approvalId, 'channels' => $channels], $previews, $arguments, ['run_id' => $runId]);
+        $references = [];
+        foreach ($result['channels'] as $c) {
+            foreach ((array) ($c['references'] ?? []) as $ref) {
+                $references[] = $ref;
+            }
+        }
+
+        if ($result['status'] === 'not_sent') {
+            $why = (string) (array_values(array_filter($result['channels'], static fn ($c) => in_array($c['status'] ?? '', ['refused', 'changed', 'disabled'], true)))[0]['message'] ?? 'The sender refused the batch.');
+
+            return ['success' => false, 'code' => 'delivery_not_sent', 'message' => 'The batch is approved but nothing was sent: ' . $why, 'approval_id' => $approvalId, 'delivery' => $result];
+        }
+
+        return [
+            'success' => true,
+            'message' => sprintf('Approved and delivered: %d accepted by the providers, %d failed, %d skipped. Accepted is not delivered.', $result['totals']['accepted'], $result['totals']['failed'], $result['totals']['skipped']),
+            'approval_id' => $approvalId,
+            'delivery' => $result,
+            'confirmation' => $this->delivery()->confirmation($yearContext, $references),
+        ];
+    }
+
+    /**
+     * The batch a run is waiting for approval on, exactly as previewed: per channel the recipients, amounts, wording,
+     * deadline and fingerprint. Null once the previews have expired (a new cycle makes a new preview).
+     *
+     * @return array<string,mixed>|null
+     */
+    public function pendingPreview(int $inst, string $runId): ?array
+    {
+        $state = \Illuminate\Support\Facades\Cache::get($this->stateKey($inst, $runId));
+        if (! is_array($state) || ($state['inst'] ?? null) !== $inst || empty($state['payload_fingerprint'])) {
+            return null;
+        }
+
+        $enabled = $this->delivery()->settings($inst)['channels'];
+        $approval = $this->delivery()->approvalState($inst, (string) $state['payload_fingerprint']);
+        $channels = [];
+        foreach (($state['previews'] ?? []) as $channel => $pv) {
+            $d = $pv['data'] ?? [];
+            if (empty($d['fingerprint']) || (int) ($d['recipient_count'] ?? 0) < 1) {
+                continue;
+            }
+            $channels[] = [
+                'channel' => $channel,
+                'enabled' => in_array($channel, $enabled, true),
+                'recipient_count' => (int) $d['recipient_count'],
+                'unreachable_count' => (int) ($d['unreachable_count'] ?? 0),
+                'total_outstanding' => $d['total_outstanding'] ?? 0,
+                'deadline' => $d['deadline'] ?? null,
+                'sample_subject' => $d['sample_subject'] ?? null,
+                'sample_message' => $d['final_message'] ?? ($d['sample_message'] ?? null),
+                'recipients' => $d['recipients'] ?? [],
+                'warnings' => $d['warnings'] ?? [],
+            ];
+        }
+
+        return [
+            'run_id' => $runId,
+            'payload_fingerprint' => $state['payload_fingerprint'],
+            'approval_state' => $approval['state'],
+            'channels' => $channels,
+        ];
+    }
+
+    /** Remember who started the loop, so a cycle can run later with no browser, as that person, in this institute only. */
+    public function rememberLoopContext(int $inst, McpRequestContext $c): void
+    {
+        \Illuminate\Support\Facades\Cache::forever('fees_loop_ctx:' . $inst, [
+            'user' => $c->userId, 'role' => $c->role, 'allowed' => $c->allowedInstituteIds ?: [$inst], 'profile' => $c->userProfileId,
+            'client' => $c->clientId, 'term' => $c->termId, 'admin' => $c->isAdmin, 'student' => $c->isStudent,
+        ]);
+        \Illuminate\Support\Facades\Cache::forever('fees_seq_due:' . $inst, Carbon::now()->toIso8601String());
+    }
+
+    public function forgetLoopContext(int $inst): void
+    {
+        \Illuminate\Support\Facades\Cache::forget('fees_loop_ctx:' . $inst);
+        \Illuminate\Support\Facades\Cache::forget('fees_seq_due:' . $inst);
+    }
+
+    private function scheduleNextLoopCycle(int $inst): void
+    {
+        $interval = Schema::hasTable('fees_agent_state')
+            ? (int) DB::table('fees_agent_state')->where('sub_institute_id', $inst)->value('interval_seconds')
+            : 0;
+        \Illuminate\Support\Facades\Cache::forever('fees_seq_due:' . $inst, Carbon::now()->addSeconds(max(10, $interval ?: self::DEFAULT_INTERVAL_SECONDS))->toIso8601String());
+    }
+
+    /**
+     * Worker / scheduler entry point: run the five-agent sequence for every active institute whose cycle is due.
+     * An open screen gets $graceSeconds to run it first, so its agents are seen working one by one.
+     *
+     * @return int how many Fees loops are active (so a worker knows when to retire)
+     */
+    public function tickSequentialLoops(int $graceSeconds = 0): int
+    {
+        if (! Schema::hasTable('fees_agent_state')) {
+            return 0;
+        }
+
+        $active = 0;
+        foreach (DB::table('fees_agent_state')->where('is_active', true)->pluck('sub_institute_id') as $instId) {
+            $inst = (int) $instId;
+            $c = \Illuminate\Support\Facades\Cache::get('fees_loop_ctx:' . $inst);
+            if (! is_array($c)) {
+                continue; // started before the loop remembered its starter: it needs one Start from a screen
+            }
+            $active++;
+
+            $due = Carbon::parse(\Illuminate\Support\Facades\Cache::get('fees_seq_due:' . $inst, Carbon::now()->toIso8601String()));
+            if ($due->copy()->addSeconds($graceSeconds)->isFuture()) {
+                continue;
+            }
+
+            $this->runLoopCycle($inst, $c);
+        }
+
+        return $active;
+    }
+
+    /** One complete five-agent cycle as the person who started the loop. */
+    public function runLoopCycle(int $inst, array $c): ?array
+    {
+        $lease = 'fees_seq_lease:' . $inst;
+        if (! \Illuminate\Support\Facades\Cache::add($lease, 1, 900)) {
+            return null;
+        }
+
+        try {
+            $ctx = new McpRequestContext((int) $c['user'], (string) $c['role'], $inst, $c['allowed'] ?: [$inst], $c['profile'] ?? null, $c['client'] ?? null, null, $c['term'] ?? null, (bool) ($c['admin'] ?? false), (bool) ($c['student'] ?? false));
+            $result = [];
+            $runId = null;
+            for ($n = 1; $n <= 5; $n++) {
+                $options = ['auto' => true, 'lease_held' => true];
+                if ($runId !== null) {
+                    $options['run_id'] = $runId;
+                }
+                $result = $this->runStep($inst, $ctx, $n, $options);
+                if (! ($result['success'] ?? false)) {
+                    $this->scheduleNextLoopCycle($inst);
+                    break;
+                }
+                $runId = (string) ($result['run_id'] ?? $runId);
+                if (! empty($result['report_complete'])) {
+                    break;
+                }
+            }
+
+            return $result;
+        } catch (Throwable $e) {
+            Log::warning('[fees-agent-pipeline] unattended cycle failed', ['sub_institute_id' => $inst, 'error' => $e->getMessage()]);
+            $this->scheduleNextLoopCycle($inst);
+
+            return null;
+        } finally {
+            \Illuminate\Support\Facades\Cache::forget($lease);
+        }
+    }
+
+    /**
+     * One entry per student drafted a reminder, with the channels they were drafted on. No contact details.
+     *
+     * @param array<string,array<string,mixed>> $previews
+     * @return array<int,array<string,mixed>>
+     */
+    private function draftedStudents(array $previews): array
+    {
+        $by = [];
+        foreach ($previews as $channel => $pv) {
+            foreach (($pv['data']['recipients'] ?? []) as $r) {
+                $id = (int) ($r['student_id'] ?? 0);
+                if ($id === 0) {
+                    continue;
+                }
+                $by[$id] ??= ['student_id' => $id, 'name' => $r['name'] ?? null, 'class' => $r['class'] ?? null, 'outstanding' => $r['outstanding'] ?? null, 'channels' => []];
+                $by[$id]['channels'][] = $channel;
+            }
+        }
+
+        return array_slice(array_values($by), 0, 200);
+    }
+
+    /** Whether the Fees loop is still switched on, read fresh so Stop takes effect before the next agent or channel. */
+    private function loopActive(int $inst): bool
+    {
+        if (! Schema::hasTable('fees_agent_state')) {
+            return false;
+        }
+
+        return (bool) DB::table('fees_agent_state')->where('sub_institute_id', $inst)->value('is_active');
+    }
+
+    private function delivery(): FeesReminderDeliveryService
+    {
+        return app(FeesReminderDeliveryService::class);
+    }
+
 
     /**
      * Return the latest full pipeline snapshot (from cache, or computed live read-only once if cold)
@@ -1037,9 +1752,9 @@ class FeesAgentPipelineService
         return 'fees_pipeline_run:' . $inst . ':' . preg_replace('/[^a-f0-9-]/', '', $runId);
     }
 
-    private function saveState(array $state): void
+    private function saveState(array $state, int $ttlSeconds = 3600): void
     {
-        \Illuminate\Support\Facades\Cache::put($this->stateKey($state['inst'], $state['run_id']), $state, 3600);
+        \Illuminate\Support\Facades\Cache::put($this->stateKey($state['inst'], $state['run_id']), $state, $ttlSeconds);
     }
 
     private function note(string $text, bool $ok = true): void
@@ -1087,7 +1802,8 @@ class FeesAgentPipelineService
             $id = DB::table('fees_agent_state')->insertGetId([
                 'sub_institute_id' => $subInstituteId,
                 'agent_key' => self::AGENT_KEY,
-                'is_active' => true,
+                // Opening the screen must never start the automation: only an administrator pressing Start does.
+                'is_active' => false,
                 'interval_seconds' => self::DEFAULT_INTERVAL_SECONDS,
                 'last_heartbeat_at' => $now,
                 'summary_counts' => json_encode($defaultCounts),
@@ -1811,6 +2527,9 @@ class FeesAgentPipelineService
             'gate' => $gate['gate'],
             'gate_score' => $gate['score'],
             'duration_ms' => $ms,
+            // Real times: this record is built after the agent's work is finished, so the end is now.
+            'started_at' => Carbon::now()->subMilliseconds($ms)->toIso8601String(),
+            'finished_at' => Carbon::now()->toIso8601String(),
             'input' => $input,
             'output_summary' => $summary,
         ];

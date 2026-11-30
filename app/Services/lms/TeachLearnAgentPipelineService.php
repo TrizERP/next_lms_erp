@@ -548,6 +548,12 @@ class TeachLearnAgentPipelineService
                         }
                     }
 
+                    // A generic paper this agent stored before chapter-specific questions existed is not a finished assessment:
+                    // it counts as missing so the generator rewrites it in place. Rows a person made are never touched.
+                    if ($assessFound && $this->isLegacyAgentAssessment((int) $assessFound['content_id'], $subInstituteId)) {
+                        $assessFound = null;
+                    }
+
                     if ($assessFound) {
                         $chapExisting[] = [
                             'chapter_id' => (int) $chapRecord->id,
@@ -907,19 +913,39 @@ class TeachLearnAgentPipelineService
                         if (strcasecmp($mItem['resource_type'], 'Assessment') !== 0) {
                             continue;
                         }
-                        try {
-                            $assessmentResult = $this->contentAgentService->generateChapterAssessment(
-                                $subInstituteId,
-                                (int) $mItem['chapter_id'],
-                                $teachingApproach,
-                                $selectedTemplate,
-                                $selectedImages
-                            );
-                            $settle($assessmentResult, $mItem, 'Assessment', $selectedTemplate);
-                        } catch (Throwable $assEx) {
-                            Log::error("Failed to generate assessment for chapter {$mItem['chapter_id']}: " . $assEx->getMessage());
-                            $failedResources[] = ['chapter_id' => (int) $mItem['chapter_id'], 'resource_type' => 'Assessment', 'error' => $assEx->getMessage()];
-                        }
+                        // The paper is written by the model (about half a minute), which is more than a gateway waits for the
+                        // Start Agents answer. So it is written right AFTER the response is sent, needing no queue worker, and the
+                        // screen follows it through resource-status until it is stored or failed, like the study documents.
+                        $aChapterId = (int) $mItem['chapter_id'];
+                        $failKey = self::assessmentFailureKey($subInstituteId, $aChapterId);
+                        \Illuminate\Support\Facades\Cache::forget($failKey);
+                        $svc = $this->contentAgentService;
+                        $aApproach = $teachingApproach;
+                        $aTemplate = $selectedTemplate;
+                        $aImages = $selectedImages;
+                        app()->terminating(function () use ($svc, $subInstituteId, $aChapterId, $aApproach, $aTemplate, $aImages, $failKey) {
+                            try {
+                                $res = $svc->generateChapterAssessment($subInstituteId, $aChapterId, $aApproach, $aTemplate, $aImages);
+                                if (empty($res['success'])) {
+                                    \Illuminate\Support\Facades\Cache::put($failKey, (string) ($res['message'] ?? $res['error'] ?? 'The assessment could not be generated.'), 3600);
+                                }
+                            } catch (Throwable $assEx) {
+                                Log::error("Failed to generate assessment for chapter {$aChapterId}: " . $assEx->getMessage());
+                                \Illuminate\Support\Facades\Cache::put($failKey, $assEx->getMessage(), 3600);
+                            }
+                        });
+                        $pendingResources[] = [
+                            'kind' => 'document',
+                            'document_kind' => 'assessment',
+                            'chapter_id' => $aChapterId,
+                            'chapter_name' => $mItem['chapter_name'],
+                            'standard_id' => $mItem['standard_id'],
+                            'subject_id' => $mItem['subject_id'],
+                            'resource_type' => 'Assessment',
+                            'status' => 'generating',
+                            'message' => 'Being written for this chapter; it is stored automatically as an Assessment.',
+                        ];
+                        $assessmentResult = ['pending' => true];
                     }
                 }
             }
@@ -1294,6 +1320,22 @@ class TeachLearnAgentPipelineService
     /**
      * Persist an individual agent run executed during the pipeline to ai_agent_runs table.
      */
+    /** Cache key of the last reason an Assessment run failed for a chapter, read by resource-status. */
+    public static function assessmentFailureKey(int $subInstituteId, int $chapterId): string
+    {
+        return "teach_learn_assessment_failure_{$subInstituteId}_{$chapterId}";
+    }
+
+    /** True for a stored Assessment this agent wrote as the old generic template (our source, no current version marker). */
+    private function isLegacyAgentAssessment(int $contentId, int $subInstituteId): bool
+    {
+        $row = DB::table('content_master')->where('id', $contentId)->where('sub_institute_id', $subInstituteId)->first(['source', 'description']);
+
+        return $row !== null
+            && ($row->source ?? '') === 'ai_content_agent_generation'
+            && !str_contains((string) ($row->description ?? ''), \App\Services\Lms\ChapterAssessmentWriter::MARKER);
+    }
+
     /**
      * Read a content_master row back after generation. Returns a reason string if it is not really there, in the
      * right chapter and school, visible, and carrying content; null if it checks out.

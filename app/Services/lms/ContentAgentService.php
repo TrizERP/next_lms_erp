@@ -933,9 +933,7 @@ HTML;
         $timestamp = $now->timestamp;
         $title = "{$chapterName} - Chapter Mastery Assessment";
 
-        $htmlBody = $builder->buildChapterAssessment($ctx, $teachingApproach, $template);
-
-        // Concurrency guard: Check if Assessment already exists for this chapter
+        // Does an Assessment already exist for this chapter?
         $existingAssessment = DB::table('content_master')
             ->where('sub_institute_id', $subInstituteId)
             ->where('chapter_id', $chapterId)
@@ -947,33 +945,13 @@ HTML;
             })
             ->first();
 
-        if ($existingAssessment) {
-            // If the existing record is a skeletal placeholder (< 4000 chars or contains boilerplate), upgrade it in place with rich content!
-            if (strlen($existingAssessment->description ?? '') < 4000 || str_contains($existingAssessment->description ?? '', 'Define the primary principles and boundary conditions')) {
-                DB::table('content_master')
-                    ->where('id', $existingAssessment->id)
-                    ->update([
-                        'description' => $htmlBody,
-                        'file_size' => (string) strlen($htmlBody),
-                        'file_type' => 'pdf',
-                        'content_category' => 'Assessment',
-                        'meta_tags' => "ai_generated,teach_learn,Assessment,{$subjectName},template_{$template}",
-                    ]);
+        // A paper this agent wrote before chapter-specific questions existed was a generic template. Only such a row
+        // (our own source, no current marker) is rewritten in place; anything a person made or uploaded is left alone.
+        $isLegacyAgentPaper = $existingAssessment
+            && ($existingAssessment->source ?? '') === 'ai_content_agent_generation'
+            && !str_contains((string) ($existingAssessment->description ?? ''), ChapterAssessmentWriter::MARKER);
 
-                return [
-                    'success' => true,
-                    'status' => 'upgraded_rich_content',
-                    'is_new' => false,
-                    'content_id' => (int) $existingAssessment->id,
-                    'resource_type' => 'Assessment',
-                    'category' => 'Assessment',
-                    'title' => $existingAssessment->title,
-                    'file_type' => 'pdf',
-                    'format' => 'document',
-                    'message' => "Chapter Assessment #{$existingAssessment->id} successfully upgraded with comprehensive cognitive ladder and model answers.",
-                ];
-            }
-
+        if ($existingAssessment && !$isLegacyAgentPaper) {
             return [
                 'success' => true,
                 'status' => 'verified_existing',
@@ -985,6 +963,33 @@ HTML;
                 'file_type' => $existingAssessment->file_type ?? 'pdf',
                 'format' => 'assessment',
                 'message' => "Assessment already exists with ID #{$existingAssessment->id}. Verified and reused without duplicate.",
+            ];
+        }
+
+        // Real questions for THIS chapter. When the model cannot write them this throws and nothing is stored.
+        @set_time_limit(300);
+        $htmlBody = (new ChapterAssessmentWriter())->write($subInstituteId, $ctx, $teachingApproach);
+
+        if ($isLegacyAgentPaper) {
+            DB::table('content_master')->where('id', $existingAssessment->id)->update([
+                'description' => $htmlBody,
+                'file_size' => (string) strlen($htmlBody),
+                'file_type' => 'pdf',
+                'content_category' => 'Assessment',
+                'meta_tags' => "ai_generated,teach_learn,Assessment,{$subjectName}",
+            ]);
+
+            return [
+                'success' => true,
+                'status' => 'generated_new',
+                'is_new' => true,
+                'content_id' => (int) $existingAssessment->id,
+                'resource_type' => 'Assessment',
+                'category' => 'Assessment',
+                'title' => $existingAssessment->title,
+                'file_type' => 'pdf',
+                'format' => 'document',
+                'message' => "Assessment #{$existingAssessment->id} rewritten with questions written for this chapter.",
             ];
         }
 
