@@ -24,6 +24,12 @@ class AiModulePipelineTickCommand extends Command
     {
         app(UsersAgentPipelineService::class)->tickActive();
         app(AttendanceAgentPipelineService::class)->tickActive();
+        app(\App\Services\AI\Fees\FeesSequencePipeline::class)->tickActive();
+        app(\App\Services\AI\Exam\ExamSequencePipeline::class)->tickActive();
+        app(\App\Services\AI\Timetable\TimetableSequencePipeline::class)->tickActive();
+        app(\App\Services\AI\Admission\AdmissionSequencePipeline::class)->tickActive();
+        app(\App\Services\AI\Transport\TransportSequencePipeline::class)->tickActive();
+        app(\App\Services\AI\Inventory\InventorySequencePipeline::class)->tickActive();
         // Fees keeps its own loop state in fees_agent_state and applies its own due-time check.
         app(\App\Services\AI\Fees\FeesAgentPipelineService::class)->tickActiveAgents();
 

@@ -36,6 +36,19 @@ class FeesAgentController extends AiController
      * GET /api/ai/fees/agent/state
      * Returns continuous loop state, live metrics, and recent pipeline runs.
      */
+    /** The Fees pipeline's run log: every stored agent step of the institute, newest first, and each cycle's report. */
+    public function history(Request $request): JsonResponse
+    {
+        try {
+            $scope = $this->scope($request);
+            $this->assertStaffAccess($scope);
+
+            return $this->success('Fees agent history loaded.', app(\App\Services\Fees\FeesRunHistoryService::class)->history($scope->selectedInstituteId, (int) $request->input('limit', 200)));
+        } catch (Throwable $e) {
+            return $this->handle($e);
+        }
+    }
+
     public function state(Request $request): JsonResponse
     {
         try {
@@ -124,6 +137,8 @@ class FeesAgentController extends AiController
             $intervalSeconds = max(10, min(86400, $intervalSeconds));
 
             $result = $this->pipeline->activateContinuousMonitoring($scope->selectedInstituteId, $intervalSeconds);
+            // The loop runs as whoever pressed Start, in this institute only, even with every screen closed.
+            $this->pipeline->rememberLoopContext($scope->selectedInstituteId, $scope);
             $agenticResult = $this->agenticPipeline->activateContinuousMonitoring($scope->selectedInstituteId, max(60, $intervalSeconds));
             \App\Services\AI\Pipeline\BackgroundTick::ensureWorker();
 
@@ -150,6 +165,7 @@ class FeesAgentController extends AiController
             $this->assertAdminAccess($scope);
 
             $result = $this->pipeline->deactivateContinuousMonitoring($scope->selectedInstituteId);
+            $this->pipeline->forgetLoopContext($scope->selectedInstituteId);
             $agenticResult = $this->agenticPipeline->deactivate($scope->selectedInstituteId);
 
             $agentState = $this->pipeline->getAgentState($scope->selectedInstituteId);
@@ -253,7 +269,8 @@ class FeesAgentController extends AiController
                 'period' => 'sometimes|nullable|string|max:60',
                 'channel' => 'sometimes|nullable|in:email,sms,whatsapp',
                 'deadline' => 'sometimes|nullable|date',
-                'step' => 'sometimes|nullable|in:1,2,3,all',
+                'step' => 'sometimes|nullable|in:1,2,3,4,5,all',
+                'auto' => 'sometimes|boolean',
                 'run_id' => 'sometimes|nullable|string|max:64',
                 'persist' => 'sometimes|boolean',
             ]);
@@ -272,7 +289,7 @@ class FeesAgentController extends AiController
                 return $this->failure($report['error'] ?? 'Pipeline stopped at a validation gate.', 422, $report);
             }
 
-            return $this->success('Fees 3-agent sequential pipeline completed.', [
+            return $this->success('Fees 5-agent sequential pipeline step completed.', [
                 'report' => $report,
                 'server_time' => Carbon::now()->toIso8601String(),
             ]);
@@ -376,6 +393,123 @@ class FeesAgentController extends AiController
                 'academic_year' => $year['year'],
                 'server_time' => Carbon::now()->toIso8601String(),
             ]);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+
+    /**
+     * GET  /api/ai/fees/agent/channels  — which reminder channels are enabled for this institute.
+     * POST /api/ai/fees/agent/channels  — an administrator changes them.
+     */
+    public function channels(Request $request): JsonResponse
+    {
+        try {
+            $scope = $this->scope($request);
+            $delivery = app(\App\Services\Fees\FeesReminderDeliveryService::class);
+
+            if ($request->isMethod('post')) {
+                $this->assertAdminAccess($scope);
+                $validated = $request->validate(['channels' => 'present|array', 'channels.*' => 'string|in:email,sms,whatsapp']);
+
+                return $this->success('Reminder channels updated.', ['settings' => $delivery->saveSettings($scope, $validated['channels'])]);
+            }
+
+            $this->assertStaffAccess($scope);
+
+            return $this->success('Reminder channels loaded.', ['settings' => $delivery->settings($scope->selectedInstituteId)]);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+
+    /**
+     * POST /api/ai/fees/agent/approve-delivery
+     * An administrator approves the exact batch a run previewed; Agent 4 then delivers it.
+     */
+    public function approveDelivery(Request $request): JsonResponse
+    {
+        try {
+            $scope = $this->scope($request);
+            $this->assertAdminAccess($scope);
+
+            $validated = $request->validate([
+                'run_id' => 'required|string|max:64',
+                'payload_fingerprint' => 'required|string|size:64',
+            ]);
+
+            $result = $this->pipeline->approveDelivery($scope, $validated['run_id'], $validated['payload_fingerprint']);
+
+            if (! ($result['success'] ?? false)) {
+                return $this->failure($result['message'] ?? 'The approval was refused.', 422, $result);
+            }
+
+            return $this->success($result['message'], ['result' => $result, 'server_time' => Carbon::now()->toIso8601String()]);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+
+    /**
+     * GET /api/ai/fees/agent/delivery-history
+     * Approvals, delivery batches, per-student results and the stored cycle summaries.
+     */
+    public function deliveryHistory(Request $request): JsonResponse
+    {
+        try {
+            $scope = $this->scope($request);
+            $this->assertStaffAccess($scope);
+            $delivery = app(\App\Services\Fees\FeesReminderDeliveryService::class);
+
+            return $this->success('Delivery history loaded.', [
+                'history' => $delivery->history($scope, (int) $request->input('limit', 20)),
+                'runs' => $delivery->runs($scope, (int) $request->input('cycles', 8)),
+                'cycles' => $delivery->cycles($scope->selectedInstituteId, (int) $request->input('cycles', 10)),
+                'server_time' => Carbon::now()->toIso8601String(),
+            ]);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+
+    /**
+     * GET /api/ai/fees/agent/message-activity
+     * Every message with sent / delivered / read as separate statuses, who sent it, and the provider's response.
+     */
+    public function messageActivity(Request $request): JsonResponse
+    {
+        try {
+            $scope = $this->scope($request);
+            $this->assertStaffAccess($scope);
+
+            return $this->success('Message activity loaded.', [
+                'messages' => app(\App\Services\Fees\FeesReminderDeliveryService::class)->messageActivity($scope, (int) $request->input('limit', 40), $request->filled('channel') ? (string) $request->input('channel') : null),
+                'server_time' => Carbon::now()->toIso8601String(),
+            ]);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+
+    /**
+     * GET /api/ai/fees/agent/delivery-run?run_id=
+     * The students behind one automation run, with every attempt and the provider's own status.
+     */
+    public function deliveryRun(Request $request): JsonResponse
+    {
+        try {
+            $scope = $this->scope($request);
+            $this->assertStaffAccess($scope);
+            $validated = $request->validate(['run_id' => 'required|string|max:64']);
+
+            $detail = app(\App\Services\Fees\FeesReminderDeliveryService::class)->runDetail($scope, $validated['run_id']);
+
+            return $detail === null
+                ? $this->failure('No such run for this institute.', 404)
+                : $this->success('Run detail loaded.', [
+                    'run' => $detail + ['pending_preview' => $this->pipeline->pendingPreview($scope->selectedInstituteId, $validated['run_id'])],
+                    'server_time' => Carbon::now()->toIso8601String(),
+                ]);
         } catch (Throwable $exception) {
             return $this->handle($exception);
         }

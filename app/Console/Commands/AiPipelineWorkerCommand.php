@@ -45,13 +45,24 @@ class AiPipelineWorkerCommand extends Command
 
         try {
             while (true) {
+                // A cycle sets its own limit (ModuleAgentPipeline asks for 600 s), and PHP then kills this process that
+                // long after its last cycle. Every round starts from "no limit" again, which also restarts the clock.
+                @set_time_limit(0);
                 Cache::put(BackgroundTick::HEARTBEAT_KEY, $pid, BackgroundTick::HEARTBEAT_TTL);
 
                 $active = 0;
                 try {
                     $active += app(UsersAgentPipelineService::class)->tickActive(BackgroundTick::GRACE_SECONDS);
                     $active += app(AttendanceAgentPipelineService::class)->tickActive(BackgroundTick::GRACE_SECONDS);
+                    $active += app(\App\Services\AI\Fees\FeesSequencePipeline::class)->tickActive(BackgroundTick::GRACE_SECONDS);
+                    $active += app(\App\Services\AI\Exam\ExamSequencePipeline::class)->tickActive(BackgroundTick::GRACE_SECONDS);
+                    $active += app(\App\Services\AI\Timetable\TimetableSequencePipeline::class)->tickActive(BackgroundTick::GRACE_SECONDS);
+                    $active += app(\App\Services\AI\Admission\AdmissionSequencePipeline::class)->tickActive(BackgroundTick::GRACE_SECONDS);
+                    $active += app(\App\Services\AI\Transport\TransportSequencePipeline::class)->tickActive(BackgroundTick::GRACE_SECONDS);
+                    $active += app(\App\Services\AI\Inventory\InventorySequencePipeline::class)->tickActive(BackgroundTick::GRACE_SECONDS);
 
+                    // The five-agent Fees sequence first, then the governed recommendation sweep.
+                    app(\App\Services\Fees\FeesAgentPipelineService::class)->tickSequentialLoops(BackgroundTick::GRACE_SECONDS);
                     app(GovernedFeesPipeline::class)->tickActiveAgents();
                     if (Schema::hasTable('fees_agent_state')) {
                         $active += (int) DB::table('fees_agent_state')

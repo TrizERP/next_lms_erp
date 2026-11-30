@@ -138,6 +138,88 @@ class FeesQualityGateEngine
         return $this->summarise('Gate 3', 'Reminder Draft Safety', $checks);
     }
 
+    /**
+     * Gate 4 — delivery safety. A pure function over what Agent 4 actually did.
+     *
+     * @param array<string,mixed> $facts payload_fingerprint, approval_state, delivered (bool), channels (per-channel results),
+     *                                   delivery_event_id, confirmed_claims (count of 'delivered' claims), confirmed_by_provider
+     */
+    public function evaluateGate4(array $facts): array
+    {
+        $checks = [];
+        $payload = $facts['payload_fingerprint'] ?? null;
+        $channels = is_array($facts['channels'] ?? null) ? $facts['channels'] : [];
+        $attempted = array_filter($channels, static fn ($c) => ((int) ($c['accepted'] ?? 0) + (int) ($c['failed'] ?? 0) + (int) ($c['skipped'] ?? 0)) > 0);
+
+        if ($payload === null) {
+            $checks['payload_from_agent_3'] = $this->pass('Agent 3 produced no reminder payload (nobody eligible or reachable), so there was nothing to deliver.');
+            $checks['approval_before_send'] = $this->pass('Nothing was sent.');
+            $checks['approved_batch_matches'] = $this->pass('No batch to match.');
+            $checks['no_duplicate_sends'] = $this->pass('Nothing was sent.');
+            $checks['provider_responses_recorded'] = $this->pass('No provider was contacted.');
+            $checks['delivery_not_overstated'] = $this->pass('No delivery was claimed.');
+
+            return $this->summarise('Gate 4', 'Delivery Safety', $checks);
+        }
+
+        $checks['payload_from_agent_3'] = $this->pass('Payload fingerprint received from Agent 3.');
+
+        $state = (string) ($facts['approval_state'] ?? 'none');
+        $checks['approval_before_send'] = ($attempted === [] || $state === 'approved')
+            ? $this->pass($attempted === [] ? 'No message was sent without an approval.' : 'Every send was covered by an administrator approval of this fingerprint.')
+            : $this->fail('A message was sent without a valid approval of this fingerprint.');
+
+        $mismatch = array_filter($channels, static fn ($c) => ($c['status'] ?? '') === 'changed' && ((int) ($c['accepted'] ?? 0)) > 0);
+        $checks['approved_batch_matches'] = $mismatch === []
+            ? $this->pass('Each delivered channel matched the approved batch exactly; any changed channel was held for fresh approval.')
+            : $this->fail('A channel was sent although its list differed from the approved batch.');
+
+        $checks['no_duplicate_sends'] = ! empty($facts['duplicate_guard_failed'])
+            ? $this->fail('A student could have been messaged twice for the same channel and deadline.')
+            : $this->pass('Strict de-duplication was on: nobody already reminded for this deadline was sent again.');
+
+        $checks['provider_responses_recorded'] = ($attempted === [] || ! empty($facts['delivery_event_id']))
+            ? $this->pass($attempted === [] ? 'No provider was contacted.' : 'Each attempt and provider response was written to the audit ledger.')
+            : $this->fail('A delivery ran but its record could not be written.');
+
+        $claimed = (int) ($facts['delivered_claims'] ?? 0);
+        $confirmed = (int) ($facts['confirmed_by_provider'] ?? 0);
+        $checks['delivery_not_overstated'] = $claimed <= $confirmed
+            ? $this->pass('Delivery is reported only where a provider receipt confirms it; everything else is "accepted".')
+            : $this->fail('More messages were reported delivered than any provider confirmed.');
+
+        return $this->summarise('Gate 4', 'Delivery Safety', $checks);
+    }
+
+    /**
+     * Gate 5 — summary integrity: the cycle figures must reconcile with what each agent produced.
+     *
+     * @param array<string,mixed> $facts eligible, drafted, held, accepted, failed, skipped, delivered_claims, confirmed_by_provider, history_recorded
+     */
+    public function evaluateGate5(array $facts): array
+    {
+        $checks = [];
+
+        $drafted = (int) ($facts['drafted'] ?? 0);
+        $eligible = (int) ($facts['eligible'] ?? 0);
+        $accepted = (int) ($facts['accepted'] ?? 0);
+        $reached = $accepted + (int) ($facts['failed'] ?? 0) + (int) ($facts['skipped'] ?? 0);
+
+        $checks['counts_reconcile'] = ($drafted <= $eligible * max(1, (int) ($facts['channels_drafted'] ?? 1)) && $reached <= max($drafted, 0))
+            ? $this->pass(sprintf('%d eligible, %d reminder(s) drafted, %d attempted: each stage is within the one before.', $eligible, $drafted, $reached))
+            : $this->fail('A later agent reports more than the earlier agent handed it.');
+
+        $checks['history_recorded'] = ! empty($facts['history_recorded'])
+            ? $this->pass('The cycle summary was written to the audit ledger.')
+            : $this->fail('The cycle summary could not be stored.');
+
+        $checks['nothing_overstated'] = ((int) ($facts['delivered_claims'] ?? 0)) <= ((int) ($facts['confirmed_by_provider'] ?? 0))
+            ? $this->pass('Delivered counts only provider-confirmed messages.')
+            : $this->fail('The summary counts messages as delivered without provider confirmation.');
+
+        return $this->summarise('Gate 5', 'Summary Integrity', $checks);
+    }
+
     public function computeCompositeScore(array $gates): array
     {
         $scores = [];

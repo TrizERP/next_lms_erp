@@ -403,6 +403,7 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
             */
             Route::prefix('fees/agent')->group(function () {
                 Route::get('state', [\App\Http\Controllers\AI\FeesAgentController::class, 'state']);
+                Route::get('history', [\App\Http\Controllers\AI\FeesAgentController::class, 'history']);
                 Route::post('start', [\App\Http\Controllers\AI\FeesAgentController::class, 'start']);
                 Route::post('stop', [\App\Http\Controllers\AI\FeesAgentController::class, 'stop']);
                 Route::post('run-now', [\App\Http\Controllers\AI\FeesAgentController::class, 'runNow']);
@@ -412,6 +413,11 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
                 Route::get('standards', [\App\Http\Controllers\AI\FeesAgentController::class, 'standards']);
                 Route::get('students', [\App\Http\Controllers\AI\FeesAgentController::class, 'students']);
                 Route::post('send', [\App\Http\Controllers\AI\FeesAgentController::class, 'send']);
+                Route::match(['get', 'post'], 'channels', [\App\Http\Controllers\AI\FeesAgentController::class, 'channels']);
+                Route::post('approve-delivery', [\App\Http\Controllers\AI\FeesAgentController::class, 'approveDelivery']);
+                Route::get('delivery-history', [\App\Http\Controllers\AI\FeesAgentController::class, 'deliveryHistory']);
+                Route::get('delivery-run', [\App\Http\Controllers\AI\FeesAgentController::class, 'deliveryRun']);
+                Route::get('message-activity', [\App\Http\Controllers\AI\FeesAgentController::class, 'messageActivity']);
             });
 
             /*
@@ -419,7 +425,7 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
             | Read / analyse / draft only. start/stop switch the continuous automation on and off; there
             | is deliberately no route that executes, sends or writes a business record.
             */
-            foreach (['users', 'attendance'] as $pipelineModule) {
+            foreach (['users', 'attendance', 'fees-flow', 'exam-flow', 'timetable', 'admission-flow', 'transport-flow', 'inventory-flow'] as $pipelineModule) {
                 Route::prefix($pipelineModule . '/agent')->group(function () use ($pipelineModule) {
                     Route::get('state', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'state'])->defaults('module', $pipelineModule);
                     Route::get('eso', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'eso'])->defaults('module', $pipelineModule);
@@ -427,6 +433,8 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
                     Route::post('stop', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'stop'])->defaults('module', $pipelineModule);
                     Route::post('interval', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'interval'])->defaults('module', $pipelineModule);
                     Route::get('outputs', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'outputs'])->defaults('module', $pipelineModule);
+                    Route::get('run', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'run'])->defaults('module', $pipelineModule);
+                    Route::get('history', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'history'])->defaults('module', $pipelineModule);
                     Route::post('pipeline', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'pipeline'])->defaults('module', $pipelineModule);
                 });
             }

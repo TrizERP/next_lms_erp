@@ -262,14 +262,17 @@ class FeesReminderService
             if ($this->isMobile($channel) && $outages >= self::GATEWAY_OUTAGES_BEFORE_STOP && $recipient['contact'] !== null) {
                 // The gateway has not answered twice running; more attempts would only be more
                 // waiting. They are recorded as failed — not skipped, and not "sent".
-                $results[] = $this->record($context, $recipient, $channel, $deadline, $reference, 'failed', 'Not attempted: the '.($channel === 'whatsapp' ? 'WhatsApp service' : 'SMS gateway').' could not be reached for the previous messages.');
+                $results[] = $this->record($context, $recipient, $channel, $deadline, $reference, 'failed', 'Not attempted: the '.($channel === 'whatsapp' ? 'WhatsApp service' : 'SMS gateway').' could not be reached for the previous messages.', true);
 
                 continue;
             }
 
             // The same reminder to the same person, already accepted a moment ago (a double-clicked
             // Approve, a retried request): said, recorded as skipped, and not sent again.
-            $earlier = $recipient['contact'] === null ? null : $this->recentlySentAt($context, (int) $recipient['student_id'], $channel, $deadline);
+            // `strict_dedupe` is the automated delivery agent's rule: the same student, channel and deadline
+            // (one reminder cycle) is never sent twice, however long ago the first was accepted. The default
+            // stays the short window the conversational path has always used.
+            $earlier = $recipient['contact'] === null ? null : $this->recentlySentAt($context, (int) $recipient['student_id'], $channel, $deadline, ! empty($arguments['strict_dedupe']));
 
             if ($earlier !== null) {
                 $results[] = $this->record($context, $recipient, $channel, $deadline, $reference, 'skipped', 'Already sent at '.$earlier.'; not sent again.');
@@ -332,6 +335,8 @@ class FeesReminderService
                 'is_custom_amount' => ! empty($r['is_custom_amount']),
                 'status' => $r['status'],
                 'detail' => $r['detail'],
+                // A refusal that is the provider being unreachable, as opposed to a bad number or a rejection.
+                'retryable' => $r['status'] === 'failed' && ! empty($r['outage']),
             ], $results),
         ];
 
@@ -464,9 +469,68 @@ class FeesReminderService
             // delivered, a skipped one was never sent.
             'delivery_status' => ($delivery = $this->deliveryOf($stored === 'completed' ? 'sent' : $stored, (string) ($result['channel'] ?? 'email'), $result['provider_id'] ?? null, $context, (string) $row->created_at))[0],
             'delivery_note' => $delivery[1],
+            // The same facts as three statuses an administrator can read at a glance. See messageStatusFrom().
+            'status_trail' => $this->messageStatusFrom((string) ($result['channel'] ?? 'email'), $stored === 'completed' ? 'sent' : $stored, $delivery),
             'recorded_at' => (string) $row->created_at,
             'recorded_by' => $row->actor_id === null ? null : (int) $row->actor_id,
         ];
+    }
+
+    /**
+     * Sent / delivered / read for one message, from what the provider itself has reported.
+     *
+     *   sent       accepted | failed | skipped        (accepted = the provider took it; that is not delivery)
+     *   delivery   delivered | pending | not_confirmed | failed | not_supported | unknown | not_sent
+     *   read       read | unknown | not_supported | not_sent
+     *
+     * Email never reports delivery or reads, and SMS never reports a read: those say not_supported rather than guessing.
+     * WhatsApp reports both, but only through Meta's callbacks, so without a receipt they stay pending / unknown.
+     *
+     * @return array{sent:string, delivery:array{state:string,note:string}, read:array{state:string,note:string}}
+     */
+    public function messageStatus(string $channel, string $status, ?string $providerId, ?string $sentAt, ?McpRequestContext $context = null): array
+    {
+        return $this->messageStatusFrom($channel, $status, $this->deliveryOf($status, $channel, $providerId, $context, $sentAt));
+    }
+
+    /**
+     * @param  array{0:string,1:string}  $delivery  [state, note] as deliveryOf() returns it
+     * @return array{sent:string, delivery:array{state:string,note:string}, read:array{state:string,note:string}}
+     */
+    private function messageStatusFrom(string $channel, string $status, array $delivery): array
+    {
+        [$state, $note] = $delivery;
+        $sent = $status === 'sent' ? 'accepted' : ($status === 'failed' ? 'failed' : 'skipped');
+
+        if ($status !== 'sent') {
+            $never = ['state' => 'not_sent', 'note' => $status === 'failed' ? 'The provider did not accept it, so it was not delivered.' : 'It was never sent.'];
+
+            return ['sent' => $sent, 'delivery' => $never, 'read' => ['state' => 'not_sent', 'note' => $never['note']]];
+        }
+
+        if ($channel === 'email') {
+            return [
+                'sent' => $sent,
+                'delivery' => ['state' => 'not_supported', 'note' => 'Email does not report delivery: the mail server accepted it, and whether it reached the inbox is not reported.'],
+                'read' => ['state' => 'not_supported', 'note' => 'Email has no read receipts here.'],
+            ];
+        }
+
+        $delivered = in_array($state, ['delivered', 'read'], true);
+        $deliveryState = match (true) {
+            $delivered => 'delivered',
+            in_array($state, ['pending', 'not_confirmed', 'unknown'], true) => $state,
+            in_array($state, ['failed', 'not_delivered'], true) => 'failed',
+            default => 'unknown',
+        };
+
+        $read = $channel === 'sms'
+            ? ['state' => 'not_supported', 'note' => 'SMS has no read receipts.']
+            : ($state === 'read'
+                ? ['state' => 'read', 'note' => 'WhatsApp reports the message was read.']
+                : ['state' => 'unknown', 'note' => 'Not reported. WhatsApp sends a read receipt only after the recipient reads it, and only if they have read receipts switched on and Meta\'s callbacks reach this system.']);
+
+        return ['sent' => $sent, 'delivery' => ['state' => $deliveryState, 'note' => $note], 'read' => $read];
     }
 
     // ----------------------------------------------------------------- internals
@@ -671,9 +735,15 @@ class FeesReminderService
             } catch (Throwable $exception) {
                 report($exception);
 
+                // A mail server that cannot be reached, times out or asks to try again later is a temporary failure and
+                // is retried; a refused address or a rejected message is not.
+                $temporary = $exception instanceof \Symfony\Component\Mailer\Exception\TransportExceptionInterface
+                    && preg_match('/connect|timed out|timeout|temporar|try again|\b(421|450|451|452)\b/i', $exception->getMessage()) === 1;
+
                 return $this->record(
                     $context, $recipient, $channel, $deadline, $reference, 'failed',
-                    'The mail server did not accept it: '.Str::limit(trim($exception->getMessage()), 140, '…')
+                    'The mail server did not accept it: '.Str::limit(trim($exception->getMessage()), 140, '…'),
+                    $temporary
                 );
             }
         }
@@ -891,20 +961,25 @@ class FeesReminderService
      * two requests that both carry a valid approval, or a retry after a timeout, still cannot send
      * one person two identical messages.
      */
-    protected function recentlySentAt(McpRequestContext $context, int $studentId, string $channel, Carbon $deadline): ?string
+    protected function recentlySentAt(McpRequestContext $context, int $studentId, string $channel, Carbon $deadline, bool $anyTime = false): ?string
     {
         try {
             if (! Schema::hasTable('ai_audit_logs')) {
                 return null;
             }
 
-            $rows = DB::table('ai_audit_logs')
+            $query = DB::table('ai_audit_logs')
                 ->where('event_type', self::EVENT)
                 ->where('sub_institute_id', $context->selectedInstituteId)
-                ->where('subject_id', $studentId)
-                ->where('created_at', '>=', now()->subMinutes(self::DUPLICATE_WINDOW_MINUTES))
+                ->where('subject_id', $studentId);
+
+            if (! $anyTime) {
+                $query->where('created_at', '>=', now()->subMinutes(self::DUPLICATE_WINDOW_MINUTES));
+            }
+
+            $rows = $query
                 ->orderByDesc('id')
-                ->limit(10)
+                ->limit($anyTime ? 200 : 10)
                 ->get(['id', 'subject_id', 'outcome', 'payload', 'created_at', 'actor_id']);
 
             foreach ($rows as $row) {

@@ -106,6 +106,169 @@ class PipelineHistoryService
         return $roster;
     }
 
+    /**
+     * Every executed agent step of this institute, newest first — the run log of a pipeline, taken from the same
+     * stored rows for cycles the browser ran and cycles the background worker ran — and the final report of each cycle.
+     *
+     * @return array{steps: array<int, array<string, mixed>>, finals: array<int, array<string, mixed>>}
+     */
+    public function history(ModuleAgentPipeline $pipeline, int $inst, int $limit = 200): array
+    {
+        if (! Schema::hasTable('ai_audit_logs')) {
+            return ['steps' => [], 'finals' => [], 'running' => null];
+        }
+        $m = $pipeline->auditModule();
+        // The stored payload carries every result table of the step (large, and the remote database is slow to ship it).
+        // The log needs only the headline fields, so the database extracts just those.
+        $rows = DB::table('ai_audit_logs')->where('sub_institute_id', $inst)->where('event_type', "module.{$m}.pipeline_step")
+            ->selectRaw("id, related_id, related_type, message, outcome, duration_ms, actor_id, created_at,
+                JSON_UNQUOTE(JSON_EXTRACT(payload, '$.pipeline_run_id')) AS j_run, JSON_EXTRACT(payload, '$.academic_year') AS j_year,
+                JSON_EXTRACT(payload, '$.records') AS j_records, JSON_EXTRACT(payload, '$.metrics') AS j_metrics,
+                JSON_EXTRACT(payload, '$.findings') AS j_findings, JSON_EXTRACT(payload, '$.sources') AS j_sources,
+                JSON_EXTRACT(payload, '$.gate') AS j_gate, JSON_UNQUOTE(JSON_EXTRACT(payload, '$.received.message')) AS j_received,
+                JSON_EXTRACT(payload, '$.tables[*].title') AS j_ttitles, JSON_EXTRACT(payload, '$.tables[*].total') AS j_ttotals,
+                JSON_EXTRACT(payload, '$.actions[*].type') AS j_atypes")
+            ->orderByDesc('id')->limit(min(max($limit, 1), 500))->get();
+        $users = $this->userNames($inst, $rows->pluck('actor_id')->filter()->all());
+
+        $steps = [];
+        foreach ($rows as $r) {
+            $dec = static fn ($v) => $v === null ? null : json_decode((string) $v, true);
+            $titles = $dec($r->j_ttitles) ?: [];
+            $totals = $dec($r->j_ttotals) ?: [];
+            $p = [
+                'pipeline_run_id' => $r->j_run, 'academic_year' => $dec($r->j_year), 'records' => $dec($r->j_records), 'metrics' => $dec($r->j_metrics) ?: [],
+                'findings' => $dec($r->j_findings) ?: [], 'sources' => $dec($r->j_sources) ?: [], 'gate' => $dec($r->j_gate),
+                'received' => $r->j_received !== null ? ['message' => $r->j_received] : null,
+                'tables' => array_map(static fn ($t, $n) => ['title' => $t, 'total' => $n], $titles, array_pad($totals, count($titles), 0)),
+                'actions' => array_map(static fn ($t) => ['type' => $t], $dec($r->j_atypes) ?: []),
+            ];
+            $ms = (int) $r->duration_ms;
+            $end = strtotime((string) $r->created_at);
+            $gate = $p['gate'] ?? null;
+            $failed = null;
+            foreach (($gate['checks'] ?? []) as $name => $c) {
+                if (($c['status'] ?? '') !== 'passed') {
+                    $failed = str_replace('_', ' ', (string) $name) . ' — ' . ($c['message'] ?? '');
+                    break;
+                }
+            }
+            $steps[] = [
+                'pipeline_run_id' => $p['pipeline_run_id'] ?? null, 'step' => (int) $r->related_id, 'agent_id' => $r->related_type, 'agent_name' => $r->message,
+                'status' => $r->outcome === 'success' ? 'success' : 'failure',
+                'started_at' => $end ? date('Y-m-d H:i:s', $end - (int) round($ms / 1000)) : null, 'finished_at' => $r->created_at, 'duration_ms' => $ms,
+                'started_by' => ['id' => $r->actor_id ? (int) $r->actor_id : null, 'name' => $users[$r->actor_id] ?? null],
+                'academic_year' => $p['academic_year'] ?? null, 'records' => $p['records'] ?? null, 'metrics' => $p['metrics'] ?? [], 'findings' => $p['findings'] ?? [],
+                'sources' => $p['sources'] ?? [], 'gate' => $gate ? ['name' => $gate['name'] ?? null, 'score' => $gate['score'] ?? null, 'status' => $gate['status'] ?? null, 'passed_checks' => $gate['passed_checks'] ?? null, 'total_checks' => $gate['total_checks'] ?? null] : null,
+                'error' => $failed, 'received' => $p['received']['message'] ?? null,
+                'tables' => array_map(static fn ($t) => ['title' => $t['title'] ?? '', 'total' => $t['total'] ?? 0], $p['tables'] ?? []),
+                'graph_queries' => count(array_filter($p['actions'] ?? [], static fn ($a) => ($a['type'] ?? '') === 'graph')),
+            ];
+        }
+
+        $finalRows = DB::table('ai_audit_logs')->where('sub_institute_id', $inst)->where('event_type', "module.{$m}.pipeline_final")->orderByDesc('id')->limit(50)->get();
+        $finals = [];
+        foreach ($finalRows as $r) {
+            $p = json_decode((string) $r->payload, true) ?: [];
+            $f = $p['final'] ?? [];
+            $finals[] = [
+                'pipeline_run_id' => $p['pipeline_run_id'] ?? null, 'generated_at' => $r->created_at, 'status' => $p['status'] ?? 'completed', 'duration_ms' => $r->duration_ms,
+                'headline' => $f['headline'] ?? null, 'next_action' => $f['next_action'] ?? null, 'severity' => $f['severity'] ?? null, 'report' => $f['report'] ?? null,
+                'recommendations' => count($f['recommendations'] ?? []), 'unresolved' => count($f['unresolved'] ?? []),
+            ];
+        }
+
+        // A cycle that holds the lease is running: the agent it is on is the one after its last stored step.
+        $auto = $pipeline->autoState($inst);
+        $running = null;
+        if (! empty($auto['cycle_running'])) {
+            $runId = $auto['running_run_id'] ?? null;
+            $done = count(array_filter($steps, static fn ($s) => $runId !== null && $s['pipeline_run_id'] === $runId));
+            $next = $done + 1;
+            $agent = $pipeline->agents()[$next] ?? null;
+            $lastOfRun = null;
+            foreach ($steps as $s) {
+                if ($runId !== null && $s['pipeline_run_id'] === $runId) {
+                    $lastOfRun = $s;
+                    break;
+                }
+            }
+            if ($agent) {
+                $running = ['pipeline_run_id' => $runId, 'step' => $next, 'agent_id' => $agent['agent_id'], 'agent_name' => $agent['name'], 'since' => $lastOfRun['finished_at'] ?? null];
+            }
+        }
+
+        return ['steps' => $steps, 'finals' => $finals, 'running' => $running];
+    }
+
+    /**
+     * One run exactly as stored: every agent that has finished, with the records it read, its metrics, tables,
+     * graph and SQL actions, gate checks and what it received — plus whether the cycle is still going.
+     * Works for cycles the browser drove and for cycles the background worker ran, because both write the same rows.
+     * With no $runId, the newest run of this institute.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function run(ModuleAgentPipeline $pipeline, int $inst, ?string $runId = null): ?array
+    {
+        if (! Schema::hasTable('ai_audit_logs')) {
+            return null;
+        }
+        $m = $pipeline->auditModule();
+        $stepEvent = "module.{$m}.pipeline_step";
+
+        if ($runId === null || $runId === '') {
+            $newest = DB::table('ai_audit_logs')->where('sub_institute_id', $inst)->where('event_type', $stepEvent)->orderByDesc('id')->first();
+            if (! $newest) {
+                return null;
+            }
+            $runId = (string) ((json_decode((string) $newest->payload, true) ?: [])['pipeline_run_id'] ?? '');
+        }
+        if ($runId === '') {
+            return null;
+        }
+        $like = '%"pipeline_run_id":"' . addcslashes($runId, '%_\\') . '"%';
+
+        $rows = DB::table('ai_audit_logs')->where('sub_institute_id', $inst)->where('event_type', $stepEvent)->where('payload', 'like', $like)->orderBy('id')->get();
+        if ($rows->isEmpty()) {
+            return null;
+        }
+        $users = $this->userNames($inst, $rows->pluck('actor_id')->filter()->all());
+        $steps = [];
+        foreach ($rows as $r) {
+            $p = json_decode((string) $r->payload, true) ?: [];
+            $ms = (int) $r->duration_ms;
+            $end = strtotime((string) $r->created_at);
+            $steps[] = [
+                'step' => (int) $r->related_id, 'agent_id' => $r->related_type, 'agent_name' => $r->message,
+                'status' => $r->outcome === 'success' ? 'completed' : 'failed',
+                'started_at' => $end ? date('Y-m-d H:i:s', $end - (int) round($ms / 1000)) : null, 'finished_at' => $r->created_at, 'duration_ms' => $ms,
+                'tool' => $p['tool'] ?? null, 'input' => $p['input'] ?? [], 'records' => $p['records'] ?? null, 'metrics' => $p['metrics'] ?? [],
+                'findings' => $p['findings'] ?? [], 'sources' => $p['sources'] ?? [], 'actions' => $p['actions'] ?? [], 'tables' => $p['tables'] ?? [],
+                'gate' => $p['gate'] ?? null, 'received' => $p['received'] ?? null, 'agent_run_id' => $p['agent_run_id'] ?? null,
+            ];
+        }
+
+        $finalRow = DB::table('ai_audit_logs')->where('sub_institute_id', $inst)->where('event_type', "module.{$m}.pipeline_final")->where('payload', 'like', $like)->orderByDesc('id')->first();
+        $final = $finalRow ? ((json_decode((string) $finalRow->payload, true) ?: [])['final'] ?? null) : null;
+        $first = $rows->first();
+        $last = $rows->last();
+        $lastFailed = $last->outcome !== 'success';
+
+        return [
+            'pipeline_run_id' => $runId,
+            'started_at' => $steps[0]['started_at'],
+            'last_activity_at' => $finalRow->created_at ?? $last->created_at,
+            'started_by' => ['id' => $first->actor_id ? (int) $first->actor_id : null, 'name' => $users[$first->actor_id] ?? null],
+            'academic_year' => (json_decode((string) $first->payload, true) ?: [])['academic_year'] ?? null,
+            'steps' => $steps,
+            'final' => $final,
+            'complete' => $finalRow !== null,
+            'failed' => $lastFailed,
+            'step_count' => $pipeline->stepCount(),
+        ];
+    }
+
     /** @return array<int, array<string, mixed>> */
     private function stepsOf(string $m, int $inst, string $pipelineRunId): array
     {

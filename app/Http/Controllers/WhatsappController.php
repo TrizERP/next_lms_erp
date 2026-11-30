@@ -493,7 +493,11 @@ class WhatsappController extends Controller
                     'Authorization' => 'Bearer ' . $accessToken,
                     'Content-Type' => 'application/json',
                 ],
-                'json' => $payload
+                'json' => $payload,
+                // Guzzle waits forever by default; an unanswered request must fail (and be retried by the caller)
+                // instead of freezing whoever is sending, such as the background automation worker.
+                'connect_timeout' => 8,
+                'timeout' => 20,
             ]);
 
             return [json_decode($response->getBody(), true), null];
