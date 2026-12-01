@@ -3,8 +3,10 @@
 namespace App\Domain\AI\Lifecycle\Plan;
 
 use App\Domain\AI\Lifecycle\Flows\AdmissionsFlow;
+use App\Domain\AI\Lifecycle\Flows\DashboardBriefingFlow;
 use App\Domain\AI\Lifecycle\Flows\ExamQuestionHelpFlow;
 use App\Domain\AI\Lifecycle\Flows\FeesRemindersFlow;
+use App\Domain\AI\Lifecycle\Flows\ModuleBriefingFlow;
 use App\Domain\AI\Lifecycle\Flows\FeesStudentDetailFlow;
 use App\Domain\AI\Lifecycle\Flows\ParentMessageFlow;
 use App\Domain\AI\Lifecycle\StageContext;
@@ -104,6 +106,21 @@ class DeterministicPlanner implements Planner
 
         if ($examHelp !== null) {
             return $examHelp;
+        }
+
+        // "What are the three most important things I should do today?" on a leadership dashboard. No intent
+        // matches it and a model plan used to decline it as subjective, so it is read from the dashboard's own figures.
+        $briefing = $this->dashboardBriefingPlan($context);
+
+        if ($briefing !== null) {
+            return $briefing;
+        }
+
+        // The same for a module page's own suggested question ("What is the current hostel occupancy?").
+        $moduleBriefing = $this->moduleBriefingPlan($context);
+
+        if ($moduleBriefing !== null) {
+            return $moduleBriefing;
         }
 
         $intent = $context->intent;
@@ -309,6 +326,102 @@ class DeterministicPlanner implements Planner
                 'module' => $context->module->key,
                 'confidence' => 0.95,
                 'matched_by' => 'exam attempt screen',
+            ],
+        );
+    }
+
+    /**
+     * The dashboard briefing: what needs the person today, which classes and departments need a look, or what changed.
+     *
+     * The intent is replaced for the same reason as the exam help plan: the later stages key off it, and left as the
+     * classifier guessed it ("not understood") they would treat a answered question as an unanswered one.
+     */
+    private function dashboardBriefingPlan(StageContext $context): ?Plan
+    {
+        $arguments = DashboardBriefingFlow::target($context);
+
+        if ($arguments === null) {
+            return null;
+        }
+
+        $context->intent = new Intent(
+            key: DashboardBriefingFlow::INTENT,
+            label: 'Dashboard briefing',
+            confidence: 0.95,
+            slots: $arguments,
+            matched: ['resolved_by' => 'dashboard page + briefing question'],
+        );
+
+        return new Plan(
+            goal: 'Tell the person what the dashboard\'s own figures say needs them.',
+            steps: [
+                new PlanStep(
+                    'read_briefing',
+                    'Read the dashboard figures this question is about and rank them.',
+                    DashboardBriefingFlow::TOOL,
+                    $arguments
+                ),
+                new PlanStep('report', 'Say what needs attention, why, and what to do about it.'),
+            ],
+            source: Plan::SOURCE_DETERMINISTIC,
+            route: DashboardBriefingFlow::ROUTE,
+            intentKey: DashboardBriefingFlow::INTENT,
+            candidateTools: [DashboardBriefingFlow::TOOL],
+            toolSelectionStrategy: 'dashboard_briefing',
+            context: [
+                'module' => $context->module->key,
+                'confidence' => 0.95,
+                'matched_by' => 'dashboard page + briefing question',
+            ],
+        );
+    }
+
+    /**
+     * A module page's own question: the one tool that holds the answer, then a report built from its figures.
+     *
+     * The intent is replaced for the same reason as the dashboard briefing's: left as the classifier guessed it ("not
+     * understood", "the intervention outcome") the later stages would treat an answered question as an unanswered one.
+     */
+    private function moduleBriefingPlan(StageContext $context): ?Plan
+    {
+        $target = ModuleBriefingFlow::target($context);
+
+        if ($target === null) {
+            return null;
+        }
+
+        $context->intent = new Intent(
+            key: ModuleBriefingFlow::INTENT,
+            label: 'Module briefing',
+            confidence: 0.95,
+            slots: ['topic' => $target['topic'], 'arguments' => $target['arguments'] + $target['hints']],
+            matched: ['resolved_by' => 'module page + its suggested question'],
+        );
+
+        $steps = [new PlanStep(ModuleBriefingFlow::STEP, 'Read the figures this question is about.', $target['tool'], $target['arguments'])];
+        $tools = [$target['tool']];
+
+        // Further figures the answer also needs, each read under its own step so the answer can tell them apart.
+        foreach ($target['extra'] as $name => $extra) {
+            $steps[] = new PlanStep('read_'.$name, 'Read the '.$name.' this question also needs.', $extra['tool'], $extra['arguments']);
+            $tools[] = $extra['tool'];
+        }
+
+        $steps[] = new PlanStep('report', 'Say what the figures show, and what they do not.');
+
+        return new Plan(
+            goal: 'Answer the page\'s own question from the module\'s figures.',
+            steps: $steps,
+            source: Plan::SOURCE_DETERMINISTIC,
+            route: ModuleBriefingFlow::ROUTE,
+            intentKey: ModuleBriefingFlow::INTENT,
+            candidateTools: array_values(array_unique($tools)),
+            toolSelectionStrategy: 'module_briefing',
+            context: [
+                'module' => $context->module->key,
+                'topic' => $target['topic'],
+                'confidence' => 0.95,
+                'matched_by' => 'module page + its suggested question',
             ],
         );
     }

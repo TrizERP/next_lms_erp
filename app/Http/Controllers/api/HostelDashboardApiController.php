@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\api;
 
 use App\Http\Controllers\Controller;
+use App\Services\Dashboards\CallerRole;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -79,7 +80,7 @@ class HostelDashboardApiController extends Controller
             ->groupBy('acm.title')
             ->get();
 
-        return response()->json([
+        return response()->json(CallerRole::shape([
             'status' => '1',
             'message' => 'Success',
             'context' => [
@@ -95,6 +96,6 @@ class HostelDashboardApiController extends Controller
             ],
             'allocations_by_hostel' => $allocationsByHostel,
             'allocations_by_category' => $allocationsByCategory,
-        ]);
+        ], 'hostel', []));
     }
 }

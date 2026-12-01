@@ -143,7 +143,8 @@ class ConversationalNarrator
             || $context->get('fees_reminders_flow') !== null
             || $context->get('parent_message_flow') !== null
             || $context->get('fees_student_flow') !== null
-            || $context->plan?->route === 'exam_question_help_flow') {
+            || $context->plan?->route === 'exam_question_help_flow'
+            || in_array($context->plan?->route, ['dashboard_briefing_flow', 'module_briefing_flow'], true)) {
             return null;
         }
 
