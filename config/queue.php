@@ -77,12 +77,40 @@ return [
             'after_commit' => false,
         ],
 
-        // Course Presentation drafts (App\Jobs\GenerateCoursePresentationJob). Own queue name so a worker for them never
-        // runs the unrelated jobs waiting in `default` (nothing consumed `default`, so drafts used to wait there until they
-        // were marked "worker did not start"), and a retry_after ABOVE the job's 7200s timeout so a running draft is never
-        // handed to a second worker. Start the worker with
-        //   php artisan queue:work course_presentation --queue=course-presentation --sleep=3 --tries=1 --timeout=7200 --max-time=3600
-        // and restart it after the pipeline's code changes (the job refuses to run on a worker older than that code).
+        // AI generation pools. Same `jobs` table as every database connection here, but one queue (and so one worker pool) per kind
+        // of work, so a 30-minute presentation draft never makes a 5-minute study document wait behind it.
+        //
+        //   ai_docs   App\Jobs\GenerateStudyDocumentJob   (revision notes, remedial class, classroom activities; job timeout 3600s)
+        //   ai_decks  App\Jobs\GenerateCoursePresentationJob (presentation / story drafts; job timeout 7200s)
+        //
+        // retry_after is set ABOVE each pool's job timeout (by 300 s: the time a worker needs to be stopped after the timeout fires), so
+        // a job a worker is still running is never handed to a second worker. It is only the LAST-RESORT recovery of a job whose
+        // worker died: `php artisan ai:queue-recover` (every minute from the scheduler) finds such a job by its heartbeat within
+        // minutes (config/ai_queue.php heartbeat_stale_seconds) instead of waiting out retry_after. Start workers with
+        //   php artisan queue:work ai_docs  --queue=ai-docs  --sleep=3 --tries=1 --timeout=3600 --max-time=3600
+        //   php artisan queue:work ai_decks --queue=ai-decks,course-presentation --sleep=3 --tries=1 --timeout=7200 --max-time=3600
+        // (deploy/course-presentation/supervisor-ai-queues.conf). Restart them after every deploy and after AI provider settings change:
+        // a long-lived worker keeps the AI configuration it read when it started.
+        'ai_docs' => [
+            'driver' => 'database',
+            'table' => 'jobs',
+            'queue' => 'ai-docs',
+            'retry_after' => (int) env('AI_DOCS_RETRY_AFTER', 3900),     // job timeout 3600 + 300
+            'after_commit' => false,
+        ],
+
+        'ai_decks' => [
+            'driver' => 'database',
+            'table' => 'jobs',
+            'queue' => 'ai-decks',
+            'retry_after' => (int) env('AI_DECKS_RETRY_AFTER', 7500),    // job timeout 7200 + 300
+            'after_commit' => false,
+        ],
+
+        // LEGACY: the one shared queue study documents and presentation drafts used before the pools above. Nothing is dispatched
+        // to it any more, but jobs already waiting in it keep their rows. The ai-decks worker also listens on it (second queue
+        // name) until it is empty, so no waiting job is lost or has to be moved by hand. Remove this entry, and that queue name
+        // from the worker command, once `select count(*) from jobs where queue = 'course-presentation'` is 0.
         'course_presentation' => [
             'driver' => 'database',
             'table' => 'jobs',

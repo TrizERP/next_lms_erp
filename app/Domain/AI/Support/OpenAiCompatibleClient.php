@@ -108,11 +108,8 @@ class OpenAiCompatibleClient implements ModelClient
             ], static fn ($value) => $value !== null));
 
         if (! $response->successful()) {
-            throw new RuntimeException(sprintf(
-                'The AI provider returned %d: %s',
-                $response->status(),
-                mb_substr($response->body(), 0, 300)
-            ));
+            // Same message as ever, now also carrying the status and Retry-After for the provider governor.
+            throw ProviderHttpException::fromResponse($response);
         }
 
         return $response->json('choices.0.message.content');
@@ -140,11 +137,7 @@ class OpenAiCompatibleClient implements ModelClient
                 ], static fn ($value) => $value !== null));
 
             if (! $response->successful()) {
-                throw new RuntimeException(sprintf(
-                    'The AI provider returned %d: %s',
-                    $response->status(),
-                    mb_substr($response->body(), 0, 300)
-                ));
+                throw ProviderHttpException::fromResponse($response);
             }
 
             $body = $response->toPsrResponse()->getBody();

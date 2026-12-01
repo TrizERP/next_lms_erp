@@ -2,6 +2,7 @@
 
 namespace App\Domain\AI\Configuration;
 
+use App\Domain\AI\Governor\ProviderGovernor;
 use App\Domain\AI\Support\FallbackChainModelClient;
 use App\Domain\AI\Support\ModelClient;
 use App\Domain\AI\Support\OpenAiCompatibleClient;
@@ -72,6 +73,7 @@ final class AiModelClientFactory
                 fn (ResolvedAiConfiguration $c) => $this->leg($c, $subInstituteId),
                 $subInstituteId,
                 $this->resolver->explainEmpty($moduleKey, $subInstituteId),
+                $this->governor(),
             );
         }
 
@@ -85,6 +87,8 @@ final class AiModelClientFactory
             $moduleKey,
             fn (ResolvedAiConfiguration $c) => $this->leg($c, $subInstituteId),
             $subInstituteId,
+            null,
+            $this->governor(),
         );
     }
 
@@ -125,7 +129,15 @@ final class AiModelClientFactory
             $configuration->module,
             fn (ResolvedAiConfiguration $c) => $this->leg($c, $subInstituteId),
             $subInstituteId,
+            null,
+            $this->governor(),
         );
+    }
+
+    /** A governor per client: its state is in the cache, not in the object, so a new one each time is as good as a shared one. */
+    private function governor(): ProviderGovernor
+    {
+        return $this->container->make(ProviderGovernor::class);
     }
 
     /** One raw provider client carrying its configuration. Usage is recorded by the chain, not here. */

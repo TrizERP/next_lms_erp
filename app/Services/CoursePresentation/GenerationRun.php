@@ -29,7 +29,8 @@ use Symfony\Component\Console\Output\BufferedOutput;
 class GenerationRun
 {
     public const ACTIVE = ['queued', 'running', 'ready'];
-    private const STALE_AFTER_SECONDS = 1800;
+    // One wait for every background job; study documents use the same number (QueuedJobWatch::WORKER_WAIT_SECONDS).
+    private const STALE_AFTER_SECONDS = \App\Services\Queue\QueuedJobWatch::WORKER_WAIT_SECONDS;
     /** A saving mark older than this belongs to a request that died; approval may be tried again. */
     private const SAVING_LOCK_SECONDS = 600;
 
@@ -151,7 +152,7 @@ class GenerationRun
         $wasQueued = $status['state'] === 'queued';
         $status['state'] = 'failed';
         $status['error'] = $wasQueued
-            ? 'The generation worker did not start within 30 minutes. Start a new draft.'
+            ? \App\Services\Queue\QueuedJobWatch::WORKER_NOT_RUNNING
             : 'Generation stopped reporting progress for more than 30 minutes. Start a new draft.';
         $this->write($status);
         app(\Illuminate\Bus\UniqueLock::class)->release(
