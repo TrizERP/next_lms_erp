@@ -59,6 +59,13 @@ class Kernel extends ConsoleKernel
             app(\App\Services\AI\Admission\AdmissionSequencePipeline::class)->tickActive();
             app(\App\Services\AI\Transport\TransportSequencePipeline::class)->tickActive();
             app(\App\Services\AI\Inventory\InventorySequencePipeline::class)->tickActive();
+
+            // Also keep the long-lived worker running while any automation is active, so a cycle that takes longer than a
+            // minute is never the only thing driving the sequence. A no-op while every automation is stopped.
+            $active = \Illuminate\Support\Facades\Cache::get(\App\Services\AI\Pipeline\ModuleAgentPipeline::AUTO_INDEX, []);
+            if (is_array($active) && $active !== []) {
+                \App\Services\AI\Pipeline\BackgroundTick::ensureWorker();
+            }
         })->everyMinute()->name('users-attendance-agent-tick')->withoutOverlapping(15);
 
         // MariaDB -> Neo4j outbox. Controllers flush inline so a change is
