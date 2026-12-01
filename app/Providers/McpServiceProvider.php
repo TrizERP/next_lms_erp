@@ -70,6 +70,8 @@ use App\Mcp\Tools\HostelAllocationsTool;
 use App\Mcp\Tools\HostelAvailableRoomsTool;
 use App\Mcp\Tools\HostelOccupancyTool;
 use App\Mcp\Tools\HrDepartmentsTool;
+use App\Mcp\Tools\ImageLibraryGetTool;
+use App\Mcp\Tools\ImageLibrarySearchTool;
 use App\Mcp\Tools\InteractionsListTool;
 use App\Mcp\Tools\InteractionsSummaryTool;
 use App\Mcp\Tools\InventoryItemsTool;
@@ -129,6 +131,8 @@ use App\Mcp\Tools\UtilityCustomModulesTool;
 use App\Mcp\Tools\UtilityRolloverScopeTool;
 use App\Mcp\Tools\VisitorVisitsTool;
 use App\Mcp\Tools\VisitorWithoutExitTool;
+use App\Services\Mcp\EloquentImageLibraryReader;
+use App\Services\Mcp\ImageLibraryReader;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
@@ -331,6 +335,15 @@ class McpServiceProvider extends ServiceProvider
         LibraryCatalogueTool::class,
         LibraryCirculationTool::class,
 
+        // The Image Library — real, licensed K-12 pictures for the decks and videos the agents build.
+        //
+        // Read-only, like every family above, and bound to no module: they are for the deck and video
+        // agents reaching the MCP endpoint, not for a school's chat. Only listed (`active`) pictures the
+        // caller's own institute may see are returned, whatever an argument says; `use=video` leaves out
+        // what is deck-only.
+        ImageLibrarySearchTool::class,
+        ImageLibraryGetTool::class,
+
         // Student medical — the most sensitive data the platform holds.
         //
         // Every one of these is read-only and none of them is bound to any module but
@@ -355,6 +368,9 @@ class McpServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->mergeConfigFrom(config_path('mcp.php'), 'mcp');
+
+        // The Image Library tools read through this seam so their rules can be tested without a database.
+        $this->app->bind(ImageLibraryReader::class, EloquentImageLibraryReader::class);
 
         foreach (self::TOOLS as $tool) {
             $this->app->singleton($tool);

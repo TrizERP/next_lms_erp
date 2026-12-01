@@ -1238,6 +1238,27 @@ Route::prefix('v1')->middleware('api.session')->group(function () {
     Route::get('audit', [\App\Http\Controllers\api\v1\DocumentController::class, 'audit']);
 });
 
+/*
+|--------------------------------------------------------------------------
+| Image Library API v1
+|--------------------------------------------------------------------------
+| Real, licensed K-12 pictures with descriptions agents and teachers can search. Hosted as an `Images` tab in the Document
+| Library UI but a separate system: own tables, storage and search (see ImageLibraryController). Staff only.
+*/
+Route::prefix('v1/image-library')->middleware(['api.session', 'staff.only'])->group(function () {
+    Route::get('assets', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'index']);
+    Route::post('assets', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'store']);
+    Route::get('assets/{id}', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'show'])->whereNumber('id');
+    Route::patch('assets/{id}', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'update'])->whereNumber('id');
+    Route::delete('assets/{id}', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'destroy'])->whereNumber('id');
+    Route::post('assets/{id}/review', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'reviewAction'])->whereNumber('id');
+
+    Route::get('facets', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'facets']);
+    Route::get('curriculum', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'curriculum']);
+    Route::get('topics', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'topics']);
+    Route::patch('topics/{topicId}', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'updateTopic'])->whereNumber('topicId');
+});
+
 // ------------------------------------------------------------------
 // Capture Class Attendance via photo (Next.js). Stateless counterpart of
 // front_desk\classFaceAttendanceController; the Blade routes are unchanged.

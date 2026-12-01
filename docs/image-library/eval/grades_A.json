@@ -1,0 +1,4385 @@
+[
+    {
+        "pair_id": "G028",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Oil tanker in hazy harbour; shows no settlement spread or nature imbalance."
+    },
+    {
+        "pair_id": "G111",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Small votive stupa with seated Buddha relief at Bodh Gaya; context only, not enlightenment or Bodhi tree."
+    },
+    {
+        "pair_id": "G308",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Close-up of one wheelchair player; does not show singles, doubles or mixed doubles format."
+    },
+    {
+        "pair_id": "G188",
+        "grade": 1,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "CLUTTERED",
+            "WRONG_CONCEPT"
+        ],
+        "kind": "diagram",
+        "labels_read": [],
+        "note": "Feuerbach theorem tangent circles; far too complex, no tangent-radius perpendicularity shown."
+    },
+    {
+        "pair_id": "G142",
+        "grade": 1,
+        "reasons": [
+            "NOT_A_TEACHING_PICTURE",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "Mr J.A. WIGHT M.R.C.V.S. VETERINARY SURGEON",
+            "Mr D.V. SINCLAIR M.R.C.V.S. VETERINARY SURGEON"
+        ],
+        "note": "Museum display of vet name plates; author context only, not the story, Tricki or plot."
+    },
+    {
+        "pair_id": "G041",
+        "grade": 2,
+        "reasons": [
+            "CLUTTERED",
+            "LOW_RESOLUTION"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "London 2012",
+            "20-15"
+        ],
+        "note": "Real doubles match, two a side, but players small amid crowd and cameras; crop needed."
+    },
+    {
+        "pair_id": "G065",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "WRONG_REGION",
+            "LABEL_MISSING"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Three old Greek plug adaptors on floor; not Indian standard, no live\/neutral\/earth or circuit shown."
+    },
+    {
+        "pair_id": "G224",
+        "grade": 1,
+        "reasons": [
+            "NOT_A_TEACHING_PICTURE",
+            "LABEL_MISSING",
+            "LEVEL_TOO_ADVANCED"
+        ],
+        "kind": "artwork",
+        "labels_read": [
+            "Cannabineae.",
+            "Cannabis sativa L.",
+            "A",
+            "B"
+        ],
+        "note": "Old botanical plate of cannabis with unexplained numbers; not a labelled flower diagram, unsuitable subject."
+    },
+    {
+        "pair_id": "G012",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Single player at net with sponsor boards; does not show doubles or any event format."
+    },
+    {
+        "pair_id": "G299",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "LABEL_MISSING"
+        ],
+        "kind": "diagram",
+        "labels_read": [],
+        "note": "Unlabelled neuron cartoon; no synapse, neurotransmitter or impulse transmission shown."
+    },
+    {
+        "pair_id": "G087",
+        "grade": 3,
+        "reasons": [],
+        "kind": "artwork",
+        "labels_read": [],
+        "note": "Abanindranath Tagore's Bharat Mata; the NCERT nation-icon image, sharp and correct."
+    },
+    {
+        "pair_id": "G119",
+        "grade": 0,
+        "reasons": [
+            "WRONG_REGION",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "artwork",
+        "labels_read": [
+            "EIN WEB-KELLER Kt APPENZELL, A.R."
+        ],
+        "note": "Swiss engraving of a weaving cellar; not Indian textiles, East India Company or colonies."
+    },
+    {
+        "pair_id": "G045",
+        "grade": 1,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "LABEL_ILLEGIBLE",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "ov",
+            "mp",
+            "h",
+            "a",
+            "mvl",
+            "os",
+            "fl",
+            "A",
+            "B"
+        ],
+        "note": "Sea urchin egg and sperm electron micrographs; unexplained abbreviations, university-level, not Std 10."
+    },
+    {
+        "pair_id": "G105",
+        "grade": 1,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "LABEL_WRONG"
+        ],
+        "kind": "chart",
+        "labels_read": [
+            "pH 7.8 alkylosis hypocapnia",
+            "pH 7.4 normal",
+            "pH 7.0 acidosis hypercapnia",
+            "Haemoglobin oxygen saturation (%)",
+            "Oxygen partial pressure (mmHg)"
+        ],
+        "note": "Bohr-shift dissociation curves beyond Class 10; 'alkylosis' misspelled; no blood vessels shown."
+    },
+    {
+        "pair_id": "G304",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "LABEL_LANGUAGE",
+            "LEVEL_TOO_ADVANCED"
+        ],
+        "kind": "map",
+        "labels_read": [],
+        "note": "1855 Croatian Military Frontier map with German names; not fragmented Europe or liberal nationalism."
+    },
+    {
+        "pair_id": "G203",
+        "grade": 2,
+        "reasons": [
+            "OTHER",
+            "LOW_RESOLUTION"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "FORE finger direction of line of Flux",
+            "direction of Current Induced",
+            "thuMb direction of line of Motion",
+            "RIGHT HAND",
+            "Y",
+            "X",
+            "Z",
+            "Current Force",
+            "Motion"
+        ],
+        "note": "Fleming right-hand rule correct but old noisy scan; confusing axes at bottom, non-NCERT drawing."
+    },
+    {
+        "pair_id": "G090",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "LOW_RESOLUTION"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Referee portrait; coin is a tiny dot in the air, no equally-likely outcomes shown."
+    },
+    {
+        "pair_id": "G175",
+        "grade": 2,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "CLUTTERED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "Dorsal Root Ganglion (DRG)",
+            "Spinal Cord",
+            "Dorsal horn",
+            "Gray matter",
+            "White matter",
+            "central canal",
+            "Sensory neuron (afferent)",
+            "Inhibitory interneuron (Golgi bottle neuron)",
+            "Ventral horn",
+            "alpha motor neuron to Quadriceps femoris",
+            "Quadriceps femoris muscle (agonist muscle)",
+            "Patella",
+            "Tendon hammer",
+            "Patellar tendon",
+            "Femur",
+            "Tibia",
+            "Fibula",
+            "Hamstring muscles (antagonist muscle)",
+            "alpha motor neuron supplying the Hamstrings",
+            "direction of leg movement"
+        ],
+        "note": "Knee-jerk reflex arc, labels correct but crude, over-detailed (agonist, Golgi neuron); crop and simplify."
+    },
+    {
+        "pair_id": "G222",
+        "grade": 0,
+        "reasons": [
+            "WRONG_REGION"
+        ],
+        "kind": "map",
+        "labels_read": [],
+        "note": "US states map of English official language; topic is Indian federalism and linguistic states."
+    },
+    {
+        "pair_id": "G200",
+        "grade": 2,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "Sensory neuron activates multiple interneurons",
+            "Ipsilateral motor neurons to flexor excited",
+            "Ipsilateral flexor contracts",
+            "Contralateral motor neurons to extensor excited",
+            "Stepping on glass stimulates pain receptors in right foot",
+            "Withdrawal of right leg (flexor reflex)",
+            "Extension of left leg (crossed extension reflex)"
+        ],
+        "note": "Clear, correct withdrawal reflex arc via spinal cord; crossed-extensor and interneuron detail exceed Std 10."
+    },
+    {
+        "pair_id": "G093",
+        "grade": 1,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "LABEL_ILLEGIBLE",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "Tan",
+            "smv",
+            "sc",
+            "cv",
+            "PostT",
+            "PreT",
+            "m",
+            "1 um"
+        ],
+        "note": "Electron micrograph of tanycyte-neuron contacts; research-level, abbreviations unexplained, not a Std 10 synapse diagram."
+    },
+    {
+        "pair_id": "G132",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "LEVEL_TOO_ADVANCED",
+            "WRONG_REGION"
+        ],
+        "kind": "chart",
+        "labels_read": [
+            "OROVILLE DAM ( ORO )",
+            "RESERVOIR INFLOW - CFS (3382)",
+            "CFS"
+        ],
+        "note": "US reservoir inflow time-series; does not show what a dam, spillway or dam types are."
+    },
+    {
+        "pair_id": "G271",
+        "grade": 2,
+        "reasons": [
+            "CLUTTERED",
+            "LEVEL_TOO_ADVANCED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "Paranasal sinuses",
+            "Frontal",
+            "Sphenoid",
+            "Nose",
+            "Nasal cavity",
+            "Nasal conchae",
+            "Nasal vestibule",
+            "Pharynx",
+            "Larynx",
+            "Epiglottis",
+            "Thyroid cartilage",
+            "Cricoid cartilage",
+            "Vocal folds",
+            "Trachea",
+            "Carina of trachea",
+            "Main bronchi",
+            "Right lung",
+            "Left lung",
+            "Diaphragm",
+            "Alveolar sacs",
+            "Alveolar duct",
+            "Alveoli",
+            "Pulmonary artery",
+            "Pulmonary vein",
+            "Oral cavity",
+            "Esophagus"
+        ],
+        "note": "Correct human respiratory system diagram but heavily over-detailed for Std 10; crop to main parts."
+    },
+    {
+        "pair_id": "G162",
+        "grade": 1,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "chart",
+        "labels_read": [
+            "Countries with highest homicide rates",
+            "Homicides per 100K residents",
+            "Jamaica",
+            "South Africa",
+            "Myanmar",
+            "Mexico"
+        ],
+        "note": "Variable-width bar chart of homicide rates; not a histogram, no modal class; unsuitable data."
+    },
+    {
+        "pair_id": "G168",
+        "grade": 0,
+        "reasons": [
+            "WRONG_SUBJECT"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "US Army rank-pinning ceremony; nothing to do with domestic electric circuits."
+    },
+    {
+        "pair_id": "G268",
+        "grade": 2,
+        "reasons": [
+            "LOW_RESOLUTION"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Gandhi leading the Salt March: satyagraha context; grainy archival photo, event is 1930 not Jan 1931."
+    },
+    {
+        "pair_id": "G296",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Chinese cricket-insect cages made of gourd and ivory; not the sport of cricket."
+    },
+    {
+        "pair_id": "G097",
+        "grade": 3,
+        "reasons": [],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Gandhi picking up salt at Dandi; iconic satyagraha moment, clear archival photo."
+    },
+    {
+        "pair_id": "G034",
+        "grade": 1,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "LABEL_LANGUAGE",
+            "CLUTTERED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "Insulin",
+            "RTK",
+            "IRS1",
+            "PI3K",
+            "PIP2",
+            "PIP3",
+            "PKB",
+            "PDK1",
+            "GSK3",
+            "PDE",
+            "PP1",
+            "GYS I",
+            "GYS D",
+            "UDP-Glc",
+            "Glykogen",
+            "Glucose-1-phosphate",
+            "ATP",
+            "ADP",
+            "cAMP",
+            "AMP"
+        ],
+        "note": "Molecular insulin signalling pathway with German 'Glykogen'; far beyond Std 10 hormone coordination."
+    },
+    {
+        "pair_id": "G237",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "LABEL_MISSING",
+            "LABEL_LANGUAGE"
+        ],
+        "kind": "artwork",
+        "labels_read": [
+            "CONGRES DE VIENNE",
+            "SEANCE DES PLENIPOTENTIAIRES DES HUIT PUISSANCES SIGNATAIRES DU TRAITE DE PARIS"
+        ],
+        "note": "Engraving of 1815 Congress of Vienna with French caption and unexplained red numbers; conservative order, not liberal nationalism."
+    },
+    {
+        "pair_id": "G098",
+        "grade": 2,
+        "reasons": [
+            "LEVEL_TOO_BASIC",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "artwork",
+        "labels_read": [],
+        "note": "Crude line drawing of hockey stick and ball (election symbol); shows stick-and-ball idea only."
+    },
+    {
+        "pair_id": "G199",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Lionfish front view; no gills or respiratory structure visible, a vertebrate not an invertebrate."
+    },
+    {
+        "pair_id": "G180",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "LOW_RESOLUTION"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Blurry single ground finch; does not show variation or natural selection."
+    },
+    {
+        "pair_id": "G294",
+        "grade": 3,
+        "reasons": [],
+        "kind": "diagram",
+        "labels_read": [
+            "Human",
+            "Dog",
+            "Bird",
+            "Whale"
+        ],
+        "note": "Colour-coded vertebrate forelimbs; classic homologous-organ figure, correct labels, sharp. Analogous not covered."
+    },
+    {
+        "pair_id": "G249",
+        "grade": 2,
+        "reasons": [
+            "OTHER",
+            "LEVEL_TOO_ADVANCED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "Gravity Dam",
+            "Crest",
+            "Reservoir",
+            "Concrete",
+            "Toe",
+            "Key",
+            "Grout",
+            "Bedrock"
+        ],
+        "note": "Correct clean gravity dam section; only one dam type, no spillway or weir, toe\/key\/grout extra."
+    },
+    {
+        "pair_id": "G033",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Close-up of cocksfoot grass flower head; nothing about homologous or analogous organs."
+    },
+    {
+        "pair_id": "G279",
+        "grade": 0,
+        "reasons": [
+            "WRONG_SUBJECT"
+        ],
+        "kind": "chart",
+        "labels_read": [
+            "400 Years of Sunspot Observations",
+            "Maunder Minimum",
+            "Dalton Minimum",
+            "Modern Maximum",
+            "Sunspot Number"
+        ],
+        "note": "Sunspot number chart; unrelated to Belgium's ethnic communities."
+    },
+    {
+        "pair_id": "G099",
+        "grade": 1,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "CLUTTERED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "Axon terminal",
+            "Synaptic cleft",
+            "Dopamine",
+            "Amphetamine",
+            "Trace amine-associated receptor 1 (TAAR1)",
+            "Dopamine transporter (DAT)",
+            "Synaptic vesicle with VMAT2",
+            "Legend"
+        ],
+        "note": "Dopamine and amphetamine pharmacology at terminal; university-level, cluttered, not basic impulse transmission."
+    },
+    {
+        "pair_id": "G079",
+        "grade": 1,
+        "reasons": [
+            "LOW_RESOLUTION",
+            "CLUTTERED",
+            "LABEL_MISSING"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Dark blurry phone photo of a three-pin plug with a foot in frame; no labelled domestic circuit."
+    },
+    {
+        "pair_id": "G007",
+        "grade": 0,
+        "reasons": [
+            "WRONG_REGION",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "1906"
+        ],
+        "note": "Old police station in Raub, Malaysia; not Calcutta police orders or notice."
+    },
+    {
+        "pair_id": "G126",
+        "grade": 1,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "CLUTTERED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "1.",
+            "2.",
+            "3.",
+            "4.",
+            "A",
+            "B",
+            "C",
+            "P",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I"
+        ],
+        "note": "Viviani theorem equilateral-triangle proof; not the Basic Proportionality Theorem or similarity."
+    },
+    {
+        "pair_id": "G017",
+        "grade": 1,
+        "reasons": [
+            "LABEL_LANGUAGE",
+            "WRONG_REGION"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Israeli sugar pack with Hebrew nutrition table; pupils cannot read it, not an Indian packaged-goods label."
+    },
+    {
+        "pair_id": "G042",
+        "grade": 2,
+        "reasons": [
+            "OTHER"
+        ],
+        "kind": "chart",
+        "labels_read": [
+            "Cubic kilometers lost",
+            "Central Valley of California",
+            "Groundwater depletion"
+        ],
+        "note": "Clear groundwater depletion graph showing resource exhaustion; California example, teacher must add Indian context."
+    },
+    {
+        "pair_id": "G305",
+        "grade": 1,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "WRONG_CONCEPT"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "N",
+            "T",
+            "P",
+            "Cf",
+            "x",
+            "f(x)"
+        ],
+        "note": "Tangent and normal to a calculus curve on black grid; not a circle, no radius."
+    },
+    {
+        "pair_id": "G310",
+        "grade": 3,
+        "reasons": [],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Woman carrying water pots on head, Poshina, Gujarat; clear authentic water-scarcity image."
+    },
+    {
+        "pair_id": "G300",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "artwork",
+        "labels_read": [],
+        "note": "Victorian illustration of two men from a different story; shares only the word 'necklace'."
+    },
+    {
+        "pair_id": "G107",
+        "grade": 2,
+        "reasons": [
+            "LOW_RESOLUTION",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Junior cricket match with stumps and fielders; players small, bat and ball not visible."
+    },
+    {
+        "pair_id": "G003",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Sepia archive photo of Russian crown jewel pendants; not a necklace and not the story."
+    },
+    {
+        "pair_id": "G088",
+        "grade": 3,
+        "reasons": [],
+        "kind": "diagram",
+        "labels_read": [
+            "Na",
+            "Cl"
+        ],
+        "note": "Lewis dots: Na one electron, Cl seven, arrow shows transfer; correct and clean. Product ions not shown."
+    },
+    {
+        "pair_id": "G198",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "artwork",
+        "labels_read": [],
+        "note": "Cecogram mail-for-the-blind symbol; shares word 'label' only, nothing on consumer right to information."
+    },
+    {
+        "pair_id": "G282",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Forestry museum diorama of group selection regeneration; not Darwinian natural selection."
+    },
+    {
+        "pair_id": "G002",
+        "grade": 2,
+        "reasons": [
+            "OTHER"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Tea plucker with basket in lush garden; good for tea gardens but location not verifiable as Assam."
+    },
+    {
+        "pair_id": "G227",
+        "grade": 0,
+        "reasons": [
+            "WRONG_REGION",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Nigerian police officer at a medal ceremony; unrelated to Calcutta police arrangements."
+    },
+    {
+        "pair_id": "G026",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "artwork",
+        "labels_read": [],
+        "note": "Calendar-art portrait of Kabir; not Bhagat's appearance, his followers or honest dealings."
+    },
+    {
+        "pair_id": "G104",
+        "grade": 2,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Gandhara museum statue of meditating Buddha; good for enlightenment with spoken note, no tree or renunciation."
+    },
+    {
+        "pair_id": "G060",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "Akashvani Bhavan"
+        ],
+        "note": "Exterior of All India Radio building Kolkata; context shot, does not show mass or personal communication."
+    },
+    {
+        "pair_id": "G096",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Indian field tilled before monsoon; no crop or season identifiable, cannot teach rabi, kharif or zaid."
+    },
+    {
+        "pair_id": "G116",
+        "grade": 2,
+        "reasons": [
+            "OTHER"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Aerial view of housing sprawling beside wetlands shows settlement spread; Florida setting, not Indian."
+    },
+    {
+        "pair_id": "G266",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Dusk photo of two Kuwait skyscrapers with palms; no right triangle, angle or observer shown."
+    },
+    {
+        "pair_id": "G255",
+        "grade": 2,
+        "reasons": [
+            "OTHER"
+        ],
+        "kind": "chart",
+        "labels_read": [
+            "VEGETARI AN",
+            "NON VEGETARIAN (Current)",
+            "NOT FOR HUMAN CONSUMPTION",
+            "NON VEGETARIAN (Old)"
+        ],
+        "note": "FSSAI veg and non-veg marks clear; 'VEGETARI AN' broken across lines, covers only labelling not quality or FSSAI role."
+    },
+    {
+        "pair_id": "G125",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "THE GANDHI TREE",
+            "IT WAS UNDER THIS TREE THAT",
+            "MAHATMA GANDHI",
+            "SAT AND ADDRESSED",
+            "THE STAFF AND STUDENTS OF THIS",
+            "INSTITUTION IN 1934"
+        ],
+        "note": "Plaque marking Gandhi's 1934 talk at Trichy; wrong year and place, not 1931 satyagraha or Independence Day."
+    },
+    {
+        "pair_id": "G051",
+        "grade": 2,
+        "reasons": [
+            "CLUTTERED",
+            "OTHER"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "PARK & SUN SPORTS"
+        ],
+        "note": "Beach volleyball player jumping at net, hands over ball; block plausible but ambiguous, sand variant, shirtless players."
+    },
+    {
+        "pair_id": "G130",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "artwork",
+        "labels_read": [
+            "कबीर",
+            "तत्ता",
+            "जीवा",
+            "श्रीमाधोदास"
+        ],
+        "note": "Museum Bhaktamal miniature of Kabir and disciples; not Balgobin Bhagat or his daily routine."
+    },
+    {
+        "pair_id": "G151",
+        "grade": 0,
+        "reasons": [
+            "WRONG_REGION",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "artwork",
+        "labels_read": [],
+        "note": "Swiss handloom weaver's cellar aquatint; not India or Indian weavers under the Company."
+    },
+    {
+        "pair_id": "G229",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "One person raking a garden in Micronesia; not a collective effort, manure reuse or slum."
+    },
+    {
+        "pair_id": "G211",
+        "grade": 1,
+        "reasons": [
+            "NOT_A_TEACHING_PICTURE",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "Welcome to The Podge Hughes Hockey Pitch"
+        ],
+        "note": "Memorial plaque on a pitch gate; shows nothing of hockey's antiquity or stick-and-ball play."
+    },
+    {
+        "pair_id": "G192",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "LABEL_LANGUAGE",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "低钠盐",
+            "2.80"
+        ],
+        "note": "Chinese supermarket shelf of salt packs; no hormone or endocrine content, Chinese text."
+    },
+    {
+        "pair_id": "G064",
+        "grade": 0,
+        "reasons": [
+            "WRONG_SUBJECT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Person in rabbit costume on a Paris carousel; unrelated to The Necklace."
+    },
+    {
+        "pair_id": "G149",
+        "grade": 1,
+        "reasons": [
+            "LABEL_MISSING",
+            "ADJACENT_ONLY",
+            "LEVEL_TOO_BASIC"
+        ],
+        "kind": "diagram",
+        "labels_read": [],
+        "note": "Bare circle with one bold arc; no centre, radius, angle or sector shown; circle looks slightly stretched."
+    },
+    {
+        "pair_id": "G185",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "chart",
+        "labels_read": [
+            "Proven crude oil reserves",
+            "Venezuela",
+            "Saudi Arabia",
+            "Iran",
+            "Canada",
+            "Iraq",
+            "U.A.E.",
+            "Kuwait",
+            "Russia",
+            "Libya",
+            "U.S.",
+            "Nigeria",
+            "Middle East"
+        ],
+        "note": "Pie of who holds oil reserves; shows distribution, not exhaustion or intergenerational sustainability."
+    },
+    {
+        "pair_id": "G120",
+        "grade": 0,
+        "reasons": [
+            "WRONG_REGION",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "British Royal Mail wall postbox in a farm lane; not the Indian postal network."
+    },
+    {
+        "pair_id": "G187",
+        "grade": 1,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "Prosencephalon (forebrain)",
+            "Mesencephalon (midbrain)",
+            "Rhombencephalon (hindbrain)",
+            "Telencephalon",
+            "Diencephalon",
+            "Metencephalon (pons, cerebellum)",
+            "Myelencephalon",
+            "Spinal cord"
+        ],
+        "note": "Correct embryonic neural-tube schematic, university terms; no cerebrum, cerebellum, medulla as NCERT shows."
+    },
+    {
+        "pair_id": "G195",
+        "grade": 0,
+        "reasons": [
+            "WRONG_SUBJECT",
+            "WRONG_CONCEPT"
+        ],
+        "kind": "chart",
+        "labels_read": [
+            "What did economic growth mean for US households?"
+        ],
+        "note": "US household technology adoption charts; nothing on water scarcity or conservation."
+    },
+    {
+        "pair_id": "G301",
+        "grade": 1,
+        "reasons": [
+            "NOT_A_TEACHING_PICTURE",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Studio portrait of Bankim Chandra; not an image or icon of the nation."
+    },
+    {
+        "pair_id": "G069",
+        "grade": 1,
+        "reasons": [
+            "LABEL_LANGUAGE",
+            "LEVEL_TOO_ADVANCED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "АРТЕРИЯ: НАПРЕЧЕН РАЗРЕЗ",
+            "Еластика интерна",
+            "Ендотелий",
+            "Артериален лумен",
+            "Гладки мускулни клетки",
+            "Фибробласт",
+            "интима",
+            "мускулярис",
+            "адвентисия"
+        ],
+        "note": "Artery wall cross-section labelled in Bulgarian; tunica-level histology, no artery-capillary-vein comparison."
+    },
+    {
+        "pair_id": "G247",
+        "grade": 0,
+        "reasons": [
+            "WRONG_SUBJECT",
+            "NOT_A_TEACHING_PICTURE",
+            "UNSUITABLE_CONTENT"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "1896 self-portrait of a woman smoking with a beer stein; nothing on plant reproduction."
+    },
+    {
+        "pair_id": "G253",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "LABEL_LANGUAGE",
+            "CLUTTERED",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "Schwerpunkt = Flächenteilung mit Seitenhalbierenden?"
+        ],
+        "note": "Handwritten German triangle-area notes; not coordinate geometry or section formula."
+    },
+    {
+        "pair_id": "G144",
+        "grade": 3,
+        "reasons": [],
+        "kind": "diagram",
+        "labels_read": [
+            "A (x1, y1)",
+            "B (x2, y2)",
+            "P (x, y)",
+            "m",
+            "n"
+        ],
+        "note": "Clean internal-division figure with m:n segments and similar triangles; matches NCERT derivation setup."
+    },
+    {
+        "pair_id": "G232",
+        "grade": 1,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "Adrenal gland",
+            "Cortex",
+            "Medulla",
+            "Zona glomerulosa",
+            "Zona fasciculata",
+            "Zona reticularis",
+            "Connective tissue capsule",
+            "Superior surface of kidney"
+        ],
+        "note": "Accurate labels but adrenal zonation histology is beyond Class 10; shows one gland, not hormones."
+    },
+    {
+        "pair_id": "G201",
+        "grade": 2,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "CLUTTERED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "Capillary",
+            "Alveolus",
+            "Type I Pneumocytes",
+            "Type II Pneumocytes",
+            "Oxygen (O2)",
+            "Carbon Dioxide (CO2)",
+            "Deoxygenated blood coming from heart",
+            "Oxygenated blood going to heart"
+        ],
+        "note": "Correct gas exchange at alveolus; pneumocyte and surfactant detail beyond Std 10; pale grey text."
+    },
+    {
+        "pair_id": "G063",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Woman placing a plush toy dog on an X-ray table; veterinary context only, not Tricki or the story."
+    },
+    {
+        "pair_id": "G128",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Modern Dandi memorial complex aerial view; Salt March context, not the 1931 Independence Day events."
+    },
+    {
+        "pair_id": "G118",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "other",
+        "labels_read": [
+            "2001.25.639"
+        ],
+        "note": "Reverse of an engraved campaign medal with museum number; unrelated to Calcutta police notice."
+    },
+    {
+        "pair_id": "G055",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Rangoli with swastika at a temple entrance; no Bharat Mata image or national icon shown."
+    },
+    {
+        "pair_id": "G307",
+        "grade": 0,
+        "reasons": [
+            "WRONG_SUBJECT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "cms"
+        ],
+        "note": "Medieval silver annular brooch with scale bar; museum find record, unrelated to maths."
+    },
+    {
+        "pair_id": "G246",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "LOW_RESOLUTION"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Distant park cricket under mostly empty sky; players tiny, bat and ball not discernible."
+    },
+    {
+        "pair_id": "G306",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "WRONG_REGION"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Old Greek plugs and socket parts on tiles; no live-neutral-earth wiring, fuse or circuit shown."
+    },
+    {
+        "pair_id": "G153",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "artwork",
+        "labels_read": [
+            "For prevention of GOITRE",
+            "Always use Iodised Salt",
+            "Eat Iodine Foods - Seameal, Fish, Shell-fish, Cod-liver Oil."
+        ],
+        "note": "Vintage NZ health poster on iodine and goitre; thyroxine link is only implied, no hormone content."
+    },
+    {
+        "pair_id": "G134",
+        "grade": 1,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "LEVEL_TOO_ADVANCED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "Action Potential generated in the cochlea",
+            "Mid Pons (Superior Olive)",
+            "Pons- midbrain junction (lateral leminiscus)",
+            "Caudal midbrain (inferior colliculus)",
+            "Rostral midbrain (medial geniculate complex of the thalamus)",
+            "Primary Auditory Cortex"
+        ],
+        "note": "Auditory pathway flowchart, university level; no synapse or neurotransmitter shown despite title."
+    },
+    {
+        "pair_id": "G250",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "UNSUITABLE_CONTENT"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "1857-era execution by cannon; graphic, wrong period, not the 1931 Independence Day background."
+    },
+    {
+        "pair_id": "G265",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "LABEL_MISSING"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Hazy single satellite view of Lake Chad; no before-after or labels to show resource exhaustion."
+    },
+    {
+        "pair_id": "G113",
+        "grade": 0,
+        "reasons": [
+            "WRONG_SUBJECT",
+            "WRONG_CONCEPT"
+        ],
+        "kind": "chart",
+        "labels_read": [
+            "Homicides per 100K residents",
+            "South Africa",
+            "Mexico",
+            "Myanmar",
+            "Jamaica"
+        ],
+        "note": "Variable-width bar chart of homicide rates; not a grouped frequency distribution or modal class."
+    },
+    {
+        "pair_id": "G245",
+        "grade": 0,
+        "reasons": [
+            "WRONG_REGION",
+            "LABEL_LANGUAGE",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "לא חומרים משמרים"
+        ],
+        "note": "Crumpled green bottle with Hebrew 'no preservatives' logo; no FSSAI or food-quality examination."
+    },
+    {
+        "pair_id": "G264",
+        "grade": 2,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Irrigated wheat seedlings in Indian field, a rabi crop; shows one season, no kharif or zaid contrast."
+    },
+    {
+        "pair_id": "G073",
+        "grade": 0,
+        "reasons": [
+            "WRONG_SUBJECT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "artwork",
+        "labels_read": [
+            "92d MAINTENANCE GROUP"
+        ],
+        "note": "US Air Force unit emblem; unrelated to the mode of grouped data."
+    },
+    {
+        "pair_id": "G252",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "artwork",
+        "labels_read": [],
+        "note": "Museum miniature of Kabir weaving with a visitor; not Balgobin Bhagat's appearance or conduct."
+    },
+    {
+        "pair_id": "G135",
+        "grade": 0,
+        "reasons": [
+            "WRONG_SUBJECT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Archive portrait of a man tied to a US novel character; nothing on community life."
+    },
+    {
+        "pair_id": "G298",
+        "grade": 2,
+        "reasons": [
+            "LABEL_MISSING",
+            "OTHER"
+        ],
+        "kind": "apparatus_or_circuit",
+        "labels_read": [
+            "A",
+            "B",
+            "G"
+        ],
+        "note": "Faraday two-coil induction engraving with galvanometer; matches NCERT activity but letters unexplained, antique style."
+    },
+    {
+        "pair_id": "G254",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "LABEL_MISSING",
+            "LEVEL_TOO_ADVANCED"
+        ],
+        "kind": "diagram",
+        "labels_read": [],
+        "note": "Four unlabelled finch beak heads (character displacement); no context linking to natural selection."
+    },
+    {
+        "pair_id": "G283",
+        "grade": 1,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "CLUTTERED",
+            "WRONG_CONCEPT"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "A",
+            "B",
+            "C",
+            "n",
+            "n'",
+            "n''",
+            "α'",
+            "α''",
+            "φ",
+            "φ'",
+            "β",
+            "θ'",
+            "θ''",
+            "O",
+            "R",
+            "S",
+            "P",
+            "Q"
+        ],
+        "note": "Two-medium non-deviating prism with wavefront construction and Greek notation; not the NCERT single-prism ray figure."
+    },
+    {
+        "pair_id": "G147",
+        "grade": 2,
+        "reasons": [
+            "LABEL_MISSING"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "PTERODACTYL",
+            "BAT",
+            "BIRD"
+        ],
+        "note": "Pterodactyl, bat, bird wing skeletons show homology; bones unlabelled, black silhouette, no analogous example."
+    },
+    {
+        "pair_id": "G106",
+        "grade": 0,
+        "reasons": [
+            "WRONG_SUBJECT"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Peony flower bud close-up; no tea garden, tea legend or tea use."
+    },
+    {
+        "pair_id": "G081",
+        "grade": 2,
+        "reasons": [
+            "OTHER"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Indian slum of blue tarpaulin shelters; real instance but tilted framing, sanitation conditions hardly visible."
+    },
+    {
+        "pair_id": "G044",
+        "grade": 2,
+        "reasons": [
+            "LABEL_MISSING"
+        ],
+        "kind": "diagram",
+        "labels_read": [],
+        "note": "Clean side view of brain with cerebellum and stem, but no labels for cerebrum, cerebellum or medulla."
+    },
+    {
+        "pair_id": "G103",
+        "grade": 2,
+        "reasons": [
+            "OTHER"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "Na",
+            "Cl",
+            "Cl−",
+            "Net positive charge",
+            "Net negative charge"
+        ],
+        "note": "NaCl electron transfer and lattice; Bohr shells not dot structures, Na ion and lattice label lack the + sign."
+    },
+    {
+        "pair_id": "G302",
+        "grade": 2,
+        "reasons": [
+            "LOW_RESOLUTION"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "1951 black-and-white Test match: batsman, fielders, crowd; clear bat-and-ball game but grainy, non-Indian."
+    },
+    {
+        "pair_id": "G010",
+        "grade": 1,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "2 KOH"
+        ],
+        "note": "Skeletal-formula saponification of a diglyceride; beyond NCERT, no soap structure, micelle or cleaning shown."
+    },
+    {
+        "pair_id": "G085",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Rocky hill at Udayagiri Fort; nothing about linguistic states or language policy."
+    },
+    {
+        "pair_id": "G112",
+        "grade": 2,
+        "reasons": [
+            "CLUTTERED"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "London 2012"
+        ],
+        "note": "Olympic mixed doubles, two men and two women on court; crowd, cameras and branding clutter."
+    },
+    {
+        "pair_id": "G176",
+        "grade": 1,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "LABEL_MISSING",
+            "CLUTTERED",
+            "LEVEL_TOO_ADVANCED"
+        ],
+        "kind": "diagram",
+        "labels_read": [],
+        "note": "Unlabelled tangent circles with dotted offset circles (Apollonius-type); no radius-tangent right angle."
+    },
+    {
+        "pair_id": "G075",
+        "grade": 2,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Varanasi gali temple gateway sets the Kashi scene; not the specific Balaji temple deodhi."
+    },
+    {
+        "pair_id": "G276",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "WRONG_REGION",
+            "LEVEL_TOO_ADVANCED"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "OFF",
+            "ON",
+            "50AMP",
+            "50Hz 500V IP66"
+        ],
+        "note": "Australian industrial 3-phase socket and switch; not an Indian domestic circuit, fuse or earthing."
+    },
+    {
+        "pair_id": "G274",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Tea leaves withering in a factory trough; processing, not Assam gardens, legends or daily life."
+    },
+    {
+        "pair_id": "G178",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "WRONG_REGION"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "U.S. ARMY"
+        ],
+        "note": "US Army officer inspecting a kitchen; generic inspection, not FSSAI or food quality checks in India."
+    },
+    {
+        "pair_id": "G067",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "WRONG_CONCEPT"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Empty field with football goal; tiny distant beach-volleyball net, no block or play shown."
+    },
+    {
+        "pair_id": "G009",
+        "grade": 1,
+        "reasons": [
+            "LEVEL_TOO_BASIC",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "artwork",
+        "labels_read": [],
+        "note": "Black tap silhouette with one blue drop; icon only, no scarcity cause or conservation content."
+    },
+    {
+        "pair_id": "G209",
+        "grade": 0,
+        "reasons": [
+            "WRONG_SUBJECT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "OSIRIS-REx ASTEROID SAMPLE"
+        ],
+        "note": "Museum display case of an asteroid sample; unrelated to coins, dice or probability."
+    },
+    {
+        "pair_id": "G124",
+        "grade": 2,
+        "reasons": [
+            "LABEL_MISSING"
+        ],
+        "kind": "map",
+        "labels_read": [],
+        "note": "Belgium regions coloured by community, Brussels and German area visible; no legend or names."
+    },
+    {
+        "pair_id": "G173",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Aerial of Secunderabad railway station and city; urban spread hinted, no nature imbalance shown."
+    },
+    {
+        "pair_id": "G184",
+        "grade": 2,
+        "reasons": [
+            "OTHER"
+        ],
+        "kind": "artwork",
+        "labels_read": [],
+        "note": "Burmese-style painting of the Great Renunciation, hair cut with sword, Channa and horse; non-Indian style."
+    },
+    {
+        "pair_id": "G212",
+        "grade": 0,
+        "reasons": [
+            "WRONG_REGION",
+            "CLUTTERED",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "USDA FOOD SAFETY DISCOVERY ZONE"
+        ],
+        "note": "US USDA promotional truck and tent at a fair; no judging of food quality, nothing on FSSAI."
+    },
+    {
+        "pair_id": "G280",
+        "grade": 2,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "All India Radio Pune building and mast; shows a national mass-media institution, exterior only."
+    },
+    {
+        "pair_id": "G193",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "LOW_RESOLUTION"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Thumb flicking a dark disc in poor light; faces not visible, cluttered apartment background."
+    },
+    {
+        "pair_id": "G170",
+        "grade": 2,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Sharp photo of a Pekingese, Tricki's breed; shows the pampered dog, not illness, narrator or plot."
+    },
+    {
+        "pair_id": "G278",
+        "grade": 3,
+        "reasons": [],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Sharp match photo of a triple block at the net with attacker; exactly the block concept."
+    },
+    {
+        "pair_id": "G146",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "LABEL_MISSING"
+        ],
+        "kind": "map",
+        "labels_read": [
+            "not comp.",
+            "2",
+            "20",
+            "100",
+            "300"
+        ],
+        "note": "World groundwater recharge map, no units or title; does not show resource exhaustion."
+    },
+    {
+        "pair_id": "G035",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Field hockey team huddle; no sticks or ball play visible, so no stick-and-ball concept."
+    },
+    {
+        "pair_id": "G004",
+        "grade": 0,
+        "reasons": [
+            "WRONG_REGION",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "HOLDING AIRLINES ACCOUNTABLE"
+        ],
+        "note": "US president speech on airlines; not Indian consumer commissions."
+    },
+    {
+        "pair_id": "G206",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "B&W temple corridor with resting man; not Balaji temple deodhi or Kashi."
+    },
+    {
+        "pair_id": "G262",
+        "grade": 0,
+        "reasons": [
+            "WRONG_SUBJECT"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Guatemala City plaza photo; nothing to do with sectors or arcs."
+    },
+    {
+        "pair_id": "G236",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Sports hall with basketball court markings; no badminton, singles or doubles."
+    },
+    {
+        "pair_id": "G139",
+        "grade": 0,
+        "reasons": [
+            "WRONG_SUBJECT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Row of poplar trees; shares only the name Herriot with the story."
+    },
+    {
+        "pair_id": "G138",
+        "grade": 2,
+        "reasons": [
+            "LABEL_MISSING",
+            "CLUTTERED"
+        ],
+        "kind": "diagram",
+        "labels_read": [],
+        "note": "Ladder against wall with angle and height arrows, but unlabelled and has a weight-force arrow."
+    },
+    {
+        "pair_id": "G127",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Underwater sea fan coral; shows no reproduction at all."
+    },
+    {
+        "pair_id": "G062",
+        "grade": 0,
+        "reasons": [
+            "WRONG_SUBJECT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Museum-style photo of a decorative dress pin with scale; unrelated to circuits."
+    },
+    {
+        "pair_id": "G155",
+        "grade": 1,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "LEVEL_TOO_ADVANCED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "X",
+            "A",
+            "B",
+            "C",
+            "C c"
+        ],
+        "note": "Set-theory Venn diagram of subsets; no coin, die or equally likely outcomes."
+    },
+    {
+        "pair_id": "G086",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "WRONG_REGION"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Woman reading a US canned-fruit label; no FSSAI or food-quality judging shown."
+    },
+    {
+        "pair_id": "G122",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "LABEL_MISSING"
+        ],
+        "kind": "diagram",
+        "labels_read": [],
+        "note": "Unlabelled NaCl crystal lattice balls; shows no electron dot structure or bonding."
+    },
+    {
+        "pair_id": "G290",
+        "grade": 1,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "CLUTTERED",
+            "LABEL_ILLEGIBLE"
+        ],
+        "kind": "map",
+        "labels_read": [
+            "Indo-Gangetic Plain (South Asia)",
+            "North China Plain (China)",
+            "Southern and central High Plains (USA)",
+            "Eastern Saq aquifer (Saudi Arabia)"
+        ],
+        "note": "Dense research figure of well trends; tiny text, far beyond Std 10."
+    },
+    {
+        "pair_id": "G281",
+        "grade": 1,
+        "reasons": [
+            "LABEL_WRONG",
+            "LABEL_MISSING"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "Glycerol",
+            "Triglyceride",
+            "NaOH or KOH",
+            "Alkali \"Caustic Soda\"",
+            "H20",
+            "Glycerine"
+        ],
+        "note": "Saponification sketch shows no soap product, lists water as product, writes H20; crude and wrong."
+    },
+    {
+        "pair_id": "G115",
+        "grade": 2,
+        "reasons": [
+            "LABEL_MISSING",
+            "LEVEL_TOO_ADVANCED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "A",
+            "B",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8"
+        ],
+        "note": "Good synapse picture but numbers have no key; reuptake and autoreceptors exceed Std 10."
+    },
+    {
+        "pair_id": "G216",
+        "grade": 1,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "CLUTTERED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "telenc (unfolded)",
+            "dienc",
+            "mesenc",
+            "rhombenc",
+            "hipp",
+            "cstr",
+            "Herrick 1910 columnar model",
+            "Bergquist & Kallén 1954 synthetic neuromeric model (migration areas)",
+            "Puelles et al. 2012 prosomeric model updated"
+        ],
+        "note": "Research neuroanatomy models with jargon codes; not the Std 10 brain diagram."
+    },
+    {
+        "pair_id": "G137",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "LABEL_MISSING"
+        ],
+        "kind": "map",
+        "labels_read": [],
+        "note": "Unlabelled blank map of one community's area; no communities, Brussels or context."
+    },
+    {
+        "pair_id": "G291",
+        "grade": 1,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "Roof plate",
+            "Alar plate",
+            "Basal plate",
+            "Floor plate",
+            "Anterior neural ridge",
+            "Midbrain",
+            "Forebrain",
+            "Telencephalon",
+            "Eye"
+        ],
+        "note": "Embryonic neural-plate development; labels fine but university-level, not the Std 10 brain."
+    },
+    {
+        "pair_id": "G165",
+        "grade": 0,
+        "reasons": [
+            "WRONG_SUBJECT"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Sky with clouds; nothing to do with soap or detergents."
+    },
+    {
+        "pair_id": "G285",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "INHALATION",
+            "EXHALATION",
+            "BUCCAL CAVITY",
+            "PHARYNX",
+            "GILLS IN GILL CHAMBER",
+            "ORAL VALVE",
+            "OPERCULUM",
+            "ESOPHAGUS"
+        ],
+        "note": "Correct fish gill diagram, but fish are vertebrates, not humans or invertebrates."
+    },
+    {
+        "pair_id": "G040",
+        "grade": 2,
+        "reasons": [
+            "OTHER"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Green wheat field in India, a rabi crop; covers only one season and needs a caption."
+    },
+    {
+        "pair_id": "G217",
+        "grade": 2,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "CLUTTERED"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Hazy Mumbai high-rise skyline across sea, taken through railings; loose context for spreading settlements."
+    },
+    {
+        "pair_id": "G270",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Salt crystals photo; ionic compound but shows no electron dot structure or bonding."
+    },
+    {
+        "pair_id": "G159",
+        "grade": 2,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "OTHER"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "FIG. 2.—THE KNEE-JERK.",
+            "Method of obtaining it when it"
+        ],
+        "note": "Old engraving of knee-jerk test; real reflex example, but no arc and caption cut off."
+    },
+    {
+        "pair_id": "G269",
+        "grade": 2,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Varanasi ghat photo fits Kashi setting; not the temple courtyard itself; cows add clutter."
+    },
+    {
+        "pair_id": "G150",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "UNSUITABLE_CONTENT"
+        ],
+        "kind": "chart",
+        "labels_read": [
+            "Intentional homicides per 100,000 population",
+            "25 most populous countries in blue",
+            "India",
+            "Japan",
+            "El Salvador"
+        ],
+        "note": "Bar chart of homicide rates; not a grouped frequency table, grim subject for maths."
+    },
+    {
+        "pair_id": "G005",
+        "grade": 0,
+        "reasons": [
+            "NOT_A_TEACHING_PICTURE",
+            "WRONG_REGION"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Portrait of a US class-action lawyer; unrelated to Indian consumer commissions."
+    },
+    {
+        "pair_id": "G177",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "PANTANAL ST JOHN'S"
+        ],
+        "note": "Ships on hazy sea; no settlement spread or imbalance with nature shown."
+    },
+    {
+        "pair_id": "G167",
+        "grade": 1,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "LEVEL_TOO_ADVANCED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "β = 60°",
+            "α = 30°",
+            "2",
+            "1",
+            "√3",
+            "α",
+            "β"
+        ],
+        "note": "30-60-90 reflecting prism ray path; not standard refraction and dispersion through a prism."
+    },
+    {
+        "pair_id": "G091",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Volleyball match with player jumping at back line; no block visible."
+    },
+    {
+        "pair_id": "G015",
+        "grade": 0,
+        "reasons": [
+            "WRONG_REGION",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Smiling Venezuelan banana seller portrait; not Bhagat or an Indian farmer."
+    },
+    {
+        "pair_id": "G272",
+        "grade": 1,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "GLP-1 RAs",
+            "Food",
+            "Small Intestine",
+            "GLP-1",
+            "Slows gastric emptying",
+            "Reduced appetite",
+            "Stomach",
+            "Brain",
+            "Pancreas",
+            "Stimulates insulin secretion",
+            "Suppresses glucagon secretion",
+            "Insulin",
+            "Glucagon"
+        ],
+        "note": "Cartoon on GLP-1 obesity drugs; correct labels but pharmacology, not Std 10 hormones."
+    },
+    {
+        "pair_id": "G102",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "map",
+        "labels_read": [
+            "TIBET",
+            "Lhasa",
+            "SICHUAN",
+            "YUNNAN",
+            "ASSAM",
+            "Dhaka",
+            "BENGAL",
+            "Calcutta Kolkata",
+            "BURMA MYANMAR",
+            "LAOS",
+            "VIET-NAM"
+        ],
+        "note": "Tea-Horse trade route relief map; not Assam tea gardens, legends or daily life."
+    },
+    {
+        "pair_id": "G058",
+        "grade": 0,
+        "reasons": [
+            "WRONG_REGION",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Gate of Japan's consumer centre; unrelated to Indian redressal commissions."
+    },
+    {
+        "pair_id": "G129",
+        "grade": 0,
+        "reasons": [
+            "WRONG_REGION",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "LOVE FREE PARKING",
+            "All year round",
+            "L'OCCITANE EN PROVENCE",
+            "GLAMROCKS"
+        ],
+        "note": "Foreign shopping mall escalator banner; not India and shows no globalisation impact."
+    },
+    {
+        "pair_id": "G275",
+        "grade": 1,
+        "reasons": [
+            "NOT_A_TEACHING_PICTURE",
+            "WRONG_CONCEPT"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Close-up of cut glass facets; no prism, ray path or dispersion shown."
+    },
+    {
+        "pair_id": "G239",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Tiktaalik fossil in a museum; evolution topic, not respiration."
+    },
+    {
+        "pair_id": "G251",
+        "grade": 2,
+        "reasons": [
+            "LEVEL_TOO_BASIC",
+            "OTHER"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "Brown Eyes",
+            "Blue Eyes",
+            "Homozygous Dominant",
+            "Heterozygous",
+            "Homozygous Recessive",
+            "The dominant allele is expressed: Brown Eyes",
+            "The recessive allele is expressed: Blue Eyes"
+        ],
+        "note": "Cartoon EE\/Ee\/ee dominance chart, correct; eye colour oversimplified, allele terms beyond NCERT."
+    },
+    {
+        "pair_id": "G309",
+        "grade": 1,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "CLUTTERED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "k",
+            "r = √17",
+            "M(0|0)",
+            "A(4|1)",
+            "B(1|-4)",
+            "P(5|-3)",
+            "t_A: -4x - y = -17",
+            "t_B: x - 4y = 17",
+            "m",
+            "MA·cos(α)",
+            "MB",
+            "x",
+            "y"
+        ],
+        "note": "Correct tangents but buried in vectors, equations and shading; coordinate geometry beyond Std 10."
+    },
+    {
+        "pair_id": "G202",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT"
+        ],
+        "kind": "diagram",
+        "labels_read": [],
+        "note": "Julia set fractal outline; unrelated to section formula."
+    },
+    {
+        "pair_id": "G014",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Single peppered moth on pale surface; no dark and light morphs or selection shown."
+    },
+    {
+        "pair_id": "G037",
+        "grade": 2,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Modern handloom weaver at loom; shows weaving but not colonial decline or company role."
+    },
+    {
+        "pair_id": "G016",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "artwork",
+        "labels_read": [
+            "FARADAY DELIVERING HIS CHRISTMAS JUVENILE LECTURES."
+        ],
+        "note": "Old engraving of Faraday lecturing; no induction experiment or apparatus visible."
+    },
+    {
+        "pair_id": "G092",
+        "grade": 2,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "r",
+            "θ",
+            "L = rθ (rad)"
+        ],
+        "note": "Clear arc and central angle, but radian formula L = rθ is not Std 10."
+    },
+    {
+        "pair_id": "G238",
+        "grade": 0,
+        "reasons": [
+            "WRONG_REGION",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "US state press conference at a podium; unrelated to Indian consumer forums."
+    },
+    {
+        "pair_id": "G070",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Centre-pivot irrigation rig; real-life context only, no sector, angle or arc shown."
+    },
+    {
+        "pair_id": "G220",
+        "grade": 1,
+        "reasons": [
+            "WRONG_CONCEPT"
+        ],
+        "kind": "chart",
+        "labels_read": [
+            "YouTuber top earnings",
+            "Ten highest earners (total)",
+            "Highest individual earner",
+            "$400M",
+            "$300M",
+            "$200M",
+            "$100M",
+            "0",
+            "2015",
+            "2025"
+        ],
+        "note": "Earnings column chart over years; not a frequency distribution or modal class."
+    },
+    {
+        "pair_id": "G108",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Sanchi gateway photo; carvings not legible, no Bodhi tree or enlightenment scene visible."
+    },
+    {
+        "pair_id": "G289",
+        "grade": 0,
+        "reasons": [
+            "WRONG_REGION",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Waste bin in a Dublin alley; unrelated to the story."
+    },
+    {
+        "pair_id": "G293",
+        "grade": 1,
+        "reasons": [
+            "NOT_A_TEACHING_PICTURE",
+            "LABEL_LANGUAGE"
+        ],
+        "kind": "artwork",
+        "labels_read": [
+            "ÉTERNELLE LUMIÈRE DE LA PENSÉE",
+            "VICTOR HUGO",
+            "GEORGE SAND",
+            "HONORÉ DE BALZAC",
+            "E. ZOLA"
+        ],
+        "note": "French museum letterhead with tiny author portraits; archive stamp, no necklace story content."
+    },
+    {
+        "pair_id": "G074",
+        "grade": 2,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "CLUTTERED",
+            "LABEL_ILLEGIBLE"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "Flagellum",
+            "Middle part with mitochondria",
+            "Sperm head",
+            "Nucleus",
+            "Acrosome",
+            "acrosomal enzymes",
+            "Receptor protein",
+            "Gelatinous envelope",
+            "Vitelline layer",
+            "Egg cell (oocyte) and sperm",
+            "Fertilized egg cell = zygote",
+            "n",
+            "2n"
+        ],
+        "note": "Shows n + n to 2n zygote correctly, but seven steps, tiny text; crop right panel."
+    },
+    {
+        "pair_id": "G001",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Bengaluru post office building; no linguistic states, language policy or federal relations."
+    },
+    {
+        "pair_id": "G077",
+        "grade": 1,
+        "reasons": [
+            "LABEL_LANGUAGE",
+            "WRONG_REGION"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "Knorr",
+            "Unilever"
+        ],
+        "note": "Israeli soup packet with Hebrew nutrition table; pupils cannot read it, skewed shot."
+    },
+    {
+        "pair_id": "G109",
+        "grade": 0,
+        "reasons": [
+            "WRONG_SUBJECT"
+        ],
+        "kind": "diagram",
+        "labels_read": [],
+        "note": "Old drawing of a dividing cell spindle; unrelated to soap and detergents."
+    },
+    {
+        "pair_id": "G110",
+        "grade": 3,
+        "reasons": [],
+        "kind": "artwork",
+        "labels_read": [],
+        "note": "Abanindranath Tagore's Bharat Mata painting, the NCERT icon of the nation; clear scan."
+    },
+    {
+        "pair_id": "G190",
+        "grade": 2,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "LABEL_ILLEGIBLE",
+            "CLUTTERED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "Hypothalamus",
+            "Pineal gland",
+            "Pituitary Gland",
+            "Thyroid",
+            "Liver",
+            "Duodenum",
+            "Kidney",
+            "Stomach",
+            "Pancreas",
+            "Adrenal glands",
+            "Adrenal medulla",
+            "Skin",
+            "Parathyroid",
+            "Ovary",
+            "Testes",
+            "Placenta",
+            "Uterus (when pregnant)"
+        ],
+        "note": "Accurate endocrine map, but far more glands and hormones than Std 10 and small text; crop."
+    },
+    {
+        "pair_id": "G181",
+        "grade": 2,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "OTHER"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "goal",
+            "penalty corner defender's mark",
+            "penalty corner attacker's mark",
+            "long corner attacker's mark",
+            "penalty spot",
+            "shooting circle",
+            "25 yard line",
+            "centre line",
+            "25 yd",
+            "16 yd",
+            "7 yd",
+            "4 yd",
+            "10 yd",
+            "5 yd"
+        ],
+        "note": "Correct hockey pitch plan in yards; shows play area, not antiquity or stick-and-ball nature."
+    },
+    {
+        "pair_id": "G248",
+        "grade": 0,
+        "reasons": [
+            "NOT_A_TEACHING_PICTURE",
+            "OTHER"
+        ],
+        "kind": "artwork",
+        "labels_read": [],
+        "note": "Apparently AI-made art of fantasy birds with a flower; not real organisms or evidence."
+    },
+    {
+        "pair_id": "G018",
+        "grade": 1,
+        "reasons": [
+            "LABEL_MISSING",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "map",
+        "labels_read": [],
+        "note": "Unlabelled map of German-speaking Europe outlines; no states, no 1815 fragmentation shown."
+    },
+    {
+        "pair_id": "G244",
+        "grade": 2,
+        "reasons": [
+            "LOW_RESOLUTION"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Old B&W hockey match with sticks near goal; players small and soft, ball not visible."
+    },
+    {
+        "pair_id": "G292",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "artwork",
+        "labels_read": [
+            "कबीर",
+            "तत्वा",
+            "जीवा"
+        ],
+        "note": "18th-century Kabir miniature with disciples; museum art, not Bhagat's appearance or routine."
+    },
+    {
+        "pair_id": "G215",
+        "grade": 2,
+        "reasons": [
+            "CLUTTERED"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "WARSOP",
+            "SPECIAL",
+            "PLATINUM"
+        ],
+        "note": "Real bat and cricket ball, but on a picnic table with brand logos."
+    },
+    {
+        "pair_id": "G161",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "LOW_RESOLUTION"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Single soft finch on a rock; shows no beak variation or selection."
+    },
+    {
+        "pair_id": "G154",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "FERRAGAMO"
+        ],
+        "note": "Luxury branded spectacle frames in a mall shop; not the roadside Captain's frames."
+    },
+    {
+        "pair_id": "G123",
+        "grade": 0,
+        "reasons": [
+            "WRONG_REGION",
+            "WRONG_CONCEPT"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Old corn seller in Tel Aviv 1956; nothing to do with spectacles or the story."
+    },
+    {
+        "pair_id": "G050",
+        "grade": 1,
+        "reasons": [
+            "LABEL_LANGUAGE",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "Appareils reproducteurs mâle et femelle",
+            "Androcée",
+            "Gynécée (Pistil)",
+            "Étamine",
+            "Ovaire",
+            "Style",
+            "Stigmate bifide",
+            "Anthère"
+        ],
+        "note": "Passion flower with correct French labels; pupils cannot read them, atypical flower."
+    },
+    {
+        "pair_id": "G100",
+        "grade": 1,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "WRONG_CONCEPT"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "body",
+            "apex",
+            "tube cell nucleus",
+            "amyloplasts"
+        ],
+        "note": "Spruce (gymnosperm) pollen tube micrograph; amyloplast detail beyond Class 10, not a flowering plant."
+    },
+    {
+        "pair_id": "G114",
+        "grade": 0,
+        "reasons": [
+            "WRONG_SUBJECT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "1927 Solvay physics conference group photo; no link to Belgian communities."
+    },
+    {
+        "pair_id": "G286",
+        "grade": 1,
+        "reasons": [
+            "NOT_A_TEACHING_PICTURE",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "artwork",
+        "labels_read": [],
+        "note": "Oil portrait of Faraday; shows the person, not induction or any apparatus action."
+    },
+    {
+        "pair_id": "G057",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "HATTERSLEY LTD"
+        ],
+        "note": "Close-up of a British loom part; does not address colonial India, weavers or the Company."
+    },
+    {
+        "pair_id": "G056",
+        "grade": 0,
+        "reasons": [
+            "WRONG_SUBJECT"
+        ],
+        "kind": "artwork",
+        "labels_read": [
+            "Fig. 2.—ROLLING-MILL FOR LEAD."
+        ],
+        "note": "Engraving of a lead rolling mill; unrelated to probability or dice."
+    },
+    {
+        "pair_id": "G273",
+        "grade": 2,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "An artery",
+            "A capillary",
+            "A vein",
+            "Thick outer wall",
+            "Small lumen",
+            "Thick media (smooth muscle)",
+            "Very small lumen",
+            "Wall is a single layer of cells",
+            "Thin outer wall",
+            "Large lumen",
+            "Intima has valves",
+            "Thin media"
+        ],
+        "note": "Correct vessel comparison; media\/intima wording is beyond NCERT, a spoken note suffices."
+    },
+    {
+        "pair_id": "G053",
+        "grade": 1,
+        "reasons": [
+            "LABEL_LANGUAGE",
+            "LEVEL_TOO_ADVANCED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "Lewis-rakenne ionille NO3-",
+            "1. Vaihe: 5+3*6+1=24",
+            "2. Vaihe",
+            "3. Vaihe",
+            "4. Vaihe: Jäljelle ei jää elektroneja, siirrytään suoraan 5. vaiheeseen.",
+            "5. Vaihe"
+        ],
+        "note": "Finnish step-by-step Lewis structure of nitrate ion; polyatomic ion beyond Class 10."
+    },
+    {
+        "pair_id": "G027",
+        "grade": 1,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "CLUTTERED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "Paternal Histones",
+            "Maternal Histones",
+            "Protamines",
+            "Methylation Level",
+            "Fertilization",
+            "Protamine-Histone Exchange",
+            "2nd Polar Body Extrusion",
+            "Pronuclei Formation",
+            "Syngamy",
+            "1 Cell",
+            "2 Cell",
+            "4 Cell",
+            "8 Cell",
+            "Blastocyst"
+        ],
+        "note": "Epigenetic methylation after fertilisation; research-level, far beyond Class 10."
+    },
+    {
+        "pair_id": "G031",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "artwork",
+        "labels_read": [],
+        "note": "Painting of an East Indiaman ship; context only, does not show textiles, weavers or decline."
+    },
+    {
+        "pair_id": "G172",
+        "grade": 2,
+        "reasons": [
+            "OTHER"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "s",
+            "A",
+            "r",
+            "φ"
+        ],
+        "note": "Clear sector with arc, area, radius, angle; uses φ and s, NCERT uses θ."
+    },
+    {
+        "pair_id": "G166",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "LEVEL_TOO_ADVANCED",
+            "LABEL_MISSING"
+        ],
+        "kind": "other",
+        "labels_read": [],
+        "note": "Fluorescent stained insect-style brain image; not a human brain, unlabelled, research imagery."
+    },
+    {
+        "pair_id": "G179",
+        "grade": 1,
+        "reasons": [
+            "LABEL_MISSING",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "diagram",
+        "labels_read": [],
+        "note": "Unlabelled outline of head with cerebrum only; no cerebellum or medulla, cannot name parts."
+    },
+    {
+        "pair_id": "G186",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "WRONG_REGION"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Elderly street knife vendor in Bangladesh; similar type of man but not spectacles or Captain."
+    },
+    {
+        "pair_id": "G235",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "artwork",
+        "labels_read": [
+            "BAL",
+            "YEDDA",
+            "Preischutz",
+            "Fatinitza"
+        ],
+        "note": "Béraud painting of a Paris street kiosk; setting only, not premise or necklace."
+    },
+    {
+        "pair_id": "G260",
+        "grade": 0,
+        "reasons": [
+            "NOT_A_TEACHING_PICTURE",
+            "WRONG_CONCEPT"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Decorative devil-head letterbox relief in Brussels; says nothing about communities."
+    },
+    {
+        "pair_id": "G143",
+        "grade": 2,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "CLUTTERED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "from heart",
+            "to heart",
+            "Lumen",
+            "Endothelium",
+            "Internal elastic lamina",
+            "Smooth muscle",
+            "Basement membrane",
+            "External elastic lamina",
+            "Adventitia",
+            "Erythrocyte (red blood cell)",
+            "Basal lamina",
+            "Pericyte",
+            "Capillaries",
+            "Valve",
+            "Arterioles",
+            "Venules",
+            "Thoroughfare channel",
+            "cross-sectional area",
+            "arteriole",
+            "capillaries",
+            "Artery",
+            "Vein"
+        ],
+        "note": "Correct artery-capillary-vein network but much histology beyond Std 10; crop needed."
+    },
+    {
+        "pair_id": "G164",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Dense bamboo and trees; nothing about police arrangements or notice."
+    },
+    {
+        "pair_id": "G267",
+        "grade": 2,
+        "reasons": [
+            "LABEL_LANGUAGE"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "A",
+            "B",
+            "C",
+            "a",
+            "b",
+            "c",
+            "α",
+            "(斜邊)",
+            "(對邊)",
+            "(鄰邊)"
+        ],
+        "note": "Correct hypotenuse, opposite, adjacent for angle A; Chinese characters in brackets, only three sides shown."
+    },
+    {
+        "pair_id": "G233",
+        "grade": 2,
+        "reasons": [
+            "OTHER"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "जीवा",
+            "त्रिज्या",
+            "व्यास:",
+            "छेदिका",
+            "स्पर्शज्या"
+        ],
+        "note": "Good circle with chord, secant, tangent, right angle; Sanskrit-style terms, not NCERT Hindi."
+    },
+    {
+        "pair_id": "G083",
+        "grade": 1,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "h",
+            "h\/3",
+            "b",
+            "b\/3"
+        ],
+        "note": "Centroid of a right triangle at h\/3, b\/3; no ratio division of a segment."
+    },
+    {
+        "pair_id": "G295",
+        "grade": 0,
+        "reasons": [
+            "WRONG_REGION"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Tea plucking bud and two leaves, but photographed in Kenya, not Assam."
+    },
+    {
+        "pair_id": "G011",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Yorkshire Dales road; scenery only, shows no plot, Tricki or narrator."
+    },
+    {
+        "pair_id": "G032",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Strawberry seedling germinating in soil; outcome of seed, not pollination or fertilisation."
+    },
+    {
+        "pair_id": "G256",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "LEVEL_TOO_ADVANCED",
+            "LABEL_ILLEGIBLE"
+        ],
+        "kind": "map",
+        "labels_read": [
+            "Ethnographic Map of the Balkan Peninsula by Jovan Cvijić",
+            "Scale 1:3 000 000"
+        ],
+        "note": "1918 Balkan ethnic map; wrong scope and period for fragmented Europe, tiny dense legend."
+    },
+    {
+        "pair_id": "G194",
+        "grade": 1,
+        "reasons": [
+            "WRONG_CONCEPT"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "A",
+            "B",
+            "C",
+            "a",
+            "b",
+            "c",
+            "Mc",
+            "c\/2"
+        ],
+        "note": "Midpoint of hypotenuse equidistant from vertices (Thales circle), not proportionality theorem."
+    },
+    {
+        "pair_id": "G061",
+        "grade": 0,
+        "reasons": [
+            "WRONG_REGION",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Green fields in Sindh, Pakistan, December; wrong country, no season shown."
+    },
+    {
+        "pair_id": "G287",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Apartment block in Vienna; unrelated to cleanliness, manure or slum conditions."
+    },
+    {
+        "pair_id": "G131",
+        "grade": 0,
+        "reasons": [
+            "WRONG_SUBJECT"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Forested island coast; only shares the word tangent."
+    },
+    {
+        "pair_id": "G205",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Facade of an Akashvani building; institution exterior, does not show communication or media."
+    },
+    {
+        "pair_id": "G046",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "LEVEL_TOO_ADVANCED",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "chart",
+        "labels_read": [
+            "wt",
+            "MZfz7a\/b",
+            "ppl",
+            "nc",
+            "ne",
+            "Correlation",
+            "Velocity",
+            "75% epiboly",
+            "bud stage"
+        ],
+        "note": "Zebrafish research figure panels; nothing about Mendel or inheritance, far too advanced."
+    },
+    {
+        "pair_id": "G210",
+        "grade": 3,
+        "reasons": [],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Sharp view of tea bushes in rows with shade tree, typical Assam tea garden."
+    },
+    {
+        "pair_id": "G231",
+        "grade": 2,
+        "reasons": [
+            "CLUTTERED",
+            "MAP_BOUNDARY"
+        ],
+        "kind": "artwork",
+        "labels_read": [],
+        "note": "Bharat Mata with lion, flag and map; photographed in a hall, boundary not verifiable."
+    },
+    {
+        "pair_id": "G189",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "map",
+        "labels_read": [
+            "Aryan Languages and Dialects spoken in East Chota Nagpur",
+            "MAGAHI",
+            "BHOJPURI",
+            "BENGALI",
+            "ORIYA"
+        ],
+        "note": "Old British dialect survey of one district; not about linguistic states or language policy."
+    },
+    {
+        "pair_id": "G043",
+        "grade": 2,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Ganga ghat aarti at Varanasi; shows Kashi setting, not the temple deodhi or story people."
+    },
+    {
+        "pair_id": "G157",
+        "grade": 0,
+        "reasons": [
+            "NOT_A_TEACHING_PICTURE",
+            "WRONG_REGION"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Portrait of a US consumer group president; no redressal commissions or complaint process."
+    },
+    {
+        "pair_id": "G263",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "लंका 221005",
+            "India Post",
+            "पत्र पेटिका"
+        ],
+        "note": "Old Varanasi building with post office sign; generic setting, distracting signage."
+    },
+    {
+        "pair_id": "G288",
+        "grade": 0,
+        "reasons": [
+            "WRONG_REGION",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "07\/20\/2006"
+        ],
+        "note": "Garment factory in Thailand with date stamp; topic is globalisation in India."
+    },
+    {
+        "pair_id": "G230",
+        "grade": 0,
+        "reasons": [
+            "WRONG_SUBJECT",
+            "WRONG_REGION"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Building entrance in Debrecen, Hungary; unrelated to Bhagat."
+    },
+    {
+        "pair_id": "G084",
+        "grade": 2,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "WRONG_REGION"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Cracked dry mud of reservoir bed in Morocco; drought symbol, no scale or Indian context."
+    },
+    {
+        "pair_id": "G204",
+        "grade": 1,
+        "reasons": [
+            "LABEL_LANGUAGE",
+            "WRONG_REGION"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Back of an Israeli food pack in Hebrew; nutrition table illegible to pupils."
+    },
+    {
+        "pair_id": "G152",
+        "grade": 1,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "LEVEL_TOO_ADVANCED",
+            "CLUTTERED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "(1;1;1)",
+            "(−1;+1;−1)",
+            "(−1;−1;+1)",
+            "(+1;−1;−1)",
+            "tan γ = √2\/2",
+            "h = 2√3\/3",
+            "x",
+            "y",
+            "z"
+        ],
+        "note": "3D tetrahedron in a cube with coordinates; not section formula, far beyond Class 10."
+    },
+    {
+        "pair_id": "G071",
+        "grade": 1,
+        "reasons": [
+            "NOT_A_TEACHING_PICTURE",
+            "LABEL_LANGUAGE"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "Saponificación",
+            "Enciclopedia Universal"
+        ],
+        "note": "Photo of a Spanish encyclopedia page of soap bars; no cleansing action or chemistry."
+    },
+    {
+        "pair_id": "G025",
+        "grade": 0,
+        "reasons": [
+            "WRONG_REGION",
+            "WRONG_CONCEPT"
+        ],
+        "kind": "map",
+        "labels_read": [],
+        "note": "UK map of British Transport Police divisions; unrelated to the Indian story."
+    },
+    {
+        "pair_id": "G169",
+        "grade": 0,
+        "reasons": [
+            "NOT_A_TEACHING_PICTURE",
+            "WRONG_CONCEPT",
+            "LABEL_LANGUAGE"
+        ],
+        "kind": "other",
+        "labels_read": [
+            "BEST PLACE TO FREELANCE",
+            "Audité par BUREAU VERITAS Certification",
+            "COMMUNICATION",
+            "Supports de communication"
+        ],
+        "note": "Certification logo on a French document, not a consumer product label."
+    },
+    {
+        "pair_id": "G008",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "WRONG_CONCEPT"
+        ],
+        "kind": "chart",
+        "labels_read": [
+            "Atlantic region: category 4 and 5 hurricanes",
+            "Annual hurricane count",
+            "20-year avg."
+        ],
+        "note": "Hurricane count bar chart; ungrouped time series, not a frequency table with modal class."
+    },
+    {
+        "pair_id": "G257",
+        "grade": 0,
+        "reasons": [
+            "WRONG_SUBJECT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "estonia"
+        ],
+        "note": "Pianist seated at a piano on stage; unrelated to the story."
+    },
+    {
+        "pair_id": "G303",
+        "grade": 1,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "LABEL_MISSING"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "10",
+            "11",
+            "12",
+            "13",
+            "14",
+            "15",
+            "16",
+            "17"
+        ],
+        "note": "Kidney section with numbers only; excretion organ, not gas transport or vessels."
+    },
+    {
+        "pair_id": "G141",
+        "grade": 1,
+        "reasons": [
+            "LABEL_LANGUAGE",
+            "LABEL_MISSING"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "感覚神経",
+            "運動神経",
+            "白質",
+            "灰白質",
+            "背根",
+            "腹根",
+            "(腹側)"
+        ],
+        "note": "Knee-jerk reflex arc with Japanese labels; no receptor, effector or relay neuron named."
+    },
+    {
+        "pair_id": "G197",
+        "grade": 2,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Flooded paddy field in Karnataka during monsoon; shows kharif-season rice preparation, no crop visible."
+    },
+    {
+        "pair_id": "G024",
+        "grade": 2,
+        "reasons": [
+            "LABEL_MISSING",
+            "OTHER"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "diaphragm contracts",
+            "relaxed abdominal muscles stretch and abdomen bulges",
+            "diaphragm relaxes",
+            "abdominal muscles recoil elastically and abdomen returns to resting position"
+        ],
+        "note": "Diaphragm breathing sketch, sound mechanics; no lungs or ribs named, body outline unclear."
+    },
+    {
+        "pair_id": "G242",
+        "grade": 1,
+        "reasons": [
+            "LEVEL_TOO_BASIC",
+            "LABEL_MISSING"
+        ],
+        "kind": "artwork",
+        "labels_read": [
+            "FERTILIZATION"
+        ],
+        "note": "Cartoon of sperm around an egg; unlabelled and oversimplified, shows no fusion."
+    },
+    {
+        "pair_id": "G240",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "LIFE"
+        ],
+        "note": "Old Calcutta street with carriages; setting only, no police, notice or maidan."
+    },
+    {
+        "pair_id": "G038",
+        "grade": 0,
+        "reasons": [
+            "WRONG_SUBJECT"
+        ],
+        "kind": "artwork",
+        "labels_read": [
+            "RABÍ"
+        ],
+        "note": "Czech Rabí castle drawing; only shares the word Rabi."
+    },
+    {
+        "pair_id": "G121",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "chart",
+        "labels_read": [
+            "Nutrition Guide",
+            "Healthiest Eat more often",
+            "Fairly healthy Eat in moderation",
+            "Least healthy Eat in small amounts",
+            "Total fat",
+            "Saturated fat",
+            "Sugar",
+            "Sodium",
+            "Dietary Fibre"
+        ],
+        "note": "Australian traffic-light nutrition table; no FSSAI role or physical examination of food."
+    },
+    {
+        "pair_id": "G243",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Roof rafters on a stone building under scaffolding; no triangle, angle or observer."
+    },
+    {
+        "pair_id": "G183",
+        "grade": 1,
+        "reasons": [
+            "NOT_A_TEACHING_PICTURE",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "1860s Norwegian cricket group in a tent; museum record, not origin of cricket or ICC."
+    },
+    {
+        "pair_id": "G019",
+        "grade": 1,
+        "reasons": [
+            "WRONG_REGION",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "US post office PO boxes; not the Indian postal network; context shot only."
+    },
+    {
+        "pair_id": "G148",
+        "grade": 1,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "LEVEL_TOO_ADVANCED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "a0",
+            "r1",
+            "S0",
+            "S1",
+            "α",
+            "β",
+            "δ"
+        ],
+        "note": "Engineering geometry with inscribed quarter circle and centroids; no parallel line, no BPT."
+    },
+    {
+        "pair_id": "G174",
+        "grade": 0,
+        "reasons": [
+            "WRONG_REGION",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "Office of Consumer Affairs & Business Regulation",
+            "Consumer Hotline (617) 973-8787",
+            "www.mass.gov\/consumer"
+        ],
+        "note": "Massachusetts (US) agency banner, dim photo; not Indian consumer commissions."
+    },
+    {
+        "pair_id": "G213",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Jerusalem wall and tower; no triangle, angle or measurement shown; only a loose context shot."
+    },
+    {
+        "pair_id": "G277",
+        "grade": 1,
+        "reasons": [
+            "LABEL_LANGUAGE"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "Demarexaneya navê",
+            "Dirkepetik",
+            "Tewereyê demarexaneya hatî (Demarexaneya hestê)",
+            "Tewereyê demarexaneya derketî (Demarexaneya livînê)",
+            "Bertek (Destkişandin)",
+            "Masûlke (endama armanc)",
+            "hestewergir (tilî)",
+            "Çavkaniya germahiyê"
+        ],
+        "note": "Good reflex arc concept but every label is Kurdish; pupils cannot read it."
+    },
+    {
+        "pair_id": "G156",
+        "grade": 1,
+        "reasons": [
+            "WRONG_REGION",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Modern street in Bangladesh heritage town; shows no textiles, weavers or company trade."
+    },
+    {
+        "pair_id": "G023",
+        "grade": 1,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "CLUTTERED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "L",
+            "R",
+            "L\/R"
+        ],
+        "note": "Arc length in radians with tangents and arrows; no sector or degree angle; beyond Class 10 convention."
+    },
+    {
+        "pair_id": "G029",
+        "grade": 1,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Dichroic cube prism with coloured beams; not a triangular prism refraction or dispersion set-up."
+    },
+    {
+        "pair_id": "G095",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Brussels guildhall facade ornament; nothing on Belgium's communities or their distribution."
+    },
+    {
+        "pair_id": "G052",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Candid portrait of a woman in a crowd; nothing about globalisation."
+    },
+    {
+        "pair_id": "G221",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "ISS view of Europe with cargo craft; no visible deforestation or settlement imbalance; wrong region."
+    },
+    {
+        "pair_id": "G219",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "WRONG_REGION"
+        ],
+        "kind": "chart",
+        "labels_read": [
+            "Light Division",
+            "Headquarters & Headquarters Battalion",
+            "Division Artillery",
+            "Military Police Battalion"
+        ],
+        "note": "US Army organisation chart; unrelated to federalism in India."
+    },
+    {
+        "pair_id": "G066",
+        "grade": 1,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "LEVEL_TOO_ADVANCED",
+            "CLUTTERED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "A",
+            "B",
+            "C",
+            "K",
+            "H",
+            "L",
+            "Ω",
+            "I_A",
+            "I_B",
+            "I_C",
+            "M",
+            "N",
+            "P",
+            "Q",
+            "R",
+            "S"
+        ],
+        "note": "Vecten point construction with squares and many lines; far beyond Std 10, no BPT."
+    },
+    {
+        "pair_id": "G258",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "LABEL_MISSING"
+        ],
+        "kind": "chart",
+        "labels_read": [
+            "GDP Growth %",
+            "FY 2012",
+            "FY 2013",
+            "FY 2014",
+            "FY 2015",
+            "FY 2016",
+            "FY 2017",
+            "FY 2018"
+        ],
+        "note": "Bar chart with no country, source or unit; says nothing about gains, competition or jobs."
+    },
+    {
+        "pair_id": "G101",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "EXHIBIT UNDER MAINTENANCE",
+            "Head",
+            "Tail",
+            "Cumulative Total"
+        ],
+        "note": "Science-museum coin-toss machine marked under maintenance; text tiny; does not show equally likely outcomes."
+    },
+    {
+        "pair_id": "G048",
+        "grade": 1,
+        "reasons": [
+            "LABEL_LANGUAGE"
+        ],
+        "kind": "map",
+        "labels_read": [
+            "PRÚSSLAND",
+            "AUSTURRÍKI",
+            "FRAKKLAND",
+            "SARDINÍA",
+            "RÚSSLAND",
+            "ÞÝSK RÍKI",
+            "ÞÝSKA SAMBANDÐ",
+            "Atlantshaf",
+            "Miðjarðarhaf"
+        ],
+        "note": "Correct 1815 Europe map but all labels in Icelandic; pupils cannot read them."
+    },
+    {
+        "pair_id": "G226",
+        "grade": 2,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "artwork",
+        "labels_read": [],
+        "note": "Gandhara stone Buddha meditating, museum-lit; shows meditation but no Bodhi tree; Pakistan find-spot."
+    },
+    {
+        "pair_id": "G059",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Wax figure of Gandhi at charkha in memorial; not the salt march or 26 Jan 1931 pledge."
+    },
+    {
+        "pair_id": "G006",
+        "grade": 2,
+        "reasons": [
+            "LABEL_MISSING"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "1",
+            "2",
+            "3",
+            "w",
+            "R"
+        ],
+        "note": "Correct monohybrid cross and 3:1 Punnett square, but no P, F1, F2 or ratio labels; non-NCERT letters."
+    },
+    {
+        "pair_id": "G196",
+        "grade": 3,
+        "reasons": [],
+        "kind": "diagram",
+        "labels_read": [
+            "Dihybrid Inheritance",
+            "P",
+            "F1",
+            "F2",
+            "AB",
+            "Ab",
+            "aB",
+            "ab",
+            "aaBB",
+            "AAbb",
+            "AaBb",
+            "A = allele for solid colour",
+            "a = allele for spotting",
+            "B = allele for black",
+            "b = allele for brown"
+        ],
+        "note": "Dihybrid cross checked cell by cell; all genotypes and phenotypes correct, legible, key given."
+    },
+    {
+        "pair_id": "G160",
+        "grade": 2,
+        "reasons": [
+            "CLUTTERED"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "CHN",
+            "JPN",
+            "5-3",
+            "21-17"
+        ],
+        "note": "Real mixed-doubles match, two pairs visible; busy with sponsor boards and crowd; use with a crop."
+    },
+    {
+        "pair_id": "G259",
+        "grade": 0,
+        "reasons": [
+            "NOT_A_TEACHING_PICTURE",
+            "WRONG_CONCEPT"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Black and white portrait of an individual; no national icon or reinterpretation of history."
+    },
+    {
+        "pair_id": "G080",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "WRONG_REGION"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "PROGRAMME OF THE EUROPEAN UNION",
+            "Copernicus",
+            "06 September 2018",
+            "15 September 2022",
+            "Buenos Aires"
+        ],
+        "note": "Argentina satellite drought pair; shows vegetation loss, not water scarcity or conservation; not India."
+    },
+    {
+        "pair_id": "G207",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Empty outdoor sand volleyball courts with nets; no players, no block."
+    },
+    {
+        "pair_id": "G171",
+        "grade": 1,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "CLUTTERED"
+        ],
+        "kind": "other",
+        "labels_read": [
+            "One Nation",
+            "One RTI",
+            "Unorganized",
+            "Organized",
+            "Right to Know Right Information Anywhere Anytime Anyone"
+        ],
+        "note": "Advocacy infographic on online RTI Act portal; not consumer right to product information."
+    },
+    {
+        "pair_id": "G140",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "LEVEL_TOO_ADVANCED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "n1",
+            "n2",
+            "n3",
+            "Larges niche is chosen; divide at random"
+        ],
+        "note": "Ecological niche apportionment model; unrelated to Mendelian dominance, typo in label."
+    },
+    {
+        "pair_id": "G182",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Empty green metal livestock chute in desert yard; no vet, dog or story link."
+    },
+    {
+        "pair_id": "G013",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Museum exhibit table with rulers and protractor; no right triangle, sides or ratios shown."
+    },
+    {
+        "pair_id": "G223",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Kathak dancers on stage; no shehnai, Bismillah Khan, Kashi or temple; only loosely cultural."
+    },
+    {
+        "pair_id": "G076",
+        "grade": 1,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "LEVEL_TOO_ADVANCED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "P",
+            "B",
+            "C",
+            "A",
+            "I"
+        ],
+        "note": "Old Hertz radio-wave paraffin prism apparatus, labels unexplained; not light refraction."
+    },
+    {
+        "pair_id": "G208",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "WRONG_REGION"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Elderly man with shuffleboard cue at a US retirement community; no cleanliness, manure or slum content."
+    },
+    {
+        "pair_id": "G030",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "WRONG_REGION"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Hoover Dam downstream view of powerhouses and canyon; dam wall, spillway and weir not shown; US."
+    },
+    {
+        "pair_id": "G297",
+        "grade": 2,
+        "reasons": [
+            "LABEL_MISSING"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "F1",
+            "F2",
+            "SS bb",
+            "ss BB",
+            "Ss bB",
+            "SB",
+            "Sb",
+            "sB",
+            "sb",
+            "SS BB",
+            "ss bb"
+        ],
+        "note": "Dihybrid cross with cats; Punnett genotypes checked and correct, but no trait key or P label; cartoon cats."
+    },
+    {
+        "pair_id": "G225",
+        "grade": 1,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "LEVEL_TOO_ADVANCED"
+        ],
+        "kind": "apparatus_or_circuit",
+        "labels_read": [
+            "Galvanometer",
+            "Standard capacitor",
+            "Standard cell",
+            "−",
+            "+"
+        ],
+        "note": "Ballistic galvanometer calibration circuit; not the coil-and-magnet induction set-up of Std 10."
+    },
+    {
+        "pair_id": "G117",
+        "grade": 2,
+        "reasons": [
+            "LOW_RESOLUTION",
+            "CLUTTERED",
+            "LABEL_MISSING"
+        ],
+        "kind": "diagram",
+        "labels_read": [],
+        "note": "Blurry prism dispersion sketch, red least bent, correct order; thermometer icons distract; no angles or normals."
+    },
+    {
+        "pair_id": "G020",
+        "grade": 2,
+        "reasons": [
+            "OTHER"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "R IRAN",
+            "MOJ NEWSAGENCY"
+        ],
+        "note": "Real stick game, goalkeeper with kit and sticks; indoor court, ball unseen, agency watermark; antiquity not shown."
+    },
+    {
+        "pair_id": "G036",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "WRONG_REGION",
+            "SERIES_DUPLICATE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Another Hoover Dam view looking down at powerhouse and bridge; no dam wall or spillway; US."
+    },
+    {
+        "pair_id": "G068",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "map",
+        "labels_read": [
+            "< 4.9%",
+            "5-14.9%",
+            "15-19.9%",
+            "20-29.9%",
+            "30-39.9%",
+            "40-49.9%",
+            "50-59.9%",
+            "60-74.9%",
+            "> 75%",
+            "no data",
+            "Source: World Bank (2018)"
+        ],
+        "note": "World map of slum population share by country; shows no actual slum conditions or community life."
+    },
+    {
+        "pair_id": "G191",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "WRONG_REGION"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "PROGRAMME OF THE EUROPEAN UNION",
+            "Copernicus",
+            "Amazon River",
+            "Iranduba",
+            "29 September 2022",
+            "29 September 2023"
+        ],
+        "note": "Amazon low-water satellite pair; shows drought but not India; no conservation idea; hard for pupils to read."
+    },
+    {
+        "pair_id": "G094",
+        "grade": 1,
+        "reasons": [
+            "LABEL_LANGUAGE",
+            "LABEL_MISSING",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "Längsschnitt durch die Blüte",
+            "Fig. 388, der Birne, Fig. 389, der Kirsche, Fig. 390, des Hornkrauts"
+        ],
+        "note": "Old German engraving of flower sections; German caption, parts unlabelled, not the NCERT flower."
+    },
+    {
+        "pair_id": "G261",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "WRONG_REGION"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Hong Kong supermarket aisle; vague hint of product variety; not India, no globalisation idea shown."
+    },
+    {
+        "pair_id": "G072",
+        "grade": 2,
+        "reasons": [
+            "LABEL_MISSING"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "a",
+            "b",
+            "c",
+            "A",
+            "OPPOSITE",
+            "ADJACENT"
+        ],
+        "note": "Right triangle with correct opposite and adjacent for angle A; hypotenuse unlabelled, one vertex unlettered."
+    },
+    {
+        "pair_id": "G047",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "WRONG_REGION",
+            "SERIES_DUPLICATE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Hoover Dam intake towers and lake; not wall, spillway or weir; US."
+    },
+    {
+        "pair_id": "G145",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "ALL INDIA RADIO KURSEONG",
+            "आकाशवाणी खरसाङ"
+        ],
+        "note": "Gate and signboard of an Indian radio station; shows no broadcasting or mass media in action."
+    },
+    {
+        "pair_id": "G234",
+        "grade": 0,
+        "reasons": [
+            "NOT_A_TEACHING_PICTURE",
+            "WRONG_CONCEPT"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "PRINCE MAX OF HOHENBERG"
+        ],
+        "note": "1913 studio portrait of a boy prince; nothing on fragmented Europe or liberal nationalism."
+    },
+    {
+        "pair_id": "G039",
+        "grade": 1,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "LABEL_MISSING"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "Po2 = 21",
+            "Pco2 = 0.04",
+            "Po2 = 13",
+            "Pco2 = 5.3",
+            "Po2 = 6.0",
+            "Pco2 = 6.0",
+            "IDENTICAL"
+        ],
+        "note": "Partial-pressure gas exchange diagram, no units or organ names; university level, not NCERT alveolus-capillary figure."
+    },
+    {
+        "pair_id": "G133",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Sepia photo of the underside of a stone viaduct; no triangle, angle or height problem."
+    },
+    {
+        "pair_id": "G241",
+        "grade": 1,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "LEVEL_TOO_ADVANCED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "K",
+            "L",
+            "M"
+        ],
+        "note": "Euclid II.6 square and rectangle figure; no right triangle with opposite, adjacent or hypotenuse."
+    },
+    {
+        "pair_id": "G136",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "artwork",
+        "labels_read": [
+            "MICHAEL FARADAY."
+        ],
+        "note": "Engraved portrait of Faraday; shows the scientist, not electromagnetic induction."
+    },
+    {
+        "pair_id": "G049",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "D",
+            "B",
+            "C",
+            "A",
+            "E",
+            "76",
+            "66",
+            "50"
+        ],
+        "note": "Old engraving measuring distance across a river to a tower; no angle or right triangle; unitless numbers."
+    },
+    {
+        "pair_id": "G228",
+        "grade": 1,
+        "reasons": [
+            "LABEL_MISSING",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "diagram",
+        "labels_read": [],
+        "note": "Unlabelled stylised section of Annona flower or fruit; parts not identifiable; not the NCERT flower."
+    },
+    {
+        "pair_id": "G158",
+        "grade": 1,
+        "reasons": [
+            "NOT_A_TEACHING_PICTURE",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "Guy de Maupassant",
+            "L'Electro-Photographie Liébert"
+        ],
+        "note": "Old studio portrait of the author; shows neither the story premise, the necklace nor his technique."
+    },
+    {
+        "pair_id": "G021",
+        "grade": 2,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "LABEL_ILLEGIBLE",
+            "CLUTTERED"
+        ],
+        "kind": "diagram",
+        "labels_read": [
+            "Dorsal Root Ganglion (DRG)",
+            "Spinal Cord",
+            "Dorsal horn",
+            "Gray matter",
+            "White matter",
+            "central canal",
+            "Inhibitory interneuron (Golgi bottle neuron)",
+            "Ventral horn",
+            "Sensory neuron (afferent)",
+            "alpha motor neuron to Quadriceps femoris",
+            "alpha motor neuron supplying the Hamstrings",
+            "Quadriceps femoris muscle (agonist muscle)",
+            "Hamstring muscles (antagonist muscle)",
+            "Patella",
+            "Tendon hammer",
+            "Patellar tendon",
+            "Femur",
+            "Tibia",
+            "Fibula",
+            "direction of leg movement"
+        ],
+        "note": "Knee-jerk reflex arc, labels correct, but hand-drawn, tiny text, agonist and alpha-neuron detail beyond Std 10."
+    },
+    {
+        "pair_id": "G054",
+        "grade": 1,
+        "reasons": [
+            "LABEL_MISSING",
+            "ADJACENT_ONLY"
+        ],
+        "kind": "map",
+        "labels_read": [],
+        "note": "Unlabelled world grid map of freshwater decline; no legend or units; not about sustainability across generations."
+    },
+    {
+        "pair_id": "G022",
+        "grade": 0,
+        "reasons": [
+            "WRONG_CONCEPT",
+            "NOT_A_TEACHING_PICTURE"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Rainbow over a field; the title word 'spectacle' misled the match; unrelated to the story."
+    },
+    {
+        "pair_id": "G078",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY",
+            "LABEL_MISSING"
+        ],
+        "kind": "diagram",
+        "labels_read": [],
+        "note": "Space-filling NaCl crystal lattice, no labels or key; no electron dots or transfer; ionic context only."
+    },
+    {
+        "pair_id": "G163",
+        "grade": 3,
+        "reasons": [],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "The Bodhi Tree beside the Mahabodhi Temple, Bodh Gaya, with devotees; clear, appropriate, tree dominant."
+    },
+    {
+        "pair_id": "G218",
+        "grade": 0,
+        "reasons": [
+            "WRONG_REGION",
+            "WRONG_CONCEPT"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "London high street with small shops; nothing on globalisation or India."
+    },
+    {
+        "pair_id": "G284",
+        "grade": 2,
+        "reasons": [
+            "WRONG_REGION"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "New Croton Dam (US): masonry wall with stepped spillway clearly visible; usable as a generic example."
+    },
+    {
+        "pair_id": "G214",
+        "grade": 2,
+        "reasons": [
+            "NOT_A_TEACHING_PICTURE",
+            "LOW_RESOLUTION"
+        ],
+        "kind": "other",
+        "labels_read": [
+            "REPORT OF THE STATES REORGANISATION COMMISSION",
+            "1955"
+        ],
+        "note": "Noisy scan of the 1955 SRC report cover; correct primary source but faint, text only."
+    },
+    {
+        "pair_id": "G089",
+        "grade": 1,
+        "reasons": [
+            "LEVEL_TOO_ADVANCED",
+            "WRONG_CONCEPT",
+            "LABEL_ILLEGIBLE"
+        ],
+        "kind": "photograph",
+        "labels_read": [
+            "Neu",
+            "Tan",
+            "GP",
+            "Vs",
+            "Peri",
+            "mt",
+            "m",
+            "ER",
+            "bm",
+            "tj",
+            "dcv",
+            "syn",
+            "5 µm",
+            "1 µm"
+        ],
+        "note": "Electron micrographs of tanycyte endfeet with specialist abbreviations; not a Std 10 synapse figure."
+    },
+    {
+        "pair_id": "G082",
+        "grade": 1,
+        "reasons": [
+            "ADJACENT_ONLY"
+        ],
+        "kind": "photograph",
+        "labels_read": [],
+        "note": "Sitting volleyball at the net, a para-sport variant; attack hit, not a block; confusing for standard rules."
+    }
+]
