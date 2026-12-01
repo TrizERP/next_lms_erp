@@ -2,6 +2,9 @@
 
 namespace App\Domain\KnowledgeGraph\Fees;
 
+use Illuminate\Support\Facades\Log;
+use Throwable;
+
 /**
  * Turns the Fees graph into the Recommendation panel's "Graph Reasoning"
  * section — relationships discovered by walking/aggregating the graph,
@@ -60,7 +63,13 @@ class FeesGraphReasoningEngine
 
     private function transitiveChainCard(int $tenant, string $syear): array
     {
-        $coverage = $this->repository->platformCoverage($tenant, $syear);
+        try {
+            $coverage = $this->repository->platformCoverage($tenant, $syear);
+        } catch (Throwable $e) {
+            Log::warning('FeesGraphReasoningEngine transitive-chain traversal error: '.$e->getMessage());
+
+            return $this->unavailable('The graph is currently unreachable: '.$e->getMessage());
+        }
 
         // Same platform-wide floor FeesGraphRecommendationEngine::rootBlockerCard()
         // already applies to this exact concentration data — this card asserts a
@@ -75,8 +84,14 @@ class FeesGraphReasoningEngine
             ));
         }
 
-        $concentration = $this->repository->standardNonPaymentConcentration($tenant, $syear);
-        $concentrated = $this->concentratedStandardIds($concentration['standards']);
+        try {
+            $concentration = $this->repository->standardNonPaymentConcentration($tenant, $syear);
+            $concentrated = $this->concentratedStandardIds($concentration['standards']);
+        } catch (Throwable $e) {
+            Log::warning('FeesGraphReasoningEngine transitive-chain traversal error: '.$e->getMessage());
+
+            return $this->unavailable('The graph is currently unreachable: '.$e->getMessage());
+        }
 
         if (count($concentrated) < 2) {
             return [
@@ -97,7 +112,13 @@ class FeesGraphReasoningEngine
             ];
         }
 
-        $standardsByFeeType = $this->repository->standardsSharingFeeType($tenant, $syear);
+        try {
+            $standardsByFeeType = $this->repository->standardsSharingFeeType($tenant, $syear);
+        } catch (Throwable $e) {
+            Log::warning('FeesGraphReasoningEngine transitive-chain traversal error: '.$e->getMessage());
+
+            return $this->unavailable('The graph is currently unreachable: '.$e->getMessage());
+        }
 
         // Grouped by standard-PAIR, not by fee-type: a chain between two
         // standards sharing a dozen fee heads is one finding ("treat these

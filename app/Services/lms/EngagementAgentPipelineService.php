@@ -116,6 +116,7 @@ class EngagementAgentPipelineService
 
             $flaggedStudents = $attentionSummary['students'] ?? [];
             $totalFlagged = (int) ($attentionSummary['total_flagged'] ?? count($flaggedStudents));
+            $totalScanned = (int) ($attentionSummary['total_scanned'] ?? $totalFlagged);
 
             $steps['step_1'] = [
                 'step' => 1,
@@ -253,11 +254,7 @@ class EngagementAgentPipelineService
                 'category' => 'cohort_engagement_brief',
                 'subject' => 'Cohort Engagement Follow-up Strategy',
                 'evidence_summary' => sprintf('%d students below %.1f%% engagement threshold across %d days window.', $totalFlagged, $thresholdPercent, $daysBack),
-                'recommended_actions' => [
-                    'Review homework submission trends across target divisions',
-                    'Assign peer learning buddies for students lacking online activity',
-                    'Conduct weekly doubt clearance clinic for unanswered discussion items',
-                ],
+                'recommended_actions' => $this->deriveCohortActions($profiles),
                 'draft_body' => sprintf(
                     "Cohort Engagement Strategy Brief:\n- %d student(s) flagged for low engagement.\n- Critical focus areas: attendance consistency and homework completion.\n- Recommended Educator Action: Prioritize targeted check-ins and review unresolved doubt inquiries.",
                     $totalFlagged
@@ -337,7 +334,7 @@ class EngagementAgentPipelineService
             ],
             'validation_gates' => array_values($gates),
             'summary_metrics' => [
-                'students_scanned' => $totalFlagged > 0 ? $totalFlagged * 2 : 50,
+                'students_scanned' => $totalScanned,
                 'flagged_students' => $totalFlagged,
                 'critical_attention_count' => count(array_filter($profiles, fn ($p) => count($p['detected_deficits'] ?? []) >= 2)),
                 'draft_interventions' => count($draftNotes),
@@ -382,7 +379,7 @@ class EngagementAgentPipelineService
             ],
             'validation_gates' => array_values($gates),
             'summary_metrics' => [
-                'students_scanned' => $totalFlagged > 0 ? $totalFlagged * 2 : 50,
+                'students_scanned' => $totalScanned,
                 'flagged_students' => $totalFlagged,
                 'critical_attention_count' => count(array_filter($profiles, fn ($p) => count($p['detected_deficits'] ?? []) >= 2)),
                 'draft_interventions' => count($draftNotes),
@@ -396,6 +393,51 @@ class EngagementAgentPipelineService
             ],
             'executive_skill_object' => $this->getExpertSystemOverview($subInstituteId),
         ];
+    }
+
+    /**
+     * Cohort-level recommended actions, derived from the real detected_deficits
+     * Step 2 already computed per student — not three fixed strings that never
+     * varied with the input. Ordered by how many flagged students share each
+     * deficit category, so the most common real problem in this cohort leads.
+     *
+     * @param  array<int, array{detected_deficits?: array<int, string>}>  $profiles
+     * @return array<int, string>
+     */
+    private function deriveCohortActions(array $profiles): array
+    {
+        $categories = [
+            'Attendance' => 'Review attendance consistency for %d student(s) below benchmark.',
+            'Homework' => 'Review homework submission trends for %d student(s) with critical completion rates.',
+            'Assignment' => 'Follow up on lagging assignment progress for %d student(s).',
+            'digital content activity' => 'Assign targeted content or a peer learning buddy for %d student(s) with zero recorded digital activity.',
+            'unanswered doubt' => 'Run a doubt-clearance session — %d student(s) have unanswered discussion doubts.',
+        ];
+
+        $counts = array_fill_keys(array_keys($categories), 0);
+
+        foreach ($profiles as $profile) {
+            foreach ($profile['detected_deficits'] ?? [] as $deficit) {
+                foreach ($categories as $needle => $template) {
+                    if (str_contains((string) $deficit, $needle)) {
+                        $counts[$needle]++;
+                    }
+                }
+            }
+        }
+
+        arsort($counts);
+
+        $actions = [];
+        foreach ($counts as $needle => $count) {
+            if ($count > 0) {
+                $actions[] = sprintf($categories[$needle], $count);
+            }
+        }
+
+        return $actions !== []
+            ? $actions
+            : ['No specific deficit category recurred across the flagged cohort; review individual student profiles.'];
     }
 
     /**

@@ -49,7 +49,7 @@ class PedagogySuggestedContentContextRecorder
         string $studentLevel,
         array $weakConcepts,
         array $contentData
-    ): void {
+    ): ?int {
         try {
             $evidence = array_map(function (array $item) {
                 return [
@@ -67,7 +67,7 @@ class PedagogySuggestedContentContextRecorder
 
             $contentCounts = array_map('count', $contentData);
 
-            $this->audit->record(AiAuditLogger::RECOMMENDATION_DRAFTED, null, [
+            return $this->audit->record(AiAuditLogger::RECOMMENDATION_DRAFTED, null, [
                 'actor_type' => 'system',
                 'subject_entity_key' => 'student',
                 'subject_id' => $learnerId,
@@ -98,6 +98,8 @@ class PedagogySuggestedContentContextRecorder
                 'learner_id' => $learnerId,
                 'error' => $exception->getMessage(),
             ]);
+
+            return null;
         }
     }
 

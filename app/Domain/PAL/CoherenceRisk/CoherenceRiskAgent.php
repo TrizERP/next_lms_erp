@@ -157,7 +157,11 @@ class CoherenceRiskAgent implements Agent
         // stored, same discipline AcademicRiskAgent's own explanation uses.
         $claims = $this->buildClaims($signal, $stored['evidence_ids'], $context, $studentId);
 
-        $explanation = $context->explain($caseId, $claims, 'teacher', 'student', $studentId, $studentName);
+        // CompoundingRootBlockerDetector's evidence is computed by walking the
+        // real Neo4j prerequisite graph (CoherenceMapRepository::rootBlockers())
+        // — registered as a graph-backed detector in config/ai_graph_provenance.php
+        // — so this explanation can honestly claim it used the knowledge graph.
+        $explanation = $context->explain($caseId, $claims, 'teacher', 'student', $studentId, $studentName, usedKnowledgeGraph: true);
 
         $recommendation = null;
 

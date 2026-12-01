@@ -163,6 +163,18 @@ RULES;
                 $got = $this->take($this->ask($system, $retry, $maxTokens), $parse, $chunk) + $got;
             }
 
+            // A reply with a bracket out of place (or cut short) loses EVERY item in it, twice in a row if the reply is long. One item per
+            // request is short enough to come back whole, so each item still missing is asked for alone before the run is stopped.
+            foreach (array_keys(array_diff_key($chunk, $got)) as $key) {
+                $one = [$key => $chunk[$key]];
+                for ($solo = 0; $solo < self::SOLO_REPAIR_ROUNDS && !isset($got[$key]); $solo++) {
+                    $took = $this->take($this->ask($system, $prompt($one) . "\n\nReturn ONLY this one item, as strictly valid JSON in which every bracket is closed in the right order.", $maxTokens), $parse, $one);
+                    if (isset($took[$key])) {
+                        $got[$key] = $took[$key];
+                    }
+                }
+            }
+
             $still = array_diff_key($chunk, $got);
             if ($still) {
                 throw new \RuntimeException('No ' . $what . ' was written for ' . implode('; ', array_map(fn ($k) => $this->label($chunk[$k], (string) $k), array_keys($still))) . '.');

@@ -13,6 +13,9 @@ use App\Http\Controllers\AI\FeesGraphReasoningController;
 use App\Http\Controllers\AI\FeesGraphRecommendationController;
 use App\Http\Controllers\AI\FeesNextBestActionController;
 use App\Http\Controllers\AI\FeesPredictiveInsightController;
+use App\Http\Controllers\AI\CurriculumPlanningRecommendationIntelligenceController;
+use App\Http\Controllers\AI\EngagementRecommendationIntelligenceController;
+use App\Http\Controllers\AI\ExamAssessmentRecommendationIntelligenceController;
 use App\Http\Controllers\AI\FeesRecommendationIntelligenceController;
 use App\Http\Controllers\AI\GenerationController;
 use App\Http\Controllers\AI\GraphBrowserController;
@@ -362,6 +365,7 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
                 Route::match(['get', 'post'], 'chapters', [\App\Http\Controllers\AI\TeachLearnCatalogueAgentController::class, 'chapters']);
                 Route::post('check-content', [\App\Http\Controllers\AI\TeachLearnCatalogueAgentController::class, 'checkContent']);
                 Route::post('resource-status', [\App\Http\Controllers\AI\TeachLearnCatalogueAgentController::class, 'resourceStatus']);
+                Route::post('resource-retry', [\App\Http\Controllers\AI\TeachLearnCatalogueAgentController::class, 'retryResource']);
                 Route::post('start', [\App\Http\Controllers\AI\TeachLearnCatalogueAgentController::class, 'start']);
                 Route::post('stop', [\App\Http\Controllers\AI\TeachLearnCatalogueAgentController::class, 'stop']);
                 Route::post('run-now', [\App\Http\Controllers\AI\TeachLearnCatalogueAgentController::class, 'runNow']);
@@ -536,6 +540,38 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
             | PalRecommendationIntelligenceController.
             */
             Route::get('/pal/recommendation-intelligence', [PalRecommendationIntelligenceController::class, 'index']);
+
+            /*
+            | Exam & Assessment — the five-capability aggregator, same shape
+            | as PalRecommendationIntelligenceController /
+            | FeesRecommendationIntelligenceController. Ties the governed
+            | exam_assessment_low_score signal, its Neo4j Assessment/
+            | Question/Chapter/Concept coverage, and
+            | ExamAssessmentNextBestActionResolver's ranked recommendation
+            | into one payload for the Exam & Assessment Recommendation
+            | panel. See ExamAssessmentRecommendationIntelligenceController.
+            */
+            Route::get('/exam-assessment/recommendation-intelligence', [ExamAssessmentRecommendationIntelligenceController::class, 'index']);
+
+            /*
+            | Curriculum Planning — the five-capability aggregator, same
+            | shape as the other four. Ties the real Curriculum->Unit->
+            | Chapter Neo4j chain, behind-schedule-standard SQL
+            | correlations, and CurriculumPlanningNextBestActionResolver's
+            | ranked recommendation into one payload. See
+            | CurriculumPlanningRecommendationIntelligenceController.
+            */
+            Route::get('/curriculum-planning/recommendation-intelligence', [CurriculumPlanningRecommendationIntelligenceController::class, 'index']);
+
+            /*
+            | Engagement — the five-capability aggregator. graph_reasoning
+            | is unconditionally unavailable here (no usable Engagement
+            | graph substrate exists — see EngagementGraphReasoningEngine).
+            | Ties real attendance/homework SQL correlations and the
+            | pipeline's own flagged-student findings into one payload. See
+            | EngagementRecommendationIntelligenceController.
+            */
+            Route::get('/engagement/recommendation-intelligence', [EngagementRecommendationIntelligenceController::class, 'index']);
 
             /*
             | Fees — Graph Reasoning capability (multi-hop/transitive

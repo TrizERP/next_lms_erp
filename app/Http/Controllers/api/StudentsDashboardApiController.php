@@ -3,6 +3,9 @@
 namespace App\Http\Controllers\api;
 
 use App\Http\Controllers\Controller;
+use App\Services\Dashboards\CallerRole;
+use App\Services\Dashboards\ModuleRoleLens;
+use App\Services\Students\StudentsDashboardInsights;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -18,6 +21,29 @@ use Illuminate\Support\Facades\DB;
  */
 class StudentsDashboardApiController extends Controller
 {
+    /**
+     * What the Students dashboard says stands out: where the students are, who has left and why. School, year and role come from the login, never from the request. Leadership and the module's own desk get names and
+     * the step to take; the board gets totals and "ask", with no student or family named.
+     */
+    public function insights(Request $request): JsonResponse
+    {
+        $caller = CallerRole::fromSession();
+
+        if ($caller === null) {
+            return response()->json(['status' => '0', 'message' => 'Sign in as staff with a school selected to see this dashboard.'], 403);
+        }
+
+        $context = $caller['context'];
+        $payload = app(StudentsDashboardInsights::class)->build((string) $context->selectedInstituteId, (string) $context->academicYear);
+
+        if (isset($payload['attention'])) {
+            $lens = ModuleRoleLens::lens('students', $caller['role']);
+            $payload['attention'] = ModuleRoleLens::apply(['kpis' => [], 'attention' => $payload['attention'], 'lists' => []], $lens)['attention'];
+        }
+
+        return response()->json(CallerRole::shape(['status' => '1', 'message' => 'Success'] + $payload, 'students', ['recent']));
+    }
+
     public function summary(Request $request): JsonResponse
     {
         $validated = $request->validate([
@@ -75,7 +101,7 @@ class StudentsDashboardApiController extends Controller
             ->limit(8)
             ->get();
 
-        return response()->json([
+        return response()->json(CallerRole::shape([
             'status' => '1',
             'message' => 'Success',
             'context' => [
@@ -92,6 +118,6 @@ class StudentsDashboardApiController extends Controller
             'drop_reasons' => $dropReasons,
             'students_by_class' => $studentsByClass,
             'recent_enrollments' => $recentEnrollments,
-        ]);
+        ], 'students', ['recent_enrollments']));
     }
 }

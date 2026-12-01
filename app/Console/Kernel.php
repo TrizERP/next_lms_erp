@@ -25,6 +25,9 @@ class Kernel extends ConsoleKernel
         // run that dies cannot hold the lock for the default 24 hours.
         $schedule->command('platform:schedule-run')->everyMinute()->withoutOverlapping(5);
 
+        // AI generation queues (ai-docs / ai-decks): re-run or fail jobs whose worker died. Never touches a job whose worker is alive.
+        $schedule->command('ai:queue-recover')->everyMinute()->withoutOverlapping(5);
+
         // Course Catalogue Reader Agent: Continuous 5-tier content hierarchy validation
         // Validates: Standard -> Subject -> Chapter -> Topic -> Intelligence
         $schedule->command('lms:validate-catalogue-hierarchy --institute=1')
@@ -59,6 +62,13 @@ class Kernel extends ConsoleKernel
             app(\App\Services\AI\Admission\AdmissionSequencePipeline::class)->tickActive();
             app(\App\Services\AI\Transport\TransportSequencePipeline::class)->tickActive();
             app(\App\Services\AI\Inventory\InventorySequencePipeline::class)->tickActive();
+
+            // Also keep the long-lived worker running while any automation is active, so a cycle that takes longer than a
+            // minute is never the only thing driving the sequence. A no-op while every automation is stopped.
+            $active = \Illuminate\Support\Facades\Cache::get(\App\Services\AI\Pipeline\ModuleAgentPipeline::AUTO_INDEX, []);
+            if (is_array($active) && $active !== []) {
+                \App\Services\AI\Pipeline\BackgroundTick::ensureWorker();
+            }
         })->everyMinute()->name('users-attendance-agent-tick')->withoutOverlapping(15);
 
         // MariaDB -> Neo4j outbox. Controllers flush inline so a change is
@@ -82,7 +92,23 @@ class Kernel extends ConsoleKernel
         // looks like it failed. That happened on 2026-08-21: a run killed at
         // 10:48 held the mutex until 10:48 the next day. An expiry no longer
         // than the interval bounds the damage to one skipped pass.
-        $schedule->command('neo4j:drain')->everyMinute()->withoutOverlapping(5);
+        // --limit=750 (default is 500), raised 2026-12-01 after a controlled,
+        // measured increase: two manual passes at --limit=750/1000 against
+        // the live backlog both completed well inside the 60s window (40s
+        // and 60s, 0 failures either time) — see the throughput-bottleneck
+        // investigation in that date's remediation report. The real
+        // constraint found was per-row network round-trip latency to the
+        // remote Neo4j host (applyRelationship() is one Cypher call per row,
+        // not batched), not this --limit value itself — so this is a modest,
+        // tested bump, not a blind one, and a further jump (e.g. 2000+)
+        // risks a pass running long enough to collide with the next minute's
+        // trigger under withoutOverlapping(5) without a proportional
+        // throughput gain. A real fix for the underlying latency bound would
+        // be batching applyRelationship()'s writes (UNWIND-based MERGE,
+        // mirroring how CsvExportCommand/CypherRunCommand batch) or running a
+        // dedicated `neo4j:drain --watch` worker alongside the schedule —
+        // neither attempted here; both are a separate, larger change.
+        $schedule->command('neo4j:drain --limit=750')->everyMinute()->withoutOverlapping(5);
 
         // Question Paper uploads: re-dispatch jobs no worker is running. Only enqueues, so the run is short;
         // the expiry matches the interval for the reason given above.

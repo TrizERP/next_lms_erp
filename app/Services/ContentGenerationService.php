@@ -1553,19 +1553,32 @@ class ContentGenerationService
      *
      * @return array{text:string, stop_reason:?string, input_tokens:int, output_tokens:int}
      */
+    /**
+     * Called with 'before' and 'after' around every model call. Null for every caller except the background study-document job, which
+     * uses it as its heartbeat (App\Services\Queue\JobHeartbeat): the only moments a job blocked on a model can show it is alive.
+     */
+    public ?\Closure $modelCallObserver = null;
+
     protected function callClaude(string $prompt, ?string $system = null, ?int $maxTokens = null): array
     {
-        $text = $this->aiClient()->chat(
-            [
-                ['role' => 'system', 'content' => $system ?? self::OUTPUT_FORMAT_SYSTEM],
-                ['role' => 'user', 'content' => $prompt],
-            ],
-            null,
-            $maxTokens ?? (int) config('claude.max_output_tokens', 32000),
-            null,
-            false,
-            (int) config('claude.timeout_seconds', 600)
-        );
+        $observer = $this->modelCallObserver;
+        $observer?->__invoke('before');
+
+        try {
+            $text = $this->aiClient()->chat(
+                [
+                    ['role' => 'system', 'content' => $system ?? self::OUTPUT_FORMAT_SYSTEM],
+                    ['role' => 'user', 'content' => $prompt],
+                ],
+                null,
+                $maxTokens ?? (int) config('claude.max_output_tokens', 32000),
+                null,
+                false,
+                (int) config('claude.timeout_seconds', 600)
+            );
+        } finally {
+            $observer?->__invoke('after');
+        }
 
         // The provider-neutral client returns text only; token counts are not available.
         return [

@@ -32,17 +32,26 @@ class GroundedClaims
 
     public const RULE_EVIDENCE_SUBJECT_MATCH = 'grounded.evidence_subject_match';
 
+    public const RULE_GRAPH_EVIDENCE_PRESENT = 'grounded.graph_evidence_present';
+
     /**
      * Validate a set of claims against the evidence store.
      *
      * @param  array<int, array{claim?:string, text?:string, evidence_ids?:array, confidence?:float}>  $claims
+     * @param  bool  $requireGraphEvidence  When true, at least one cited, verified,
+     *               in-scope evidence row must be classified as graph-backed (see
+     *               isGraphBackedSource()) or RULE_GRAPH_EVIDENCE_PRESENT is raised.
+     *               This is how an Agent's `usedKnowledgeGraph: true` claim on an
+     *               explanation gets operationalised rather than staying decorative —
+     *               see App\Domain\AI\Explanations\ExplanationBuilder::build().
      */
     public function validate(
         array $claims,
         int $subInstituteId,
         ?string $subjectEntityKey = null,
         int|string|null $subjectId = null,
-        bool $allowUnverified = false
+        bool $allowUnverified = false,
+        bool $requireGraphEvidence = false
     ): GovernanceReport {
         $violations = [];
         $warnings = [];
@@ -97,6 +106,8 @@ class GroundedClaims
             ->get()
             ->keyBy('id');
 
+        $anyGraphBackedCitable = false;
+
         foreach ($claims as $index => $claim) {
             foreach ($this->normalizeIds($claim['evidence_ids'] ?? []) as $evidenceId) {
                 $record = $records->get($evidenceId);
@@ -150,6 +161,8 @@ class GroundedClaims
                     continue;
                 }
 
+                $citable = true;
+
                 if (! $record->verified) {
                     $entry = [
                         'rule' => self::RULE_EVIDENCE_VERIFIED,
@@ -171,7 +184,31 @@ class GroundedClaims
                         $warnings[] = $entry;
                     } else {
                         $violations[] = $entry;
+                        $citable = false;
                     }
+                }
+
+                if ($citable && $this->isGraphBackedSource((string) ($record->source_service ?? ''))) {
+                    $anyGraphBackedCitable = true;
+                }
+            }
+        }
+
+        if ($requireGraphEvidence) {
+            if ($anyGraphBackedCitable) {
+                $passed[] = self::RULE_GRAPH_EVIDENCE_PRESENT;
+            } else {
+                $entry = [
+                    'rule' => self::RULE_GRAPH_EVIDENCE_PRESENT,
+                    'message' => 'This explanation claims to use the knowledge graph, but none of its '
+                        . 'citable evidence comes from a registered graph-backed source '
+                        . '(see config/ai_graph_provenance.php).',
+                ];
+
+                if (config('ai_graph_provenance.enforce', false)) {
+                    $violations[] = $entry;
+                } else {
+                    $warnings[] = $entry;
                 }
             }
         }
@@ -201,6 +238,40 @@ class GroundedClaims
         }
 
         return array_values(array_unique($ids));
+    }
+
+    /**
+     * Is this evidence row's recorded source a registered graph-backed class?
+     * Checked against `config('ai_graph_provenance.php')`'s three lists: an
+     * exact class match, a class-name-suffix match (forward-compatible with
+     * any future *GraphReasoningEngine-style class), or a detector manually
+     * registered as calling a graph-backed dependency internally.
+     */
+    private function isGraphBackedSource(string $sourceService): bool
+    {
+        if ($sourceService === '') {
+            return false;
+        }
+
+        $exact = (array) config('ai_graph_provenance.graph_backed_services', []);
+
+        if (in_array($sourceService, $exact, true)) {
+            return true;
+        }
+
+        $detectors = (array) config('ai_graph_provenance.graph_backed_detectors', []);
+
+        if (in_array($sourceService, $detectors, true)) {
+            return true;
+        }
+
+        foreach ((array) config('ai_graph_provenance.graph_backed_suffixes', []) as $suffix) {
+            if (str_ends_with($sourceService, (string) $suffix)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function normalizeIds(mixed $value): array

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\api;
 
 use App\Http\Controllers\Controller;
+use App\Services\Dashboards\CallerRole;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -63,7 +64,7 @@ class TransportationDashboardApiController extends Controller
             ->where('vehicle.sub_institute_id', $subInstituteId)->where('mapping.syear', $syear)
             ->groupBy('vehicle.id', 'shift.id', 'vehicle.title', 'shift.shift_title')->orderBy('vehicle.title')->get();
 
-        return response()->json([
+        return response()->json(CallerRole::shape([
             'status' => '1',
             'message' => 'Success',
             'context' => [
@@ -78,6 +79,6 @@ class TransportationDashboardApiController extends Controller
                 'capacity_utilization' => $totalCapacity > 0 ? round(($totalMapped / $totalCapacity) * 100, 1) : 0,
             ],
             'van_summary' => $vanSummary,
-        ]);
+        ], 'transport', []));
     }
 }

@@ -609,6 +609,7 @@ return [
                 'mcp_tools' => [
                     'exams.list',
                     'exams.results',
+                    'exams.performance',
                     'academics.structure',
                     'academics.subjects',
                     'students.directory',
@@ -1668,6 +1669,7 @@ return [
                     'teachers.daily_report',
                     'teachers.directory',
                     'academics.class_teachers',
+                    'academics.class_teacher_allocation',
                     'students.directory',
                     'academics.structure',
                 ],
@@ -1748,6 +1750,9 @@ return [
                     'academics.structure',
                     'lms.courses',
                     'lms.course_summary',
+                    // Last on purpose: the generic fallback reads only the first tools, and this one answers only
+                    // the briefing questions the deterministic planner routes to it.
+                    'dashboard.briefing',
                 ],
                 'depth_reason' => 'The dashboard summarises other modules; it owns no case type of its '
                     . 'own, so the deep stages belong to the module the figure came from.',

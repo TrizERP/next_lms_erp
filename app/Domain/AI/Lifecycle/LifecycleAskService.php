@@ -8,6 +8,7 @@ use App\Domain\AI\Conversation\ConversationStore;
 use App\Domain\AI\Conversation\FollowUpComposer;
 use App\Domain\AI\Conversation\GeneralAnswerService;
 use App\Domain\AI\Conversation\Intent;
+use App\Domain\AI\Lifecycle\Flows\DashboardBriefingFlow;
 use App\Domain\AI\Lifecycle\Modules\ModuleResolver;
 use App\Domain\AI\Lifecycle\Plan\Plan;
 use App\Domain\AI\Workspace\ModuleSuggestions;
@@ -74,6 +75,15 @@ class LifecycleAskService
         // A question that points at the rows the thread just printed belongs to the
         // module that printed them, whatever domain nouns it happens to contain.
         $options['points_at_previous_answer'] = $threadHint['points_at_previous_answer'];
+
+        // One of the dashboard's own questions, for someone whose dashboard can answer it. Said to the resolver
+        // so it keeps the turn on the dashboard whatever nouns the sentence uses ("fee collection", "departments").
+        unset($options['dashboard_briefing']);
+        $briefingTopic = DashboardBriefingFlow::topicFor($question, $scope);
+
+        if ($briefingTopic !== null) {
+            $options['dashboard_briefing'] = $briefingTopic;
+        }
 
         $resolution = $this->modules->resolve($question, $options, $scope->selectedInstituteId);
 

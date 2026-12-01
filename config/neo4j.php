@@ -1418,6 +1418,94 @@ return [
                     ['type' => 'CREATED_BY', 'from' => ['AdmissionEnquiry', 'id'], 'to' => ['Staff', 'created_by']],
                 ],
             ],
+            // ---------------------------------------------------------------
+            // Inventory (added 2026-12-01). The Inventory agents read these labels, and until now NOTHING kept them
+            // current: no entity spec existed, so `neo4j:reconcile` could not see them and the graph held 6 of 46 items.
+            //
+            // Declared here only so the ordinary projection path (`neo4j:reconcile --fix`, scheduled nightly, and the
+            // drain) can create and repair them. They are deliberately NOT in the `triggered` list above: a live
+            // trigger is database DDL, which is a separate, separately-approved change. Until one is added the nightly
+            // reconcile is what keeps these in step, so a new item reaches the graph within a day, not instantly.
+            // Properties match the nodes already in the graph, so existing nodes are updated in place, not duplicated.
+            // ---------------------------------------------------------------
+            'inventory_item_master' => [
+                'label' => 'InventoryItem',
+                'properties' => [
+                    'title'            => 'title',
+                    'description'      => 'description',
+                    'category_id'       => 'category_id',
+                    'sub_category_id'  => 'sub_category_id',
+                    'item_type_id'     => 'item_type_id',
+                    'opening_stock'    => 'opening_stock',
+                    'minimum_stock'    => 'minimum_stock',
+                    'item_status'      => 'item_status',
+                    'syear'            => 'syear',
+                    'sub_institute_id' => 'sub_institute_id',
+                ],
+                'casts' => ['syear' => 'int'],
+                'display_label' => ['prefix' => 'InventoryItem:', 'column' => 'title'],
+                'relationships' => [
+                    ['type' => 'IN_CATEGORY', 'from' => ['InventoryItem', 'id'], 'to' => ['ItemCategory', 'category_id']],
+                    ['type' => 'IN_SUB_CATEGORY', 'from' => ['InventoryItem', 'id'], 'to' => ['ItemSubCategory', 'sub_category_id']],
+                    ['type' => 'OF_ITEM_TYPE', 'from' => ['InventoryItem', 'id'], 'to' => ['ItemType', 'item_type_id']],
+                ],
+            ],
+            'inventory_item_category_master' => [
+                'label' => 'ItemCategory',
+                'properties' => [
+                    'title'            => 'title',
+                    'description'      => 'description',
+                    'status'           => 'status',
+                    'syear'            => 'syear',
+                    'sub_institute_id' => 'sub_institute_id',
+                ],
+                'casts' => ['syear' => 'int'],
+                'display_label' => ['prefix' => 'ItemCategory:', 'column' => 'title'],
+            ],
+            'inventory_item_sub_category_master' => [
+                'label' => 'ItemSubCategory',
+                'properties' => [
+                    'title'            => 'title',
+                    'description'      => 'description',
+                    'category_id'      => 'category_id',
+                    'status'           => 'status',
+                    'syear'            => 'syear',
+                    'sub_institute_id' => 'sub_institute_id',
+                ],
+                'casts' => ['syear' => 'int'],
+                'display_label' => ['prefix' => 'ItemSubCategory:', 'column' => 'title'],
+                'relationships' => [
+                    ['type' => 'UNDER_CATEGORY', 'from' => ['ItemSubCategory', 'id'], 'to' => ['ItemCategory', 'category_id']],
+                ],
+            ],
+            'inventory_item_type' => [
+                'label' => 'ItemType',
+                'properties' => [
+                    'title'            => 'title',
+                    'sub_institute_id' => 'sub_institute_id',
+                ],
+                'display_label' => ['prefix' => 'ItemType:', 'column' => 'title'],
+            ],
+            'inventory_vendor_master' => [
+                'label' => 'Vendor',
+                'properties' => [
+                    'vendor_name'      => 'vendor_name',
+                    'company_name'     => 'company_name',
+                    'short_name'       => 'short_name',
+                    'business_type'    => 'business_type',
+                    'contact_number'   => 'contact_number',
+                    'email'            => 'email',
+                    'syear'            => 'syear',
+                    'sub_institute_id' => 'sub_institute_id',
+                ],
+                'casts' => ['syear' => 'int'],
+                'display_label' => ['prefix' => 'Vendor:', 'column' => 'vendor_name'],
+            ],
+            // The vendor->item edges (QUOTED / PURCHASE_ORDER / SUPPLIED) hang off `inventory_item_quotation_details` and
+            // `inventory_generate_po_details`, whose rows are per-transaction rather than per-node. A declarative spec
+            // cannot say "edge from vendor_id to item_id, typed by which table it came from", so those edges are not
+            // declared here; they stay as the one-off load already in the graph. Said plainly, not silently omitted.
+
             // `(:StuDetail)-[:HAS_ADMISSION_ENQUIRY]->(:AdmissionEnquiry)`:
             // the FK (`tblstudent.admission_id`) lives on `tblstudent`, not
             // on this table, so it cannot be declared here — a declarative

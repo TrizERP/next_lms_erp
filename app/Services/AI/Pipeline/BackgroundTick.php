@@ -31,8 +31,16 @@ class BackgroundTick
     public static function ensureWorker(): bool
     {
         try {
-            if (Cache::has(self::HEARTBEAT_KEY)) {
-                return false;
+            $beat = Cache::get(self::HEARTBEAT_KEY);
+            if ($beat !== null) {
+                // A heartbeat only proves a worker was alive up to 5 minutes ago. If the process behind it is gone (killed, host
+                // restarted, fatal error) nothing would start another until the heartbeat expired, and a "continuous" automation
+                // would sit idle with every browser closed. So the process itself is checked, and a dead one is replaced now.
+                if (self::pidAlive((int) $beat)) {
+                    return false;
+                }
+                Cache::forget(self::HEARTBEAT_KEY);
+                Log::warning('The automation worker (pid ' . (int) $beat . ') was no longer running; starting a new one.');
             }
             // Two requests arriving together must not both launch one.
             if (! Cache::add('pipeline_worker:launch', 1, 20)) {
@@ -53,5 +61,27 @@ class BackgroundTick
 
             return false;
         }
+    }
+
+    /** Is a process with this id running? (A heartbeat can outlive the worker that wrote it.) */
+    public static function pidAlive(int $pid): bool
+    {
+        if ($pid <= 0) {
+            return false;
+        }
+        // The answer is cached briefly: state polls call this often, and on Windows the check starts a process.
+        return (bool) Cache::remember('pipeline_worker:pid_alive:' . $pid, 10, static function () use ($pid): bool {
+            if (stripos(PHP_OS_FAMILY, 'Windows') !== false) {
+                $out = [];
+                @exec('tasklist /FI "PID eq ' . $pid . '" /NH 2>NUL', $out);
+
+                return stripos(implode(' ', $out), (string) $pid) !== false && stripos(implode(' ', $out), 'No tasks') === false;
+            }
+            if (function_exists('posix_kill')) {
+                return @posix_kill($pid, 0);
+            }
+
+            return is_dir('/proc/' . $pid);
+        });
     }
 }

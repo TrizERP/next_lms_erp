@@ -39,6 +39,23 @@ class EvidenceStage implements LifecycleStage
 
     public function run(StageContext $context): StageOutcome
     {
+        // The briefing's figures are rules over the dashboard widgets, and the answer says how it was worked out.
+        // Reading its rows as "evidence from live queries" would print them as raw key: value lines.
+        if ($context->plan?->route === 'dashboard_briefing_flow') {
+            return StageOutcome::skipped(
+                'The dashboard briefing is ranked from the dashboard\'s own figures and states its basis in the answer.',
+                ['route' => 'dashboard_briefing_flow']
+            );
+        }
+
+        // Likewise a module page's own question: the answer is built from the tool's figures and says what they are.
+        if ($context->plan?->route === 'module_briefing_flow') {
+            return StageOutcome::skipped(
+                'The module briefing is built from the module tool\'s figures and states its basis in the answer.',
+                ['route' => 'module_briefing_flow']
+            );
+        }
+
         if ($context->intent?->key === 'student_risk_scan' && count($context->cases) > 1) {
             return $this->forRankedRiskScan($context);
         }

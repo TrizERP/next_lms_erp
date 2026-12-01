@@ -178,18 +178,156 @@ class ProScenarioTest extends TestCase
     {
         $bad = fn (int $k) => $k === 0
             ? $this->reply(0, ['decision' => ['options' => [1 => ['sound' => false]]]])   // no sound answer at all
-            : $this->reply(0);
+            : ['decision.options' => $this->reply(0)['decision']['options']];              // the repair: only the faulty list comes back
         $completer = $this->completerFor(fn (int $k) => $bad($k));
         [$context, $map, $config] = $this->chapter();
         $act = \App\Services\StudyDeck\Story\StoryActs::plan($map, $config)[0];
 
         $result = (new ProScenarioWriter($completer))->write($context, $map, $act);
 
-        $this->assertSame(2, $completer->calls, 'the second answer was asked for with the findings');
+        $this->assertSame(2, $completer->calls, 'one write and one repair of the failing list');
+        $this->assertSame(1, $result['repairs']);
         $this->assertNotEmpty($result['notes']);
 
+        // Never valid: the writer gives up after 3 repairs (1 write + 3 repairs = 4 calls) and returns nothing to store.
+        $never = $this->completerFor(fn (int $k) => $k === 0 ? $this->reply(0, ['decision' => ['options' => [1 => ['sound' => false]]]]) : ['decision.options' => $this->reply(0, ['decision' => ['options' => [1 => ['sound' => false]]]])['decision']['options']]);
+        try {
+            (new ProScenarioWriter($never))->write($context, $map, $act);
+            $this->fail('invalid content must never be returned');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('after 3 repair attempt', $e->getMessage());
+            $this->assertSame(4, $never->calls);
+        }
+    }
+
+    // ---- schema in the prompt, field-level repair ----------------------------------------------------------------------------------------
+
+    /** A completer that records every prompt it is given in its public `prompts`. */
+    private function recordingCompleter(callable $reply): object
+    {
+        return new class($reply) implements Completer {
+            public int $calls = 0;
+
+            /** @var array<int,string> */
+            public array $prompts = [];
+
+            public function __construct(private $reply)
+            {
+            }
+
+            public function complete(string $system, string $prompt, int $maxTokens = 16000): string
+            {
+                $this->prompts[] = $prompt;
+
+                return json_encode(($this->reply)($this->calls++, $prompt));
+            }
+        };
+    }
+
+    public function test_the_prompt_carries_every_field_limit_and_the_json_shape(): void
+    {
+        [$context, $map, $config] = $this->chapter();
+        $act = \App\Services\StudyDeck\Story\StoryActs::plan($map, $config)[0];
+        $completer = $this->recordingCompleter(fn () => $this->reply(0));
+
+        (new ProScenarioWriter($completer))->write($context, $map, $act);
+
+        foreach (\App\Services\StudyDeck\Branching\Pro\ProScenarioSchema::FIELDS as $path => [$lo, $hi]) {
+            $this->assertStringContainsString("- $path: text, $lo to $hi words.", $completer->prompts[0], "the prompt states the limit of $path");
+        }
+        foreach (\App\Services\StudyDeck\Branching\Pro\ProScenarioSchema::LISTS as $path => $_) {
+            $this->assertStringContainsString("- $path: a list of", $completer->prompts[0]);
+        }
+        $this->assertStringContainsString('"flow": {"title"', $completer->prompts[0], 'the JSON shape is in the prompt');
+    }
+
+    public function test_a_valid_reply_is_saved_without_any_repair_call(): void
+    {
+        [$context, $map, $config] = $this->chapter();
+        $act = \App\Services\StudyDeck\Story\StoryActs::plan($map, $config)[0];
+        $completer = $this->completerFor(fn () => $this->reply(0));
+
+        $result = (new ProScenarioWriter($completer))->write($context, $map, $act);
+
+        $this->assertSame(1, $completer->calls);
+        $this->assertSame(0, $result['repairs']);
+        $this->assertSame([], $result['notes']);
+    }
+
+    public function test_too_long_and_too_short_fields_are_repaired_alone_and_the_rest_is_untouched(): void
+    {
+        $original = $this->reply(0);
+        $bad = $this->reply(0, [
+            'decision' => ['options' => [2 => ['what' => $this->words(56, 1)]]],       // 56 words, the maximum is 50
+            'flow' => ['steps' => [1 => 'Compare every reading with the map and then agree on one', 2 => $this->words(18, 2)]],
+            'scene' => ['situation' => 'Too short to be a situation.'],                  // under the minimum of 15
+        ]);
+        $good = [
+            'decision.options[3].what' => $this->words(24, 3),
+            'flow.steps[2]' => 'Compare the readings',
+            'flow.steps[3]' => 'Agree on one reading',
+            'scene.situation' => $this->words(30, 4),
+            'scene.title' => 'NOT ASKED FOR, MUST BE IGNORED',                          // a field that was valid: the repair may not touch it
+        ];
+        [$context, $map, $config] = $this->chapter();
+        $act = \App\Services\StudyDeck\Story\StoryActs::plan($map, $config)[0];
+        $completer = $this->recordingCompleter(fn (int $k) => $k === 0 ? $bad : $good);
+
+        $result = (new ProScenarioWriter($completer))->write($context, $map, $act);
+        $w = $result['written'];
+
+        $this->assertSame(2, $completer->calls, 'one write, one repair: the lesson is not written again');
+        $this->assertStringNotContainsString('CHAPTER TEXT', $completer->prompts[1], 'the repair sends the failing fields, not the lesson');
+        $this->assertStringContainsString('"decision.options[3].what"', $completer->prompts[1]);
+        $this->assertStringContainsString('"scene.situation"', $completer->prompts[1]);
+        $this->assertStringNotContainsString('"scene.title"', $completer->prompts[1]);
+        $this->assertSame($good['decision.options[3].what'], $w['decision']['options'][2]['what']);
+        $this->assertSame($original['scene']['title'], $w['scene']['title'], 'a field that was not faulty is never replaced');
+        $this->assertSame($original['decision']['options'][0], $w['decision']['options'][0]);
+        $this->assertSame([], ProScenarioWriter::check($w));
+    }
+
+    public function test_a_broken_list_inside_the_branching_part_is_repaired_as_a_whole_list(): void
+    {
+        // Explore has one part only (needs 2 to 4) and an answer has no "why": nested sections, reported on their own paths.
+        $bad = $this->reply(0, ['scene' => ['parts' => [1 => null, 2 => null]], 'decision' => ['options' => [0 => ['why' => '']]]]);
+        $bad['scene']['parts'] = [$bad['scene']['parts'][0]];
+        $faults = ProScenarioWriter::faults(ProScenarioWriter::normalise($bad));
+        $paths = array_column($faults, 'path');
+
+        $this->assertContains('scene.parts', $paths);
+        $this->assertContains('decision.options[1].why', $paths);
+        $this->assertNotContains('flow.wrapup', $paths, 'sections that are valid are not reported');
+    }
+
+    public function test_every_field_is_checked_below_its_minimum_and_above_its_maximum(): void
+    {
+        $valid = ProScenarioWriter::normalise($this->reply(0));
+        $this->assertSame([], ProScenarioWriter::faults($valid));
+        $paths = ['scene.title', 'scene.situation', 'scene.intro', 'scene.parts[1].label', 'scene.parts[1].text', 'decision.title', 'decision.kicker', 'decision.question',
+            'decision.options[2].text', 'decision.options[2].title', 'decision.options[2].what', 'decision.options[2].why', 'flow.title', 'flow.intro', 'flow.steps[1]', 'flow.wrapup'];
+
+        foreach ($paths as $path) {
+            [$lo, $hi] = \App\Services\StudyDeck\Branching\Pro\ProScenarioSchema::limit($path);
+            $over = \App\Services\StudyDeck\Branching\Pro\ProScenarioSchema::with($valid, $path, implode(' ', array_fill(0, $hi + 1, 'word')));
+            $this->assertContains($path, array_column(ProScenarioWriter::faults($over), 'path'), "$path above $hi words is refused");
+            if ($lo > 1) {
+                $under = \App\Services\StudyDeck\Branching\Pro\ProScenarioSchema::with($valid, $path, implode(' ', array_fill(0, $lo - 1, 'word')));
+                $this->assertContains($path, array_column(ProScenarioWriter::faults($under), 'path'), "$path below $lo words is refused");
+            }
+        }
+        // Every field the schema lists has a check above (no rule is unchecked).
+        $this->assertCount(count(\App\Services\StudyDeck\Branching\Pro\ProScenarioSchema::FIELDS), $paths);
+    }
+
+    public function test_a_part_that_never_passes_fails_the_build_and_nothing_is_stored(): void
+    {
+        // The model never fixes the final act: the build throws (the job fails with the reason); it returns no deck to store.
+        $always = fn (int $k, string $prompt = '') => str_contains($prompt, 'Some fields') ? ['flow.wrapup' => 'Too short'] : $this->reply(0, ['flow' => ['wrapup' => 'Too short']]);
         $this->expectException(\RuntimeException::class);
-        (new ProScenarioWriter($this->completerFor(fn () => $this->reply(0, ['decision' => ['options' => [1 => ['sound' => false]]]]))))->write($context, $map, $act);
+        $this->expectExceptionMessage('could not be written to the rules');
+
+        $this->built(reply: $always);
     }
 
     public function test_the_checks_name_each_kind_of_fault(): void

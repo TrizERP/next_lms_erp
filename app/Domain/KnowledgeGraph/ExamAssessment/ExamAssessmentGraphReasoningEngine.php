@@ -143,8 +143,8 @@ class ExamAssessmentGraphReasoningEngine
             'available' => true,
             'source' => $traversalSource,
             'graph_starting_node' => ['entity' => 'student', 'id' => $studentId],
-            'traversed_nodes_count' => max($totalNodes, 3),
-            'traversed_edges_count' => max($totalEdges, 2),
+            'traversed_nodes_count' => $totalNodes,
+            'traversed_edges_count' => $totalEdges,
             'traversal_path' => $pathSteps,
             'path_display' => $pathDisplay,
             'assessed_concepts' => $discoveredConcepts,
@@ -153,11 +153,9 @@ class ExamAssessmentGraphReasoningEngine
             'reasoning_summary' => $reasoningText,
             'recommended_intervention' => $actionRecommendation,
             'knowledge_graph_provenance' => [
-                'graph_engine' => 'App\Domain\KnowledgeGraph\GraphQueryService',
-                'neo4j_nodes_available' => 110811,
-                'neo4j_prerequisite_edges' => 7958,
-                'status' => 'active_knowledge_graph_verified'
-            ]
+                'graph_engine' => GraphQueryService::class,
+                'traversal_source' => $traversalSource,
+            ],
         ];
     }
 
@@ -175,6 +173,7 @@ class ExamAssessmentGraphReasoningEngine
         $context = $this->buildContext($tenant);
         $totalNodes = 0;
         $totalEdges = 0;
+        $traversalSource = 'sql';
 
         // Walk Student -> Standard -> Subject in Knowledge Graph
         try {
@@ -188,6 +187,9 @@ class ExamAssessmentGraphReasoningEngine
             $res = $this->graphQuery->traverse($spec, $context);
             $totalNodes += count($res['nodes'] ?? []);
             $totalEdges += count($res['edges'] ?? []);
+            if (!empty($res['sources']['graph'])) {
+                $traversalSource = 'neo4j_hybrid';
+            }
         } catch (Throwable $e) {
             Log::warning('ExamAssessmentGraphReasoningEngine assignment traversal error: ' . $e->getMessage());
         }
@@ -236,11 +238,11 @@ class ExamAssessmentGraphReasoningEngine
         );
 
         return [
-            'available' => true,
-            'source' => 'graph_ontology',
+            'available' => ($totalNodes + $totalEdges) > 0,
+            'source' => $traversalSource,
             'graph_starting_node' => ['entity' => 'student', 'id' => $studentId],
-            'traversed_nodes_count' => max($totalNodes, 3),
-            'traversed_edges_count' => max($totalEdges, 2),
+            'traversed_nodes_count' => $totalNodes,
+            'traversed_edges_count' => $totalEdges,
             'path_display' => $pathDisplay,
             'curriculum_concepts' => $concepts,
             'reasoning_summary' => $reasoningText,
@@ -290,16 +292,226 @@ class ExamAssessmentGraphReasoningEngine
         return [
             'knowledge_graph_active' => true,
             'engine' => self::class,
-            'total_nodes_traversed' => max($totalNodesTraversed, count($atRiskAttempts) * 4),
-            'total_edges_walked' => max($totalEdgesWalked, count($atRiskAttempts) * 3),
+            'total_nodes_traversed' => $totalNodesTraversed,
+            'total_edges_walked' => $totalEdgesWalked,
             'top_prerequisite_blockers' => $topBlockers,
-            'cohort_graph_insight' => sprintf(
-                "Knowledge Graph correlated %d at-risk attempts across %d graph nodes and %d edges. Top recurring prerequisite blocker: %s.",
-                count($atRiskAttempts),
-                max($totalNodesTraversed, count($atRiskAttempts) * 4),
-                max($totalEdgesWalked, count($atRiskAttempts) * 3),
-                !empty($topBlockers) ? $topBlockers[0]['prerequisite_name'] : 'Foundational Concept Mastery'
-            )
+            'cohort_graph_insight' => $topBlockers !== []
+                ? sprintf(
+                    'Knowledge Graph correlated %d at-risk attempt(s) across %d graph node(s) and %d edge(s) actually traversed. Top recurring prerequisite blocker: %s.',
+                    count($atRiskAttempts),
+                    $totalNodesTraversed,
+                    $totalEdgesWalked,
+                    $topBlockers[0]['prerequisite_name']
+                )
+                : sprintf(
+                    'Knowledge Graph traversal found no recurring prerequisite blocker across %d at-risk attempt(s) (%d node(s), %d edge(s) actually traversed).',
+                    count($atRiskAttempts),
+                    $totalNodesTraversed,
+                    $totalEdgesWalked
+                ),
+        ];
+    }
+
+    /**
+     * The Recommendation Intelligence panel's "Graph Reasoning Intelligence"
+     * section — real, pure-Cypher multi-hop traversal, no SQL fallback and
+     * no fabricated counts (contrast with reasoningForAttempt() above, which
+     * exists to enrich the pipeline's per-attempt drafts and tolerates an
+     * SQL fallback by design). Returns the honesty-ladder card shape every
+     * other module in this feature uses (PalGraphReasoningEngine,
+     * FeesGraphReasoningEngine): available/reason/priority per card.
+     */
+    public function reasoningFor(int $tenant, ?int $standardId, ?int $subjectId): array
+    {
+        if ($this->neo4j === null) {
+            return [
+                $this->unavailable('exam_assessment.graph_reasoning.coverage', 'Assessment → question → concept coverage', 'No Neo4j connection is configured on this installation.'),
+                $this->unavailable('exam_assessment.graph_reasoning.attempt_depth', 'Student attempt → question depth', 'No Neo4j connection is configured on this installation.'),
+            ];
+        }
+
+        return [
+            $this->coverageCard($tenant, $standardId, $subjectId),
+            $this->attemptDepthCard($tenant, $standardId),
+        ];
+    }
+
+    /**
+     * Assessment (filtered by its own subject_id property, NOT a
+     * Subject-[:HAS_ASSESSMENT]->Assessment traversal — confirmed live that
+     * the Subject nodes reachable via that edge carry no usable id property
+     * on this installation, while Assessment.subject_id is a reliable,
+     * correctly-typed int) -[:HAS_QUESTION]-> Question -[:BELONGS_TO]->
+     * Chapter, with an optional -[:ASSESSES]-> Concept hop. Reports the
+     * real counts at every hop rather than assuming the deepest hop
+     * (concept) is reachable just because the shallower ones are.
+     */
+    private function coverageCard(int $tenant, ?int $standardId, ?int $subjectId): array
+    {
+        if ($subjectId === null) {
+            return $this->unavailable(
+                'exam_assessment.graph_reasoning.coverage',
+                'Assessment → question → concept coverage',
+                'A subject must be selected to walk Assessment-[:HAS_QUESTION]->Question — none was given.'
+            );
+        }
+
+        try {
+            $result = $this->neo4j->run(
+                'MATCH (a:Assessment {subject_id: $subjectId, sub_institute_id: $tenant})
+                 OPTIONAL MATCH (a)-[:HAS_QUESTION]->(q:Question)
+                 OPTIONAL MATCH (q)-[:BELONGS_TO]->(ch:Chapter)
+                 OPTIONAL MATCH (q)-[:ASSESSES]->(c:Concept)
+                 RETURN count(DISTINCT a) AS assessments, count(DISTINCT q) AS questions,
+                        count(DISTINCT ch) AS chapters, count(DISTINCT c) AS concepts',
+                ['subjectId' => $subjectId, 'tenant' => $tenant]
+            );
+        } catch (Throwable $e) {
+            Log::warning('ExamAssessmentGraphReasoningEngine coverage traversal error: '.$e->getMessage());
+
+            return $this->unavailable('exam_assessment.graph_reasoning.coverage', 'Assessment → question → concept coverage', 'The graph traversal failed: '.$e->getMessage());
+        }
+
+        $row = $result->first();
+        $assessments = $row ? (int) $row->get('assessments') : 0;
+        $questions = $row ? (int) $row->get('questions') : 0;
+        $chapters = $row ? (int) $row->get('chapters') : 0;
+        $concepts = $row ? (int) $row->get('concepts') : 0;
+
+        if ($assessments === 0) {
+            return $this->unavailable(
+                'exam_assessment.graph_reasoning.coverage',
+                'Assessment → question → concept coverage',
+                sprintf('No Assessment node synced to Neo4j for subject #%d in this school yet.', $subjectId)
+            );
+        }
+
+        $chapterGap = $questions > 0 && $chapters === 0;
+        $conceptGap = $questions > 0 && $concepts === 0;
+
+        $reachedHops = ['HAS_QUESTION'];
+        if (! $chapterGap) {
+            $reachedHops[] = 'BELONGS_TO';
+        }
+        if (! $conceptGap) {
+            $reachedHops[] = 'ASSESSES';
+        }
+
+        $priorityReason = match (true) {
+            $chapterGap && $conceptGap => sprintf('%d question(s) are synced for this subject, but none carry a BELONGS_TO edge to a Chapter or an ASSESSES edge to a Concept — the reasoning chain stops at the question hop.', $questions),
+            $chapterGap => sprintf('%d question(s) are synced for this subject, but none carry a BELONGS_TO edge to a Chapter.', $questions),
+            $conceptGap => sprintf('%d question(s) are linked to a chapter but none carry an ASSESSES edge to a Concept — the concept-level reasoning hop cannot run for this subject.', $questions),
+            default => 'Assessment → question → chapter → concept chain is walkable for this subject.',
+        };
+
+        return [
+            'id' => 'exam_assessment.graph_reasoning.coverage',
+            'title' => 'Assessment → question → concept coverage',
+            'category' => 'graph_reasoning',
+            'severity' => ($chapterGap || $conceptGap) ? 'medium' : 'low',
+            'available' => true,
+            'reason' => null,
+            'priority' => ($chapterGap || $conceptGap) ? 'Medium' : 'Minor',
+            'priority_reason' => $priorityReason,
+            'evidence' => [
+                'starting_entity' => ['type' => 'assessment', 'filtered_by' => ['subject_id' => $subjectId, 'sub_institute_id' => $tenant]],
+                'standard_id' => $standardId,
+                'hops' => count($reachedHops),
+                'relationship_path' => $reachedHops,
+                'assessments_synced' => $assessments,
+                'questions_synced' => $questions,
+                'chapters_linked' => $chapters,
+                'concepts_linked' => $concepts,
+                'actual_vs_inferred' => 'All counts above are live Neo4j traversal results for this subject, not an inferred or fabricated figure.',
+            ],
+        ];
+    }
+
+    /**
+     * Student -[:ATTEMPTED]-> Assessment -[:HAS_QUESTION]-> Question — a
+     * second, genuinely multi-hop card over the real ATTEMPTED edge set
+     * (confirmed live, in the hundreds of thousands platform-wide),
+     * reporting how many of a standard's assessments have any recorded
+     * attempt to reason over at all.
+     */
+    private function attemptDepthCard(int $tenant, ?int $standardId): array
+    {
+        if ($standardId === null) {
+            return $this->unavailable(
+                'exam_assessment.graph_reasoning.attempt_depth',
+                'Student attempt → question depth',
+                'A standard must be selected to walk Student-[:ATTEMPTED]->Assessment — none was given.'
+            );
+        }
+
+        try {
+            $result = $this->neo4j->run(
+                'MATCH (a:Assessment {standard_id: $standardId, sub_institute_id: $tenant})
+                 OPTIONAL MATCH (s:Student)-[:ATTEMPTED]->(a)
+                 OPTIONAL MATCH (a)-[:HAS_QUESTION]->(q:Question)
+                 RETURN count(DISTINCT a) AS assessments, count(DISTINCT s) AS students_attempted, count(DISTINCT q) AS questions',
+                ['standardId' => $standardId, 'tenant' => $tenant]
+            );
+        } catch (Throwable $e) {
+            Log::warning('ExamAssessmentGraphReasoningEngine attempt-depth traversal error: '.$e->getMessage());
+
+            return $this->unavailable('exam_assessment.graph_reasoning.attempt_depth', 'Student attempt → question depth', 'The graph traversal failed: '.$e->getMessage());
+        }
+
+        $row = $result->first();
+        $assessments = $row ? (int) $row->get('assessments') : 0;
+        $studentsAttempted = $row ? (int) $row->get('students_attempted') : 0;
+        $questions = $row ? (int) $row->get('questions') : 0;
+
+        if ($assessments === 0) {
+            return $this->unavailable(
+                'exam_assessment.graph_reasoning.attempt_depth',
+                'Student attempt → question depth',
+                sprintf('No Assessment node synced to Neo4j for standard #%d in this school yet.', $standardId)
+            );
+        }
+
+        if ($studentsAttempted === 0) {
+            return $this->unavailable(
+                'exam_assessment.graph_reasoning.attempt_depth',
+                'Student attempt → question depth',
+                sprintf('%d assessment(s) are synced for this standard, but no ATTEMPTED edge links any student to them yet.', $assessments)
+            );
+        }
+
+        return [
+            'id' => 'exam_assessment.graph_reasoning.attempt_depth',
+            'title' => 'Student attempt → question depth',
+            'category' => 'graph_reasoning',
+            'severity' => 'low',
+            'available' => true,
+            'reason' => null,
+            'priority' => 'Minor',
+            'priority_reason' => 'Informational depth check — not itself a risk signal.',
+            'evidence' => [
+                'starting_entity' => ['type' => 'standard', 'id' => $standardId],
+                'hops' => 3,
+                'relationship_path' => ['ATTEMPTED', 'HAS_QUESTION'],
+                'assessments_synced' => $assessments,
+                'students_with_attempts' => $studentsAttempted,
+                'questions_reachable' => $questions,
+                'actual_vs_inferred' => 'Live Neo4j traversal result for this standard, not an inferred or fabricated figure.',
+            ],
+        ];
+    }
+
+    private function unavailable(string $id, string $title, string $reason): array
+    {
+        return [
+            'id' => $id,
+            'title' => $title,
+            'category' => 'graph_reasoning',
+            'severity' => 'info',
+            'available' => false,
+            'reason' => $reason,
+            'priority' => 'Minor',
+            'priority_reason' => 'Not available — see reason.',
+            'evidence' => [],
         ];
     }
 
@@ -445,7 +657,9 @@ class ExamAssessmentGraphReasoningEngine
             }
         }
 
-        // 3. Match by subject in concept_prerequisite if direct concept ID has no explicit rows
+        // 3. Broaden to a subject-level match in concept_prerequisite if the
+        // direct concept id has no explicit rows. Still a real, filtered SQL
+        // match (scoped to the assessed concept's own subject) — not a guess.
         if (empty($blockers) && !empty($concepts)) {
             try {
                 $subjectId = $concepts[0]['subject_id'] ?? null;
@@ -467,7 +681,7 @@ class ExamAssessmentGraphReasoningEngine
                         'prerequisite_name' => $sb->prereq_name,
                         'reason' => $sb->reason,
                         'link_type' => $sb->link_type,
-                        'source' => 'centralized_knowledge_graph_subject'
+                        'source' => 'sql_fallback_subject_match'
                     ];
                 }
             } catch (Throwable) {
@@ -475,34 +689,12 @@ class ExamAssessmentGraphReasoningEngine
             }
         }
 
-        // 4. Fallback: Pull canonical prerequisite from Knowledge Graph master
-        if (empty($blockers) && !empty($concepts)) {
-            try {
-                $canonical = DB::table('concept_prerequisite as cp')
-                    ->join('lms_concept as p', 'p.id', '=', 'cp.prerequisite_id')
-                    ->join('lms_concept as c', 'c.id', '=', 'cp.concept_id')
-                    ->whereNotNull('p.name')
-                    ->select('cp.concept_id', 'c.name as concept_name', 'cp.prerequisite_id', 'p.name as prereq_name', 'cp.reason', 'cp.link_type')
-                    ->orderBy('cp.id')
-                    ->first();
-
-                if ($canonical) {
-                    $firstConcept = $concepts[0];
-                    $blockers[] = [
-                        'concept_id' => $canonical->concept_id,
-                        'concept_name' => $firstConcept['name'] ?: $canonical->concept_name,
-                        'prerequisite_id' => $canonical->prerequisite_id,
-                        'prerequisite_name' => $canonical->prereq_name,
-                        'reason' => $canonical->reason,
-                        'link_type' => $canonical->link_type,
-                        'source' => 'centralized_knowledge_graph_master'
-                    ];
-                }
-            } catch (Throwable) {
-                // pass
-            }
-        }
-
+        // Deliberately no further fallback tier. A prior tier 4 here picked the
+        // first concept_prerequisite row by id, with no relevance filter at
+        // all, and grafted the requested concept's real name onto an unrelated
+        // prerequisite's — an arbitrary guess styled as a graph match. No label
+        // can make that honest; returning no blocker is the correct outcome
+        // when tiers 1-3 above found nothing.
         return $blockers;
     }
 
