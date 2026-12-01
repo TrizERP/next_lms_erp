@@ -25,6 +25,9 @@ class Kernel extends ConsoleKernel
         // run that dies cannot hold the lock for the default 24 hours.
         $schedule->command('platform:schedule-run')->everyMinute()->withoutOverlapping(5);
 
+        // AI generation queues (ai-docs / ai-decks): re-run or fail jobs whose worker died. Never touches a job whose worker is alive.
+        $schedule->command('ai:queue-recover')->everyMinute()->withoutOverlapping(5);
+
         // Course Catalogue Reader Agent: Continuous 5-tier content hierarchy validation
         // Validates: Standard -> Subject -> Chapter -> Topic -> Intelligence
         $schedule->command('lms:validate-catalogue-hierarchy --institute=1')

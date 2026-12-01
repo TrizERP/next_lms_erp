@@ -57,6 +57,85 @@ class RepairRoundsTest extends TestCase
         $this->assertSame(20, str_word_count($out['one']['text']));
     }
 
+    /** @param array<string,array<string,string>> $work */
+    private function chunkWriter(Completer $completer, array $work): array
+    {
+        $writer = new class($completer, 4) extends DocumentWriter {
+            public array $work = [];
+
+            public function kind(): DocumentKind
+            {
+                return DocumentKind::RevisionNotes;
+            }
+
+            public function run(): array
+            {
+                return $this->inChunks(
+                    $this->work,
+                    'system',
+                    1000,
+                    'rows',
+                    fn (array $chunk) => 'write ' . implode(',', array_keys($chunk)),
+                    fn (array $json, array $chunk) => array_map(fn ($t) => ['text' => trim((string) $t)], array_intersect_key($json, $chunk)),
+                    fn (array $item, array $work) => []
+                );
+            }
+        };
+        $writer->work = $work;
+
+        return [$writer];
+    }
+
+    public function test_items_lost_to_a_malformed_reply_are_asked_for_one_at_a_time(): void
+    {
+        // The long reply is broken twice (a bracket out of place), as Gemini did for three concepts; a one-item request comes back whole.
+        $completer = new class implements Completer {
+            public int $calls = 0;
+
+            public array $prompts = [];
+
+            public function complete(string $system, string $prompt, int $maxTokens = 16000): string
+            {
+                $this->calls++;
+                $this->prompts[] = $prompt;
+                if (str_contains($prompt, 'ONLY this one item')) {
+                    preg_match('/write (\w+)/', $prompt, $m);
+
+                    return json_encode([$m[1] => 'written alone']);
+                }
+
+                return '{"a": "x", "b": ["y"}], "c": "z"}';
+            }
+        };
+        [$writer] = $this->chunkWriter($completer, ['a' => ['name' => 'A'], 'b' => ['name' => 'B'], 'c' => ['name' => 'C']]);
+
+        $out = $writer->run();
+
+        $this->assertSame(['a', 'b', 'c'], array_keys($out), 'no item is missing from the document');
+        $this->assertSame('written alone', $out['b']['text']);
+        $this->assertSame(2 + 3, $completer->calls, 'the group asked twice, then one request for each of the three lost items');
+    }
+
+    public function test_an_item_that_can_never_be_written_still_stops_the_run(): void
+    {
+        $completer = new class implements Completer {
+            public int $calls = 0;
+
+            public function complete(string $system, string $prompt, int $maxTokens = 16000): string
+            {
+                $this->calls++;
+
+                return '{"a": [}';
+            }
+        };
+        [$writer] = $this->chunkWriter($completer, ['a' => ['name' => 'A']]);
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('No rows was written for A');
+
+        $writer->run();
+    }
+
     public function test_an_item_the_group_rounds_could_not_fix_is_rewritten_alone(): void
     {
         $replies = array_map(fn ($n) => json_encode(['one' => str_repeat('word ', $n)]), [35, 34, 33, 33, 20]);

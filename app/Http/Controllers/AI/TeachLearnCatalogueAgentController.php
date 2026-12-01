@@ -502,6 +502,7 @@ class TeachLearnCatalogueAgentController extends AiController
         try {
             $tenant = $this->resolveInstituteId($request);
             $runs = app(\App\Services\CoursePresentation\GenerationRun::class);
+            $watch = app(\App\Services\Queue\QueuedJobWatch::class);
             $out = [];
 
             foreach (array_slice((array) $request->input('items', []), 0, 30) as $item) {
@@ -525,10 +526,15 @@ class TeachLearnCatalogueAgentController extends AiController
                         $row['content_id'] = (int) ($status['stored']['content_id'] ?? 0);
                         $row['url'] = $status['stored']['deep_link'] ?? null;
                     } elseif (($status['state'] ?? '') === 'failed') {
-                        $row = ['state' => 'failed', 'error' => (string) ($status['error'] ?? 'The presentation could not be generated.')] + $row;
+                        $error = (string) ($status['error'] ?? 'The presentation could not be generated.');
+                        // Retry starts a NEW draft (the failed one is kept as it is), so it is offered for every failure, not only a missing worker.
+                        $row = ['state' => 'failed', 'error' => $error, 'retryable' => true] + $row;
                     } elseif (!empty($status['auto_store_error'])) {
                         // Generated and validated, but the store step refused it (for example a duplicate appeared meanwhile).
                         $row = ['state' => 'failed', 'error' => (string) $status['auto_store_error']] + $row;
+                    } elseif (($status['state'] ?? '') === 'queued') {
+                        // Waiting for a worker is not generating: the screen shows it as Queued.
+                        $row['state'] = 'queued';
                     }
                     $out[] = $row;
                     continue;
@@ -540,17 +546,74 @@ class TeachLearnCatalogueAgentController extends AiController
                     continue;
                 }
                 $row['document_kind'] = $kind->value;
-                if ($stored = \App\Services\ContentGenerationService::storedStudyDocumentRow($chapterId, $tenant, $kind)) {
-                    $row['state'] = 'stored';
-                    $row['content_id'] = (int) $stored->id;
-                } elseif ($why = \Illuminate\Support\Facades\Cache::get(\App\Jobs\GenerateStudyDocumentJob::failureKey($tenant, $chapterId, $kind->value))) {
-                    $row['state'] = 'failed';
-                    $row['error'] = (string) $why;
-                }
-                $out[] = $row;
+                // stored / failed / queued / running, from the stored row, the failure note and the queue row (never from timing alone).
+                $out[] = $watch->studyDocument($tenant, $chapterId, $kind) + $row;
             }
 
             return $this->success('Resource status read.', ['items' => $out, 'server_time' => Carbon::now()->toIso8601String()]);
+        } catch (Throwable $e) {
+            return $this->handle($e);
+        }
+    }
+
+    /**
+     * POST resource-retry: try again a failed item. A study document keeps its queued job (no second copy) or is
+     * queued afresh if the job is gone; a presentation starts a new draft, as its failure message says. Nothing is deleted.
+     */
+    public function retryResource(Request $request): JsonResponse
+    {
+        try {
+            $tenant = $this->resolveInstituteId($request);
+            $item = (array) $request->input('item', []);
+            $chapterId = (int) ($item['chapter_id'] ?? 0);
+            $chapter = DB::table('chapter_master')->where('id', $chapterId)->where('sub_institute_id', $tenant)->first();
+            if ($chapter === null) {
+                return $this->failure('The chapter was not found for this school.', 404);
+            }
+            $userId = session()->get('user_id') ?? (auth()->check() ? auth()->id() : null);
+            $userId = $userId ? (int) $userId : null;
+
+            if (($item['kind'] ?? '') === 'document') {
+                $kind = \App\Services\StudyDeck\Documents\DocumentKind::fromValue((string) ($item['document_kind'] ?? ''));
+                if ($kind === null) {
+                    return $this->failure('Unknown document kind.', 422);
+                }
+                $state = app(\App\Services\Queue\QueuedJobWatch::class)->retryStudyDocument(
+                    $tenant,
+                    $chapterId,
+                    $kind,
+                    $userId,
+                    (string) $this->contentAgentService->currentSyear($tenant),
+                    session('user_profile_name')
+                );
+
+                return $this->success('Retry requested.', ['item' => $state + ['kind' => 'document', 'chapter_id' => $chapterId, 'document_kind' => $kind->value]]);
+            }
+
+            if (($item['kind'] ?? '') === 'presentation') {
+                // Only a draft that has failed may be restarted this way; a queued, running or stored one is left alone.
+                $runs = app(\App\Services\CoursePresentation\GenerationRun::class);
+                $runId = (string) ($item['run'] ?? '');
+                $status = \App\Services\CoursePresentation\GenerationRun::validId($runId) ? $runs->read($chapterId, $tenant, $runId) : null;
+                if ($status === null || ($status['state'] ?? '') !== 'failed') {
+                    return $this->failure('Only a draft that has failed can be retried here.', 409);
+                }
+                $gen = app(\App\Services\CoursePresentation\AutomationDraftStarter::class)->start(
+                    $chapterId,
+                    $tenant,
+                    $userId,
+                    (string) ($item['teaching_approach'] ?? ''),
+                    (string) ($item['format'] ?? 'branching_scenario'),
+                    session('user_profile_name')
+                );
+                if (empty($gen['success'])) {
+                    return $this->failure((string) ($gen['error'] ?? $gen['message'] ?? 'The draft could not be started.'), 422);
+                }
+
+                return $this->success('Retry requested.', ['item' => ['kind' => 'presentation', 'chapter_id' => $chapterId, 'run' => $gen['run'] ?? null, 'state' => 'queued']]);
+            }
+
+            return $this->failure('Unknown resource kind.', 422);
         } catch (Throwable $e) {
             return $this->handle($e);
         }

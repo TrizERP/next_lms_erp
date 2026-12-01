@@ -364,9 +364,10 @@ class CoursePresentationGenerationTest extends CoursePresentationTestCase
         // `default` has no worker: a draft left there waited until it was marked "worker did not start".
         config(['queue.default' => 'database']);
         $job = new GenerateCoursePresentationJob(self::CHAPTER, self::TENANT, 'r0123456789ab');
-        $this->assertSame('course_presentation', $job->connection);
-        $this->assertSame('course-presentation', $job->queue);
-        $this->assertGreaterThan($job->timeout, (int) config('queue.connections.course_presentation.retry_after'), 'a running draft must not be handed to a second worker');
+        // Presentation drafts have their own pool (ai-decks); study documents use ai-docs, so a long draft never blocks them.
+        $this->assertSame('ai_decks', $job->connection);
+        $this->assertSame('ai-decks', $job->queue);
+        $this->assertGreaterThan($job->timeout, (int) config('queue.connections.ai_decks.retry_after'), 'a running draft must not be handed to a second worker');
 
         config(['queue.default' => 'sync']);
         $job = new GenerateCoursePresentationJob(self::CHAPTER, self::TENANT, 'r0123456789ab');
@@ -904,7 +905,8 @@ class CoursePresentationGenerationTest extends CoursePresentationTestCase
 
         $json = $this->resourceStatus([$deck, $doc]);
         $items = $json['data']['items'] ?? $json['items'];
-        $this->assertSame(['running', 'running'], [$items[0]['state'], $items[1]['state']]);
+        // A draft still waiting for a worker is `queued` (not generating); a document with no queue to look at stays `running`.
+        $this->assertSame(['queued', 'running'], [$items[0]['state'], $items[1]['state']]);
 
         // The deck is generated and stored by the job; the document's row appears when it is stored.
         $runs->execute(self::CHAPTER, self::TENANT, $run);
@@ -975,7 +977,8 @@ class CoursePresentationGenerationTest extends CoursePresentationTestCase
     {
         config(['queue.default' => 'database']);
         $job = new \App\Jobs\GenerateStudyDocumentJob(self::CHAPTER, self::TENANT, 'revision_notes', 55);
-        $this->assertSame('course_presentation', $job->connection, 'the queue a worker already runs');
+        $this->assertSame('ai_docs', $job->connection, 'the ai-docs pool: its own workers');
+        $this->assertSame('ai-docs', $job->queue);
         $this->assertSame('study-document:1:8592:revision_notes', $job->uniqueId());
         $this->assertNotSame($job->uniqueId(), (new \App\Jobs\GenerateStudyDocumentJob(self::CHAPTER, self::TENANT, 'remedial', 55))->uniqueId(), 'one per kind');
 

@@ -4,6 +4,8 @@ namespace App\Domain\AI\Support;
 
 use App\Domain\AI\Configuration\AiConfigurationException;
 use App\Domain\AI\Configuration\ResolvedAiConfiguration;
+use App\Domain\AI\Governor\ProviderGovernor;
+use App\Domain\AI\Governor\ProviderUnavailableException;
 use Closure;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\DB;
@@ -64,6 +66,8 @@ final class FallbackChainModelClient implements ModelClient, SupportsVisionAnaly
         private readonly ?Closure $legBuilder = null,
         private readonly int|string|null $subInstituteId = null,
         private readonly ?AiConfigurationException $unavailable = null,
+        /** Circuit breaker + shared concurrency limit per provider (null: none, exactly the chain as it always was). */
+        private readonly ?ProviderGovernor $governor = null,
     ) {
     }
 
@@ -104,6 +108,7 @@ final class FallbackChainModelClient implements ModelClient, SupportsVisionAnaly
             $this->legBuilder,
             $subInstituteId,
             $this->unavailable,
+            $this->governor,
         );
     }
 
@@ -119,6 +124,8 @@ final class FallbackChainModelClient implements ModelClient, SupportsVisionAnaly
             $this->module,
             $this->legBuilder,
             $this->subInstituteId,
+            null,
+            $this->governor,
         );
     }
 
@@ -243,20 +250,45 @@ final class FallbackChainModelClient implements ModelClient, SupportsVisionAnaly
         $last = null;
         $first = true;
         $tried = 0;
+        // Providers the governor refused (circuit open, at its limit): no request was made to them.
+        $skipped = [];
+        $eligible = $only === null ? count($this->legs) : count(array_filter($this->legs, fn (array $l) => $l['client'] instanceof $only));
+        $position = 0;
 
         foreach ($this->legs as $leg) {
             if ($only !== null && ! $leg['client'] instanceof $only) {
                 continue;
             }
 
-            $tried++;
+            $position++;
             $config = $leg['config'];
+            $admission = null;
+
+            if ($this->governor !== null) {
+                $admission = $this->governor->admit($config, $position === $eligible);
+
+                if ($admission === null) {
+                    $skip = $this->governor->lastSkip() ?? ['provider' => $config->provider, 'kind' => 'paused', 'retry_in' => 30, 'reason' => 'paused'];
+                    $skipped[] = $skip;
+                    $this->failures[] = ['provider' => $config->provider, 'model' => $config->model, 'reason' => 'skipped: ' . $skip['reason']];
+                    // An explicit model was named for the first provider; it is not handed on to the next.
+                    $first = false;
+
+                    continue;
+                }
+            }
+
+            $tried++;
             $startedAt = microtime(true);
             $named = $first ? $model : null;
 
             try {
                 $result = $call($leg['client'], $named);
             } catch (Throwable $exception) {
+                if ($admission !== null) {
+                    $this->governor->failure($admission, $exception);
+                }
+
                 $this->record($config, $named, 'error', $startedAt, $this->reasonFor($exception));
                 $last = $exception;
                 $this->failures[] = [
@@ -284,10 +316,19 @@ final class FallbackChainModelClient implements ModelClient, SupportsVisionAnaly
             $first = false;
 
             if ($usable($result)) {
+                if ($admission !== null) {
+                    $this->governor->success($admission);
+                }
+
                 $this->record($config, $named, 'ok', $startedAt);
                 $this->used = $config;
 
                 return $result;
+            }
+
+            // An empty answer says nothing about the provider's health: give the slot back, change nothing else.
+            if ($admission !== null) {
+                $this->governor->neutral($admission);
             }
 
             $this->record($config, $named, 'error', $startedAt, 'empty answer');
@@ -296,6 +337,11 @@ final class FallbackChainModelClient implements ModelClient, SupportsVisionAnaly
             if ($canRetry !== null && ! $canRetry()) {
                 return $result;
             }
+        }
+
+        if ($tried === 0 && $skipped !== []) {
+            // Every usable provider is paused: say so, and when to try again, instead of calling any of them.
+            throw new ProviderUnavailableException($skipped);
         }
 
         if ($tried === 0) {
@@ -307,6 +353,13 @@ final class FallbackChainModelClient implements ModelClient, SupportsVisionAnaly
         }
 
         if ($last !== null) {
+            // A provider failed and another was skipped by the governor (testing its recovery, or at its limit): the call did not run out of
+            // providers for good, so it is reported as a temporary pause (with the failure attached) rather than as the failed one's error alone,
+            // which could read as permanent (a 402) while the other provider is merely busy.
+            if ($skipped !== []) {
+                throw new ProviderUnavailableException($skipped, $last);
+            }
+
             throw $last;
         }
 
