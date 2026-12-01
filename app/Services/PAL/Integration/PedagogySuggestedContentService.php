@@ -206,7 +206,7 @@ class PedagogySuggestedContentService
             ? 'Pedagogy-Enhanced Content Loaded'
             : 'Pedagogy profile loaded, but no mapped content was found for this chapter';
 
-        $this->contextRecorder->record(
+        $auditLogId = $this->contextRecorder->record(
             $learnerId,
             $subInstituteId,
             $chapterId ?: null,
@@ -221,6 +221,7 @@ class PedagogySuggestedContentService
             'status_code' => 1,
             'status' => 1,
             'message' => $message,
+            'audit_log_id' => $auditLogId,
             'content_data' => $contentData,
             'pedagogy' => $pedagogy,
             'student_profile' => [

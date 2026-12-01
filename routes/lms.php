@@ -283,6 +283,7 @@ Route::group(['prefix' => 'lms', 'middleware' => ['session', 'menu', 'logRoute',
     Route::get('get-suggested-content', [palController::class, 'getSuggestedContent'])->name('pal.getSuggestedContent');
     Route::post('store-mastery-suggested-content', [palController::class, 'storeMasterySuggestedContent'])->name('pal.storeMasterySuggestedContent');
     Route::get('pedagogy-suggested-content', [palController::class, 'getPedagogySuggestedContent'])->name('pal.pedagogySuggestedContent');
+    Route::get('pedagogy-suggested-content/explanation', [palController::class, 'getPedagogySuggestedContentExplanation'])->name('pal.pedagogySuggestedContent.explanation');
     Route::post('misconception/generate-content', [palController::class, 'generateMisconceptionContent'])->name('pal.misconception.generateContent');
 
     // PAL V4 Content Intelligence Layer — authoring / review screens.
@@ -642,8 +643,10 @@ Route::post('get-h5p-ai-output', [H5PIndexController::class, 'getH5pAIOutput'])-
 Route::post('get-h5p-ai-scenario', [H5PScenarioController::class, 'getH5pAIScenario'])->name('get-h5p-ai-scenario');
     Route::get('suggested-content', [palController::class, 'suggestedContent'])->name('pal.suggestedContent');
 
-Route::resource('lms/new_chapter_master',chapterMasterController::class);
-Route::resource('lms/new_curriculum',newCurricuumController::class);
+Route::group(['middleware' => ['session', 'menu', 'logRoute', 'check_permissions']], function () {
+    Route::resource('lms/new_chapter_master', chapterMasterController::class);
+    Route::resource('lms/new_curriculum', newCurricuumController::class);
+});
 
 
 // use App\Http\Controllers\lms\GraphController;

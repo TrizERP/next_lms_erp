@@ -130,6 +130,22 @@ class CompletenessReportCommand extends Command
             'MATCH (c:Concept) WHERE NOT (c)-[:HAS_NODE]->(:ConceptNode) RETURN count(c) AS c',
     ];
 
+    /**
+     * Every relationship TYPE this command's ONTOLOGY_WIRING_EDGES section
+     * spot-checks (e.g. 'HAS_ATTENDANCE'), de-duplicated. Read-only accessor
+     * so other tooling (neo4j:recommendation-audit) can check "is this edge
+     * spot-checked" without hand-copying this list.
+     *
+     * @return array<int, string>
+     */
+    public static function auditedRelationshipTypes(): array
+    {
+        return array_values(array_unique(array_map(
+            static fn (string $key) => explode(' ', $key, 2)[0],
+            array_keys(self::ONTOLOGY_WIRING_EDGES)
+        )));
+    }
+
     public function handle(Neo4jService $neo4j, ProjectionRegistry $registry): int
     {
         $only = $this->option('label');

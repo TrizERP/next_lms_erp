@@ -5,7 +5,9 @@ namespace App\Domain\AI\Recommendations;
 use App\Services\Mcp\McpRequestContext;
 use App\Services\PAL\Coherence\CoherenceRecommender;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
+use Throwable;
 
 /**
  * "What's the single most relevant next action for this learner?" — a
@@ -215,7 +217,17 @@ class PalNextBestActionResolver
      */
     private function realtimeFallback(int $learnerId, int $standardId, int $subjectId): ?array
     {
-        $result = $this->recommender->nextBestAction($learnerId, $standardId, $subjectId);
+        try {
+            $result = $this->recommender->nextBestAction($learnerId, $standardId, $subjectId);
+        } catch (Throwable $e) {
+            // The graph being unreachable is not itself a recommendation to
+            // invent — fall through to topPickFor()'s own honest "nothing to
+            // recommend" response rather than letting this propagate into a
+            // 500 for the whole panel.
+            Log::warning('PalNextBestActionResolver real-time fallback traversal error: '.$e->getMessage());
+
+            return null;
+        }
 
         if (in_array($result['action'], ['no_map', 'no_entry_point'], true)) {
             return null;
