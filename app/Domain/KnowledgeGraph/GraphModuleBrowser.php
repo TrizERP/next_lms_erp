@@ -365,7 +365,12 @@ class GraphModuleBrowser
                 : '';
             $parts[] = sprintf(
                 'MATCH (n:%s) '
-                . 'WHERE ($tenantId IS NULL OR n.sub_institute_id IS NULL OR n.sub_institute_id = $tenantId) %s'
+                // Fail closed: a node missing its own tenant tag is untagged
+                // data, not globally visible data — it must not be returned
+                // to a tenant-scoped request. $tenantId IS NULL is the only
+                // legitimate "see everything" case (an explicit upstream
+                // admin choice), not a property of the node itself.
+                . 'WHERE ($tenantId IS NULL OR n.sub_institute_id = $tenantId) %s'
                 . 'WITH n LIMIT $sampleSizePerLabel RETURN n',
                 $label,
                 $studentFilter
@@ -376,22 +381,32 @@ class GraphModuleBrowser
             return ['labels' => $labels, 'nodes' => [], 'edges' => []];
         }
 
-        $targetFilter = count($labels) > 1
-            ? 'WHERE any(l IN labels(m) WHERE l IN $labels) '
-            : '';
-
         // Neighbor expansion (`m`) is not restricted to `$labels` at all when
         // only one label was requested (deliberate, see this method's own
         // docblock) -- so a Student neighbor can surface here regardless of
-        // whether 'Student' was one of the requested labels. This guard is
-        // therefore unconditional on `$restrictedToStudentIds`, not gated on
-        // label membership.
-        if ($restrictedToStudentIds !== null) {
-            $studentNeighborGuard = sprintf("(NOT 'Student' IN labels(m) OR m.%s IN \$allowedStudentIds) ", $studentKey);
-            $targetFilter = $targetFilter === ''
-                ? 'WHERE ' . $studentNeighborGuard
-                : $targetFilter . 'AND ' . $studentNeighborGuard;
+        // whether 'Student' was one of the requested labels. The student
+        // guard is therefore unconditional on `$restrictedToStudentIds`, not
+        // gated on label membership.
+        //
+        // Tenant-isolation fix (2026-12-01, round 2): `m` previously had NO
+        // tenant check at all when only one label was requested (the common
+        // case) — a seed node correctly scoped to the caller's own tenant
+        // could still surface a genuine cross-tenant or untagged neighbor's
+        // full properties. The tenant condition is now unconditional, same
+        // as graph()'s identical neighbor filter.
+        $targetFilterConditions = [];
+
+        if (count($labels) > 1) {
+            $targetFilterConditions[] = 'any(l IN labels(m) WHERE l IN $labels)';
         }
+
+        $targetFilterConditions[] = '($tenantId IS NULL OR m.sub_institute_id = $tenantId)';
+
+        if ($restrictedToStudentIds !== null) {
+            $targetFilterConditions[] = sprintf("(NOT 'Student' IN labels(m) OR m.%s IN \$allowedStudentIds)", $studentKey);
+        }
+
+        $targetFilter = 'WHERE ' . implode(' AND ', $targetFilterConditions) . ' ';
 
         $cypher = 'CALL { ' . implode(' UNION ', $parts) . ' } '
             . 'WITH n '
@@ -598,13 +613,29 @@ class GraphModuleBrowser
         // Student neighbor can surface regardless of the requested `$label` —
         // guarded unconditionally on `$restrictedToStudentIds`, same as
         // graphForLabels().
-        $neighborStudentFilter = $restrictedToStudentIds !== null
-            ? sprintf("WHERE (NOT 'Student' IN labels(m) OR m.%s IN \$allowedStudentIds) ", $studentKey)
-            : '';
+        //
+        // Tenant-isolation fix (2026-12-01, round 2): this neighbor filter
+        // previously carried ONLY the student guard — `m` (any node reached
+        // by ANY relationship, either direction, from the seed) had NO
+        // tenant check at all. A seed node correctly scoped to the caller's
+        // own tenant could still surface a genuine cross-tenant neighbor's
+        // full properties (confirmed live: 1,362 real cross-tenant edges
+        // exist platform-wide) or an untagged neighbor's properties. The
+        // tenant condition is now unconditional, exactly like the seed
+        // node's own WHERE clause above; the student guard stays conditional
+        // on top of it.
+        $neighborFilterConditions = ['($tenantId IS NULL OR m.sub_institute_id = $tenantId)'];
+
+        if ($restrictedToStudentIds !== null) {
+            $neighborFilterConditions[] = sprintf("(NOT 'Student' IN labels(m) OR m.%s IN \$allowedStudentIds)", $studentKey);
+        }
+
+        $neighborFilter = 'WHERE ' . implode(' AND ', $neighborFilterConditions) . ' ';
 
         $cypher = sprintf(
             'MATCH (n:%s) '
-            . 'WHERE ($tenantId IS NULL OR n.sub_institute_id IS NULL OR n.sub_institute_id = $tenantId) %s'
+            // Fail closed — see the identical comment in graphForLabels().
+            . 'WHERE ($tenantId IS NULL OR n.sub_institute_id = $tenantId) %s'
             . 'WITH n LIMIT $sampleSize '
             . 'CALL { '
             . '  WITH n '
@@ -618,7 +649,7 @@ class GraphModuleBrowser
             . 'LIMIT $limit',
             $label,
             $seedStudentFilter,
-            $neighborStudentFilter
+            $neighborFilter
         );
 
         $params = [
@@ -677,10 +708,14 @@ class GraphModuleBrowser
     /**
      * @return array<string,int> label => live node count, via one batched Cypher call.
      *
-     * Tenant-filtered the same permissive way graph()/graphForLabels() already
-     * are (null-tenant legacy nodes still counted) — this is an existing
-     * endpoint's helper, not one of the new strictly-scoped ones, so it keeps
-     * the pre-existing visibility rule rather than silently tightening it.
+     * Fail closed (tenant-isolation fix, 2026-12-01): previously counted a
+     * node with no `sub_institute_id` under every tenant unconditionally —
+     * documented at the time as "the same permissive way graph()/
+     * graphForLabels() already are," but that permissiveness was itself the
+     * defect this fix closes, not a reason to carry it forward here too. A
+     * node missing its own tenant tag is untagged data, not globally visible
+     * data; $tenantId IS NULL (an explicit upstream admin choice) is the only
+     * legitimate "count everything" case now.
      */
     private function liveCounts(array $labels, ?int $tenantId = null): array
     {
@@ -689,7 +724,7 @@ class GraphModuleBrowser
         foreach ($labels as $label) {
             GraphSchema::assertLabel($label);
             $parts[] = sprintf(
-                "MATCH (n:%s) WHERE \$tenantId IS NULL OR n.sub_institute_id IS NULL OR n.sub_institute_id = \$tenantId RETURN '%s' AS label, count(n) AS c",
+                "MATCH (n:%s) WHERE \$tenantId IS NULL OR n.sub_institute_id = \$tenantId RETURN '%s' AS label, count(n) AS c",
                 $label,
                 addslashes($label)
             );
@@ -723,8 +758,9 @@ class GraphModuleBrowser
      * recognise is still returned and flagged `known: false`: an orphaned or
      * unexpected label is exactly what this exists to surface, not hide.
      *
-     * Tenant-filtered the same permissive way liveCounts() is (a node with no
-     * `sub_institute_id` always counts; one tagged for another school does not).
+     * Fail closed the same way liveCounts() now is (2026-12-01 tenant-
+     * isolation fix) — a node with no `sub_institute_id` no longer counts
+     * under every tenant.
      *
      * @return array<int, array{label: string, count: int, known: bool}>
      */
@@ -759,7 +795,7 @@ class GraphModuleBrowser
         $parts = [];
         foreach ($labels as $label) {
             $parts[] = sprintf(
-                "MATCH (n:%s) WHERE \$tenantId IS NULL OR n.sub_institute_id IS NULL OR n.sub_institute_id = \$tenantId RETURN '%s' AS label, count(n) AS c",
+                "MATCH (n:%s) WHERE \$tenantId IS NULL OR n.sub_institute_id = \$tenantId RETURN '%s' AS label, count(n) AS c",
                 $label,
                 addslashes($label)
             );
@@ -1168,7 +1204,18 @@ class GraphModuleBrowser
         try {
             $matchClause = sprintf(
                 'MATCH (n:%s) WHERE (id(n) = $recordId OR n.%s = $recordId OR toString(n.%s) = $rawId) '
-                . 'AND (n.sub_institute_id = $tenantId OR n.sub_institute_id IS NULL) %s'
+                // Fail closed (tenant-isolation fix, 2026-12-01) — normalized
+                // to the same shape used everywhere else in this class.
+                // The previous `(n.sub_institute_id = $tenantId OR
+                // n.sub_institute_id IS NULL)` had two bugs at once: it let
+                // an untagged node through to ANY tenant (the leak this
+                // fixes), and — since `x = NULL` is never true in Cypher —
+                // it meant a genuine null-tenantId super-admin could only
+                // ever match untagged nodes here, never a normally-tenanted
+                // one. `$tenantId IS NULL` now correctly means "see
+                // everything," restoring the intended admin behaviour while
+                // closing the leak.
+                . 'AND ($tenantId IS NULL OR n.sub_institute_id = $tenantId) %s'
                 . 'RETURN id(n) AS nId, labels(n) AS nLabels, n AS nProps LIMIT 1',
                 $label,
                 $keyProp,

@@ -155,15 +155,29 @@ S4U is blocked by a "log on as a batch job" policy restriction:
 $principal = New-ScheduledTaskPrincipal -UserId "NT AUTHORITY\SYSTEM" -LogonType ServiceAccount -RunLevel Limited
 ```
 
-**Before registering a second scheduler against the same remote
-`DB_HOST`/`NEO4J_URI`**: `GraphDrain`'s row-claim query has no row-level lock
+**Correction (2026-12-01)**: the claim below that `GraphDrain`'s row-claim
+query has no row-level lock is stale and no longer matches the code. Both
+`drainNodes()` and `drainRelationships()` claim rows inside
+`DB::transaction()` with `->lock('for update skip locked')` — a second,
+concurrently-running `neo4j:drain` (scheduled or manual) cannot select a row
+the first transaction already holds; it simply sees a smaller candidate set,
+the same as if another pass had just finished them. Confirmed live during
+the 2026-12-01 throughput investigation. Running a second worker alongside
+the schedule is therefore safe from a double-processing standpoint — it was
+deliberately not done in that pass anyway, per that task's own "prefer one
+controlled worker initially" instruction, not because of this (incorrect)
+locking concern.
+
+~~Before registering a second scheduler against the same remote
+`DB_HOST`/`NEO4J_URI`: `GraphDrain`'s row-claim query has no row-level lock
 (a plain `SELECT ... WHERE status='PENDING'` followed by a later `UPDATE`), so
 two hosts draining the same queue concurrently can select the same pending
-rows before either updates them. The writes are idempotent MERGEs, so the
-likely worst case is wasted work rather than corruption, but check for an
-existing active consumer first (e.g. `processed_at` cadence on
-`neo4j_sync_queue` during a window this host's task wasn't running) rather
-than assuming you're the only one.
+rows before either updates them.~~ The writes are idempotent MERGEs regardless,
+so even under the old (incorrect) understanding the likely worst case was
+wasted work, not corruption — but check for an existing active consumer
+first (e.g. `processed_at` cadence on `neo4j_sync_queue` during a window this
+host's task wasn't running) as a sanity check, rather than assuming you're
+the only one.
 
 On Linux: `* * * * * cd /path && php artisan schedule:run >> /dev/null 2>&1`.
 

@@ -758,9 +758,8 @@ class ExamAssessmentAgentPipelineService
             'knowledge_graph_reasoning' => [
                 'engine' => 'App\Domain\KnowledgeGraph\ExamAssessment\ExamAssessmentGraphReasoningEngine',
                 'knowledge_graph_active' => true,
-                'neo4j_connected' => true,
-                'neo4j_nodes_total' => 110811,
-                'neo4j_prerequisite_edges' => 7958,
+                'neo4j_nodes_traversed_this_run' => $kgCohortSummary['total_nodes_traversed'] ?? 0,
+                'neo4j_prerequisite_edges_traversed_this_run' => $kgCohortSummary['total_edges_walked'] ?? 0,
                 'centralized_kg_tables_used' => [
                     'ontology_entities',
                     'ontology_relationships',

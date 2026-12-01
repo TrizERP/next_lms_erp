@@ -2,6 +2,9 @@
 
 namespace App\Domain\KnowledgeGraph\Fees;
 
+use Illuminate\Support\Facades\Log;
+use Throwable;
+
 /**
  * Turns the repository's raw graph facts into the Fees "Recommendation"
  * panel's cards. Every card is {id, title, category, severity, available,
@@ -37,30 +40,40 @@ class FeesGraphRecommendationEngine
 
     public function cardsFor(int $tenant, string $syear): array
     {
-        $coverage = $this->repository->platformCoverage($tenant, $syear);
+        try {
+            $coverage = $this->repository->platformCoverage($tenant, $syear);
 
-        return [
-            $this->coverageCard($coverage),
-            $this->scheduleIntegrityCard($tenant, $syear),
-            $this->unlinkedPaymentsCard($tenant, $syear),
-            $this->rootBlockerCard($tenant, $syear, $coverage),
-            $this->correlationCard($tenant, $syear, $coverage),
-        ];
+            return [
+                $this->coverageCard($coverage),
+                $this->scheduleIntegrityCard($tenant, $syear),
+                $this->unlinkedPaymentsCard($tenant, $syear),
+                $this->rootBlockerCard($tenant, $syear, $coverage),
+                $this->correlationCard($tenant, $syear, $coverage),
+            ];
+        } catch (Throwable $e) {
+            // The graph being unreachable is not a reason to fail the whole
+            // Fees panel (AiController::handle()'s generic 500) — every other
+            // module's graph_reasoning card already degrades to an honest
+            // unavailable state on a Neo4j outage; this one didn't, until now.
+            Log::warning('FeesGraphRecommendationEngine: Neo4j unavailable — '.$e->getMessage());
+
+            return $this->disabledCards('The graph is currently unreachable: '.$e->getMessage());
+        }
     }
 
     /**
      * Every card this engine can produce, individually marked unavailable —
      * for when the caller already knows Knowledge Graph is switched off for
      * Fees in this school (`KnowledgeGraphSettingsResolver::isEnabledFor()`)
-     * and wants to say so without ever touching Neo4j. Deliberately not a
-     * blanket failure response: the panel keeps its usual five-card shape,
-     * each one honest about *why* it has nothing to show, exactly like a
-     * thin-sample unavailable card would read.
+     * and wants to say so without ever touching Neo4j, OR when Neo4j itself
+     * is unreachable (see the catch in cardsFor() above) and the caller
+     * wants the identical honest shape for that reason instead. Deliberately
+     * not a blanket failure response: the panel keeps its usual five-card
+     * shape, each one honest about *why* it has nothing to show, exactly
+     * like a thin-sample unavailable card would read.
      */
-    public function disabledCards(): array
+    public function disabledCards(string $reason = 'Knowledge Graph is switched off for Fees in this school.'): array
     {
-        $reason = 'Knowledge Graph is switched off for Fees in this school.';
-
         return [
             $this->unavailable('fees.platform_coverage', 'Fee-graph coverage health', 'fee_payment', $reason),
             $this->unavailable('fees.schedule_integrity', 'Fee schedule integrity', 'fee_schedule', $reason),

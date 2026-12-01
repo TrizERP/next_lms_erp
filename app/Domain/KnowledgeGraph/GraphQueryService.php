@@ -385,7 +385,13 @@ class GraphQueryService
         $cypher = sprintf(
             'MATCH (b:%s) WHERE b.%s IN $startIds '
             . 'MATCH (a:%s)-[:%s]->(b) '
-            . 'WHERE ($tenantId IS NULL OR a.sub_institute_id IS NULL OR a.sub_institute_id = $tenantId) '
+            // Fail closed, not open: a node with no recorded tenant is not
+            // "visible to everyone" — it is untagged data, and a tenant-scoped
+            // caller must never see it. $tenantId IS NULL is the only
+            // legitimate "see everything" case, and it is a deliberate choice
+            // made upstream (by McpRequestContext/AdministratorCheck), not an
+            // accident of missing data on the node itself.
+            . 'WHERE ($tenantId IS NULL OR a.sub_institute_id = $tenantId) '
             . 'RETURN DISTINCT a LIMIT %d',
             $toLabel,
             $toKey,
@@ -629,7 +635,8 @@ class GraphQueryService
         $cypher = sprintf(
             'MATCH (a:%s) WHERE a.%s IN $startIds '
             . 'MATCH (a)-[:%s]->(b:%s) '
-            . 'WHERE ($tenantId IS NULL OR b.sub_institute_id IS NULL OR b.sub_institute_id = $tenantId) '
+            // Fail closed — see the identical comment on expandIncomingViaGraph().
+            . 'WHERE ($tenantId IS NULL OR b.sub_institute_id = $tenantId) '
             . 'RETURN DISTINCT b LIMIT %d',
             $fromLabel,
             $fromKey,
@@ -721,9 +728,10 @@ class GraphQueryService
         try {
             $result = $this->neo4j->run(
                 "MATCH (p:StuDetail {{$personKey}: \$id}) "
-                . 'WHERE ($tenantId IS NULL OR p.sub_institute_id IS NULL OR p.sub_institute_id = $tenantId) '
+                // Fail closed — see the identical comment in expandIncomingViaGraph().
+                . 'WHERE ($tenantId IS NULL OR p.sub_institute_id = $tenantId) '
                 . 'MATCH (p)-[:HAS_STUDENT]->(s:Student) '
-                . 'WHERE ($tenantId IS NULL OR s.sub_institute_id IS NULL OR s.sub_institute_id = $tenantId) '
+                . 'WHERE ($tenantId IS NULL OR s.sub_institute_id = $tenantId) '
                 . 'RETURN DISTINCT s.stuId AS stuId',
                 ['id' => (int) $node->id, 'tenantId' => $tenantId]
             );

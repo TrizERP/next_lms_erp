@@ -2,6 +2,9 @@
 
 namespace App\Domain\KnowledgeGraph\Fees;
 
+use Illuminate\Support\Facades\Log;
+use Throwable;
+
 /**
  * Turns the Fees graph/SQL into the Recommendation panel's "Cross-Module
  * Intelligence" section — insights that need a second module's data, not
@@ -32,8 +35,25 @@ class FeesCrossModuleInsightEngine
     {
         // Computed once and handed to both correlations below, rather than
         // each independently re-deriving the same cohort via its own pair
-        // of Neo4j queries.
-        $gapIds = $this->repository->gapStudentIds($tenant, $syear);
+        // of Neo4j queries. gapStudentIds() is itself Neo4j-backed
+        // (FeesGraphRecommendationRepository), so attendance/admissions'
+        // existing contract already depends on the graph being reachable —
+        // they degrade together, not independently, on an outage. palCard()
+        // has its own, separate protection (FeesGraphRecommendationEngine::
+        // cardsFor()) and is computed regardless.
+        try {
+            $gapIds = $this->repository->gapStudentIds($tenant, $syear);
+        } catch (Throwable $e) {
+            Log::warning('FeesCrossModuleInsightEngine: Neo4j unavailable for gapStudentIds — '.$e->getMessage());
+
+            $reason = 'The graph is currently unreachable: '.$e->getMessage();
+
+            return [
+                $this->unavailable('fees.cross_module.attendance', 'Fee gap + attendance correlation', $reason),
+                $this->unavailable('fees.cross_module.admissions', 'Fee gap + admissions enquiry correlation', $reason),
+                $this->palCard($tenant, $syear),
+            ];
+        }
 
         return [
             $this->attendanceCard($gapIds, $tenant, $syear),

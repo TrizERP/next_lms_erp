@@ -12,6 +12,7 @@ use App\Domain\Governance\GovernanceValidator;
 use App\Domain\KnowledgeGraph\GraphQueryService;
 use App\Domain\Ontology\EntityResolver;
 use App\Services\Mcp\McpRequestContext;
+use App\Services\PAL\ContextGraph\ContextGraphResolver;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -45,6 +46,7 @@ class AgentRunner
         private readonly CaseBuilder $cases,
         private readonly ExplanationBuilder $explanations,
         private readonly RecommendationDrafter $recommendations,
+        private readonly ContextGraphResolver $contextGraph,
     ) {
     }
 
@@ -116,6 +118,7 @@ class AgentRunner
             cases: $this->cases,
             explanations: $this->explanations,
             recommendations: $this->recommendations,
+            contextGraph: $this->contextGraph,
         );
 
         $this->audit->record(AiAuditLogger::AGENT_RUN_STARTED, $scope, [
