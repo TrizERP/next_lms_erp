@@ -1183,7 +1183,9 @@ class FeesAgentPipelineService
         $gate = $this->gates->evaluateGate4([
             'payload_fingerprint' => $payloadFp,
             // A retry runs under the approval that covered those recipients, even when this cycle has no payload of its own.
-            'approval_state' => ($retry !== null && $approvalState === 'none') ? 'approved' : $approvalState,
+            // When that retry finishes the last pending recipient the approval is consumed, so by the time it is read here it
+            // says "consumed" although every message was sent under it. Both cases are a send covered by an approval.
+            'approval_state' => ($retry !== null && (int) ($retry['totals']['attempts'] ?? 0) > 0 && in_array($approvalState, ['none', 'consumed'], true)) ? 'approved' : $approvalState,
             'channels' => $channelRows,
             'delivery_event_id' => ($result['delivery_event_id'] ?? null) ?: ($retry !== null ? 'retry' : null),
             'delivered_claims' => (int) $confirmation['confirmed_delivered'],
@@ -1487,7 +1489,7 @@ class FeesAgentPipelineService
 
         return [
             'success' => true,
-            'message' => sprintf('Approved and delivered: %d accepted by the providers, %d failed, %d skipped. Accepted is not delivered.', $result['totals']['accepted'], $result['totals']['failed'], $result['totals']['skipped']),
+            'message' => sprintf('Approved and sent to the providers: %d accepted, %d failed, %d skipped. Accepted by a provider is not the same as delivered to the parent.', $result['totals']['accepted'], $result['totals']['failed'], $result['totals']['skipped']),
             'approval_id' => $approvalId,
             'delivery' => $result,
             'confirmation' => $this->delivery()->confirmation($yearContext, $references),
