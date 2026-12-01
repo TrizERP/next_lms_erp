@@ -3,6 +3,7 @@
 namespace App\Providers;
 
 use App\Mcp\ToolRegistry;
+use App\Mcp\Tools\AcademicsClassTeacherAllocationTool;
 use App\Mcp\Tools\AcademicsClassTeachersTool;
 use App\Mcp\Tools\AcademicsStructureTool;
 use App\Mcp\Tools\AcademicsSubjectsTool;
@@ -54,6 +55,7 @@ use App\Mcp\Tools\EngagementDraftInterventionTool;
 use App\Mcp\Tools\EngagementStudentSummaryTool;
 use App\Mcp\Tools\EngagementStudentsNeedingAttentionTool;
 use App\Mcp\Tools\ExamsListTool;
+use App\Mcp\Tools\ExamsPerformanceTool;
 use App\Mcp\Tools\ExamsResultsTool;
 use App\Mcp\Tools\FeesArrearsTool;
 use App\Mcp\Tools\FeesReminderHistoryTool;
@@ -85,6 +87,7 @@ use App\Mcp\Tools\MobileAppsSectionsTool;
 use App\Mcp\Tools\NewPalCoherenceGapsTool;
 use App\Mcp\Tools\NewPalContentModelStatusTool;
 use App\Mcp\Tools\NewPalGamificationSummaryTool;
+use App\Mcp\Tools\DashboardBriefingTool;
 use App\Mcp\Tools\ExamAssessmentQuestionHelpTool;
 use App\Mcp\Tools\OnlineExamSummaryTool;
 use App\Mcp\Tools\ParentCommunicationMessagesTool;
@@ -160,6 +163,7 @@ class McpServiceProvider extends ServiceProvider
         // The shape of the school
         AcademicsStructureTool::class,
         AcademicsSubjectsTool::class,
+        AcademicsClassTeacherAllocationTool::class,
         AcademicsClassTeachersTool::class,
 
         // Academic records
@@ -173,6 +177,7 @@ class McpServiceProvider extends ServiceProvider
         TeachLearnCoursesTool::class,
         TeachLearnContentModelCoverageTool::class,
         ExamsListTool::class,
+        ExamsPerformanceTool::class,
         ExamsResultsTool::class,
 
         // The five LMS + PAL modules. `LmsCoursesTool`/`LmsActivitiesTool` above already
@@ -198,6 +203,10 @@ class McpServiceProvider extends ServiceProvider
         // The one tool in this module a student may call: a single question of the exam they are attempting.
         ExamAssessmentQuestionHelpTool::class,
         AssignmentStatusTool::class,
+
+        // The leadership dashboard's own briefing: what needs the person today, which classes and departments need a look,
+        // what changed. Read-only; ranked from the figures the dashboard shows.
+        DashboardBriefingTool::class,
 
         // Money
         FeesArrearsTool::class,

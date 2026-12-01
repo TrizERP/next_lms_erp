@@ -30,6 +30,7 @@ use App\Http\Controllers\fees\fees_cancel\feesCancelController;
 use App\Http\Controllers\fees\fees_circular\feesCircularController;
 use App\Http\Controllers\fees\fees_circular\feesCircularMasterController;
 use App\Http\Controllers\api\FeesDashboardApiController;
+use App\Http\Controllers\api\ModuleDashboardApiController;
 use App\Http\Controllers\api\RoleDashboardApiController;
 use App\Http\Controllers\api\RoleWorkspaceApiController;
 use App\Http\Controllers\api\DashboardAssistantApiController;
@@ -180,14 +181,22 @@ Route::middleware(['api.session', 'check_permissions', 'api.cache:60'])->post('f
 // Flat "who owes money" list backing the Outstanding tile's drill-in (see
 // FeesDashboardApiController@defaulters and MobileDynamicPageFieldRegistry).
 Route::middleware(['api.session', 'check_permissions', 'api.cache:60'])->post('fees-dashboard/defaulters', [FeesDashboardApiController::class, 'defaulters']);
+// The Fees dashboard's briefing: position, classes, pace and what to do first. Identity and tenant come from the JWT only.
+Route::middleware(['api.session', 'api.cache:60'])->post('fees-dashboard/insights', [FeesDashboardApiController::class, 'insights']);
+// The dashboard a module opens on from the main menu (Attendance, Exam, Time Table, Inventory ...), from that module's own read
+// tools. Identity, school and year come from the JWT only; the request only names the module. Staff only.
+Route::middleware(['api.session', 'staff.only', 'api.cache:60'])->post('module-dashboard/summary', [ModuleDashboardApiController::class, 'summary']);
 // Module dashboards (Admissions/Students) — stateless: tenant/year travel in
 // the request body and there's no permission check, so no session middleware
 // is required.
-Route::post('admissions-dashboard/summary', [AdmissionsDashboardApiController::class, 'summary'])->middleware('api.cache:60');
-Route::post('students-dashboard/summary', [StudentsDashboardApiController::class, 'summary'])->middleware('api.cache:60');
-Route::post('library-dashboard/summary', [LibraryDashboardApiController::class, 'summary'])->middleware('api.cache:60');
-Route::post('hostel-dashboard/summary', [HostelDashboardApiController::class, 'summary'])->middleware('api.cache:60');
-Route::post('transportation-dashboard/summary', [TransportationDashboardApiController::class, 'summary'])->middleware('api.cache:60');
+Route::post('admissions-dashboard/summary', [AdmissionsDashboardApiController::class, 'summary'])->middleware(['api.session', 'api.cache:60']);
+Route::post('admissions-dashboard/insights', [AdmissionsDashboardApiController::class, 'insights'])->middleware(['api.session', 'api.cache:60']);
+Route::post('students-dashboard/summary', [StudentsDashboardApiController::class, 'summary'])->middleware(['api.session', 'api.cache:60']);
+Route::post('students-dashboard/insights', [StudentsDashboardApiController::class, 'insights'])->middleware(['api.session', 'api.cache:60']);
+Route::post('library-dashboard/summary', [LibraryDashboardApiController::class, 'summary'])->middleware(['api.session', 'api.cache:60']);
+Route::post('library-dashboard/insights', [LibraryDashboardApiController::class, 'insights'])->middleware(['api.session', 'api.cache:60']);
+Route::post('hostel-dashboard/summary', [HostelDashboardApiController::class, 'summary'])->middleware(['api.session', 'api.cache:60']);
+Route::post('transportation-dashboard/summary', [TransportationDashboardApiController::class, 'summary'])->middleware(['api.session', 'api.cache:60']);
 Route::middleware(['api.session', 'staff.only'])->get('transportation/van-summary/students/{t_id}/{t_s_id}', [\App\Http\Controllers\transportation\van_wise_students_detail\van_wise_students_detail_report_controller::class, 'studentsJson']);
 // Role-based dashboards (Admin/Teacher/Student) — identity comes only from the
 // JWT via ApiSessionHydrator, never from the request body, so a token cannot
