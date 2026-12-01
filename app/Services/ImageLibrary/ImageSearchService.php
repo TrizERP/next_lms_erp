@@ -3,8 +3,11 @@
 namespace App\Services\ImageLibrary;
 
 use App\Models\ImageLibrary\ImageAsset;
+use App\Models\ImageLibrary\ImageTopicBrief;
+use App\Services\ImageLibrary\Search\QueryExpander;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -93,10 +96,8 @@ final class ImageSearchService
         $match = $this->match((string) ($p['q'] ?? ''));
 
         if ($match !== null) {
-            [$boolean, $like] = $match;
-            $score = '(MATCH(retrieval_text) AGAINST (? IN BOOLEAN MODE) + 3 * MATCH(title, caption, alt_text) AGAINST (? IN BOOLEAN MODE))';
-            $query->selectRaw("{$score} as score", [$boolean, $boolean])
-                ->whereRaw("({$score} > 0 OR title LIKE ? OR alt_text LIKE ? OR retrieval_text LIKE ?)", [$boolean, $boolean, $like, $like, $like]);
+            [$score, $bindings] = $match;
+            $query->selectRaw("{$score} as score", $bindings)->whereRaw("{$score} > 0", $bindings);
             if (in_array($sort, ['', 'relevance'], true)) {
                 $query->orderByDesc('score');
             }
@@ -111,24 +112,64 @@ final class ImageSearchService
     }
 
     /**
-     * The BOOLEAN-mode expression and the LIKE pattern for a typed query, or null when there is nothing to search for.
+     * The relevance expression and its bindings for a typed query, or null when there is nothing to search for.
      *
-     * Every word becomes a prefix term (`heart*`), so "photosynth" finds "photosynthesis". No operators from the user
-     * ever reach MATCH: a query is words, not syntax.
+     * The query is first widened by QueryExpander: a query that names a curriculum topic in English, Hindi or Gujarati also
+     * looks for that topic's other names and boosts pictures linked to the topic. The score then adds up:
+     *   - full-text match on the Latin-script words (every word a prefix term, `heart*`, so "photosynth" finds "photosynthesis");
+     *   - a substring match for each phrase and each Hindi / Gujarati word, because full-text tokenising of those scripts is
+     *     unreliable and a substring always works;
+     *   - a boost for a picture linked to a topic the query matched.
+     * No operator from the user ever reaches MATCH: a query is words, not syntax.
      *
-     * @return array{0:string,1:string}|null
+     * @return array{0:string,1:array<int,mixed>}|null
      */
     private function match(string $q): ?array
     {
-        $words = array_values(array_filter(preg_split('/[^\p{L}\p{N}]+/u', mb_strtolower($q)) ?: [], fn ($w) => mb_strlen($w) >= 2));
-        if ($words === []) {
+        $expanded = QueryExpander::expand($q, $this->briefs());
+        if ($expanded['boolean'] === [] && $expanded['like'] === []) {
             return null;
         }
 
-        $boolean = implode(' ', array_map(fn ($w) => $w . '*', array_slice($words, 0, 8)));
-        $like = '%' . addcslashes(trim($q), '%_\\') . '%';
+        $parts = [];
+        $bindings = [];
 
-        return [$boolean, $like];
+        if ($expanded['boolean'] !== []) {
+            $boolean = implode(' ', array_map(fn ($w) => $w . '*', $expanded['boolean']));
+            $parts[] = '(MATCH(retrieval_text) AGAINST (? IN BOOLEAN MODE) + 3 * MATCH(title, caption, alt_text) AGAINST (? IN BOOLEAN MODE))';
+            array_push($bindings, $boolean, $boolean);
+        }
+        foreach ($expanded['like'] as $pattern) {
+            $parts[] = '(CASE WHEN retrieval_text LIKE ? THEN 0.5 ELSE 0 END)';
+            $bindings[] = '%' . addcslashes($pattern, '%_\\') . '%';
+        }
+        if ($expanded['topic_ids'] !== []) {
+            $marks = implode(',', array_fill(0, count($expanded['topic_ids']), '?'));
+            $parts[] = "(CASE WHEN EXISTS (SELECT 1 FROM image_library_alignments al WHERE al.asset_id = image_library_assets.id AND al.topic_id IN ({$marks})) THEN 2 ELSE 0 END)";
+            array_push($bindings, ...array_map('intval', $expanded['topic_ids']));
+        }
+
+        return ['(' . implode(' + ', $parts) . ')', $bindings];
+    }
+
+    /**
+     * The curriculum briefs the expander reads: what each topic is called in English, Hindi and Gujarati. Small (one row per topic) and
+     * changes rarely, so it is cached for a few minutes; a cache that is down must never break search.
+     *
+     * @return array<int,array<string,mixed>>
+     */
+    private function briefs(): array
+    {
+        $load = fn () => ImageTopicBrief::query()
+            ->where('sub_institute_id', (int) config('image_library.platform_tenant', 1))
+            ->get(['topic_id', 'topic_name', 'concept_names', 'visual_terms', 'hi_terms', 'gu_terms'])
+            ->map(fn ($b) => $b->toArray())->all();
+
+        try {
+            return Cache::remember('image_library.briefs.v1', 600, $load);
+        } catch (\Throwable) {
+            return $load();
+        }
     }
 
     /** @return array<int,string> */
