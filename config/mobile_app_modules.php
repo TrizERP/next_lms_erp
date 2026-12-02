@@ -142,14 +142,32 @@ return [
             't_visitor', 't_complain', 't_requisition',
             't_own_profile', 't_punch_inout', 't_my_attendance', 't_my_leave', 't_task',
         ],
+        // What an administrator or principal does from a phone: look people up, approve, collect, announce, keep an eye
+        // on the front office, and handle their own attendance and leave. Timetable is left out on purpose: it shows the
+        // signed-in person's own periods, and an administrator teaches none. Set-up and bulk screens (masters, bulk
+        // update, shuffling, optional subjects) stay on the web.
         'admin' => [
             't_student_profile', 't_teacher_profile', 't_disclipline', 't_capture_attendance', 't_capture_photos',
-            't_homework', 't_timetable', 't_calander', 't_exam_schedule',
+            't_homework', 't_exam_schedule', 't_calander',
             't_circular', 't_message', 't_sms_parent', 't_notification_parent', 't_email_parent', 't_notification_report',
+            't_photo_gallary', 't_video_gallary',
             't_enquiry', 't_registration', 't_confirmation',
             't_feescollect',
             't_inward', 't_outward', 't_visitor', 't_complain', 't_requisition',
-            't_own_profile', 't_approve_leave', 't_leave_authorisation', 't_task',
+            't_own_profile', 't_punch_inout', 't_my_attendance', 't_my_leave', 't_approve_leave', 't_leave_authorisation', 't_task',
+        ],
+    ],
+
+    // A role's own name for a group heading, where the shared one does not fit (an administrator has no "My Class").
+    'group_labels' => [
+        'admin' => ['My Class' => 'Academics'],
+    ],
+
+    // The seven tiles under "Quick actions" on a role's home, in this order (only those the role has are shown; the rest of
+    // the grid is filled in menu order). Absent for a role = the first seven in menu order, as before.
+    'quick' => [
+        'admin' => [
+            't_feescollect', 't_student_profile', 't_approve_leave', 't_circular', 't_enquiry', 't_visitor', 't_teacher_profile',
         ],
     ],
 ];

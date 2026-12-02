@@ -881,15 +881,21 @@ class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisi
 
     private function normalizeModel(string $model): string
     {
+        // The models Google has withdrawn, and what answers in their place, are listed once in config/ai.php. This used to
+        // carry its own table that sent "gemini-flash-latest" and the 1.x / 3.6 ids to gemini-2.5-flash, which Google has
+        // since withdrawn for current keys: every JSON-mode call (the planner, the data agent) then answered 404 and
+        // looked like "no model configured".
+        $retired = (array) config('ai.retired_gemini_models', []);
+        $replacement = (string) config('ai.provider.gemini.model', 'gemini-3-flash-preview');
         $map = [
-            'gemini-1.5-flash'    => 'gemini-2.5-flash',
-            'gemini-1.5-pro'      => 'gemini-2.5-flash',
-            'gemini-1.0-pro'      => 'gemini-2.5-flash',
-            'gemini-3.6-pro'      => 'gemini-2.5-flash',
-            'gemini-flash-latest' => 'gemini-2.5-flash',
+            'gemini-1.5-flash'    => $replacement,
+            'gemini-1.5-pro'      => $replacement,
+            'gemini-1.0-pro'      => $replacement,
+            'gemini-3.6-pro'      => $replacement,
+            'gemini-flash-latest' => $replacement,
         ];
 
-        return $map[$model] ?? $model;
+        return $retired[$model] ?? $map[$model] ?? $model;
     }
 
     private function endpoint(string $model, bool $stream = false): string

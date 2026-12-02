@@ -495,7 +495,8 @@ class AiServiceProvider extends ServiceProvider
                 // Third and last: reads the module's own bound tools when neither of the
                 // two above can route the question, so an unmapped question on a module
                 // page answers from that module's data instead of halting the turn.
-                $app->make(\App\Domain\AI\Lifecycle\Plan\ModuleReadPlanner::class)
+                $app->make(\App\Domain\AI\Lifecycle\Plan\ModuleReadPlanner::class),
+                $app->make(\App\Domain\AI\Conversation\DataAnswerAgent::class)
             )
         );
 
@@ -533,7 +534,8 @@ class AiServiceProvider extends ServiceProvider
                 $app->make(\App\Domain\AI\Conversation\GeneralAnswerService::class),
                 $app->make(\App\Domain\AI\Workspace\ModuleSuggestions::class),
                 $app->make(\App\Domain\AI\Conversation\FollowUpComposer::class),
-                $app->make(\App\Domain\AI\Conversation\ConversationalNarrator::class)
+                $app->make(\App\Domain\AI\Conversation\ConversationalNarrator::class),
+                $app->make(\App\Domain\AI\Conversation\DataAnswerAgent::class)
             )
         );
 
