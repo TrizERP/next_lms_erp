@@ -5,6 +5,10 @@
 // still pinned in a deployed .env is mapped forward to its replacement here, so a
 // stale environment keeps working without an .env edit on every server.
 $retiredGeminiModels = [
+    // The "latest" alias follows Google's newest Flash. On keys created after 2.5 was withdrawn it answered 404
+    // ("models/gemini-2.5-flash is no longer available to new users") and then 503 under load, which left the AI
+    // chat unable to answer anything. The preview id below answers on those keys.
+    'gemini-flash-latest' => 'gemini-3-flash-preview',
     'gemini-3.6-flash' => 'gemini-3-flash-preview',
     'gemini-3.6-pro'   => 'gemini-3-flash-preview',
     'gemini-2.5-pro'   => 'gemini-3-flash-preview',

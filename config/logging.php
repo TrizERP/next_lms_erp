@@ -67,6 +67,14 @@ return [
             'days' => 14,
         ],
 
+        // What the mobile app reports about itself (api/mobile/client-log): which screens fell back to a legacy call.
+        'mobile_client' => [
+            'driver' => 'daily',
+            'path' => storage_path('logs/mobile-client.log'),
+            'level' => 'info',
+            'days' => 30,
+        ],
+
         'slack' => [
             'driver' => 'slack',
             'url' => env('LOG_SLACK_WEBHOOK_URL'),

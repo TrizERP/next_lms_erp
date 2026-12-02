@@ -134,6 +134,8 @@ Route::get('academic-terms', [ApiLoginController::class, 'academicTerms'])->name
 Route::middleware('api.session')->get('own-profile', [\App\Http\Controllers\api\OwnProfileApiController::class, 'show']);
 // Native mobile shell bootstrap: identity + role menu, all derived from the JWT.
 Route::middleware('api.session')->get('mobile/bootstrap', [\App\Http\Controllers\api\MobileBootstrapApiController::class, 'show']);
+// The app reports which screens fell back to a legacy call (one log line each; see the controller).
+Route::middleware(['api.session', 'throttle:60,1,mobile-client-log'])->post('mobile/client-log', [\App\Http\Controllers\api\MobileClientLogApiController::class, 'store']);
 // Menus ticked "Mobile" in web Roles & Access (tblgroupwise_rights / tblindividual_rights .is_mobile).
 Route::middleware('api.session')->get('mobile/role-menu', [\App\Http\Controllers\api\MobileRoleMenuApiController::class, 'show']);
 

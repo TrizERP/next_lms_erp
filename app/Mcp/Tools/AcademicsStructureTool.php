@@ -27,7 +27,9 @@ class AcademicsStructureTool extends AbstractMcpTool
     {
         return 'List the grades, standards (classes) and divisions (sections) defined for this '
             . 'institute. Use this to turn a class named in a question — "8B", "Grade 5" — into the '
-            . 'ids other tools need. Does not return students.';
+            . 'ids other tools need. Set include_student_counts to get the number of students in each standard '
+            . '(and division): use it for "how many students are in each class", "which class has the most students" '
+            . 'and school strength. It returns counts only, not student records.';
     }
 
     protected function inputSchema(): array
@@ -37,6 +39,7 @@ class AcademicsStructureTool extends AbstractMcpTool
             'properties' => [
                 'grade_id' => ['type' => 'integer', 'minimum' => 1, 'description' => 'Narrow standards to one grade.'],
                 'standard_id' => ['type' => 'integer', 'minimum' => 1, 'description' => 'Narrow to one standard.'],
+                'include_student_counts' => ['type' => 'boolean', 'description' => 'Add the number of enrolled students to each standard (and division).'],
             ],
             'additionalProperties' => false,
         ];
