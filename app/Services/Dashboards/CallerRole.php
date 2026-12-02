@@ -78,6 +78,17 @@ class CallerRole
             'people' => $people,
         ];
 
+        // What the Brain's nightly run found for this module (new since yesterday, resolved, worse or better); null when it has no
+        // rules for the module or this reader is not meant to see it.
+        if ($caller !== null) {
+            // Each card for a reader who acts on it points at the screen it is about.
+            if (is_array($payload['attention'] ?? null)) {
+                $payload['attention'] = AttentionLinks::apply($slug, $payload['attention'], $lens);
+            }
+
+            $payload['intelligence'] = DashboardIntelligence::for($slug, $caller['context']->selectedInstituteId, $caller['context']->academicYear, $lens, is_array($payload['kpis'] ?? null) ? $payload['kpis'] : []);
+        }
+
         return $payload;
     }
 }

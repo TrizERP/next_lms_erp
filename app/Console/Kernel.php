@@ -20,6 +20,21 @@ class Kernel extends ConsoleKernel
     {
         // $schedule->command('check:broken-links')->everyMinute();
 
+        // Brain intelligence, refreshed every night from the day before's data, so the dashboards open on today's signals
+        // (new since yesterday, resolved since yesterday). Only schools the Brain already tracks, for their current year; the
+        // run is idempotent. A run takes minutes per school, so it goes in the background with a long lock.
+        // Dashboard figures, recorded late each evening so tomorrow's dashboard can say how each moved since today. The same figures
+        // are also recorded whenever a school-wide dashboard is opened; this makes sure a day is on file when nobody opened one.
+        $schedule->command('dashboards:snapshot')
+            ->dailyAt('23:50')
+            ->withoutOverlapping(60)
+            ->runInBackground();
+
+        $schedule->command('brain:intelligence --active')
+            ->dailyAt('01:00')
+            ->withoutOverlapping(240)
+            ->runInBackground();
+
         // Platform services: runs each school's due scheduled tasks, retries queued
         // notifications and escalates overdue approvals. withoutOverlapping(5) so a
         // run that dies cannot hold the lock for the default 24 hours.

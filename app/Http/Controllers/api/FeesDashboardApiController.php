@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\api;
 
 use App\Http\Controllers\Controller;
+use App\Services\Dashboards\AttentionLinks;
+use App\Services\Dashboards\DashboardIntelligence;
 use App\Services\Dashboards\ModuleRoleLens;
 use App\Services\Fees\FeesDashboardInsights;
 use App\Http\Controllers\fees\fees_report\feesDefaulterReportController;
@@ -54,10 +56,11 @@ class FeesDashboardApiController extends Controller
         }
 
         if (isset($payload['attention'])) {
-            $payload['attention'] = ModuleRoleLens::apply(['kpis' => [], 'attention' => $payload['attention'], 'lists' => []], $lens)['attention'];
+            $payload['attention'] = AttentionLinks::apply('fees', ModuleRoleLens::apply(['kpis' => [], 'attention' => $payload['attention'], 'lists' => []], $lens)['attention'], $lens);
         }
 
         $payload['audience'] = ['role' => $role, 'view' => $lens['view'], 'label' => $lens['label'], 'note' => $lens['note'], 'people' => $lens['people']];
+        $payload['intelligence'] = DashboardIntelligence::for('fees', (int) $tenant, (int) $syear, $lens, is_array($payload['kpis'] ?? null) ? $payload['kpis'] : []);
 
         return response()->json(['status' => '1', 'message' => 'Success'] + $payload);
     }
