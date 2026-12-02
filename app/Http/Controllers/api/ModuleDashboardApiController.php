@@ -3,8 +3,11 @@
 namespace App\Http\Controllers\api;
 
 use App\Http\Controllers\Controller;
+use App\Services\Dashboards\AttentionLinks;
 use App\Services\Dashboards\CallerRole;
+use App\Services\Dashboards\DashboardIntelligence;
 use App\Services\Dashboards\ModuleDashboardService;
+use App\Services\Dashboards\ModuleRoleLens;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -32,6 +35,15 @@ class ModuleDashboardApiController extends Controller
             return response()->json(['status' => '0', 'message' => 'Sign in as staff with a school selected to see this dashboard.'], 403);
         }
 
-        return response()->json(['status' => '1', 'message' => 'Success'] + $dashboards->summary($caller['context'], $slug, $caller['role']));
+        $summary = $dashboards->summary($caller['context'], $slug, $caller['role']);
+        $lens = ModuleRoleLens::lens($slug, $caller['role']);
+
+        if (is_array($summary['attention'] ?? null)) {
+            $summary['attention'] = AttentionLinks::apply($slug, $summary['attention'], $lens);
+        }
+
+        $summary['intelligence'] = DashboardIntelligence::for($slug, $caller['context']->selectedInstituteId, $caller['context']->academicYear, $lens, is_array($summary['kpis'] ?? null) ? $summary['kpis'] : []);
+
+        return response()->json(['status' => '1', 'message' => 'Success'] + $summary);
     }
 }
