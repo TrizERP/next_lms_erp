@@ -184,7 +184,7 @@ class PipelineHistoryService
         if (! empty($auto['cycle_running'])) {
             $runId = $auto['running_run_id'] ?? null;
             $done = count(array_filter($steps, static fn ($s) => $runId !== null && $s['pipeline_run_id'] === $runId));
-            $next = $done + 1;
+            $next = isset($auto['current_agent']) && is_int($auto['current_agent']) ? $auto['current_agent'] : ($done + 1);
             $agent = $pipeline->agents()[$next] ?? null;
             $lastOfRun = null;
             foreach ($steps as $s) {
@@ -194,11 +194,89 @@ class PipelineHistoryService
                 }
             }
             if ($agent) {
-                $running = ['pipeline_run_id' => $runId, 'step' => $next, 'agent_id' => $agent['agent_id'], 'agent_name' => $agent['name'], 'since' => $lastOfRun['finished_at'] ?? null];
+                $running = [
+                    'pipeline_run_id' => $runId,
+                    'step' => $next,
+                    'agent_id' => $agent['agent_id'],
+                    'agent_name' => $agent['name'],
+                    'since' => $lastOfRun['finished_at'] ?? null,
+                    'activity' => $auto['current_activity'] ?? null,
+                ];
             }
         }
 
-        return ['steps' => $steps, 'finals' => $finals, 'running' => $running];
+        $analytics = $this->summarizeHistoryAnalytics($pipeline, $steps, $finals);
+
+        return ['steps' => $steps, 'finals' => $finals, 'running' => $running, 'analytics' => $analytics];
+    }
+
+    /**
+     * Aggregate execution metrics for Run Log and Analytics views.
+     *
+     * @param  list<array<string, mixed>>  $steps
+     * @param  list<array<string, mixed>>  $finals
+     * @return array<string, mixed>
+     */
+    private function summarizeHistoryAnalytics(ModuleAgentPipeline $pipeline, array $steps, array $finals): array
+    {
+        $totalSteps = count($steps);
+        $passedSteps = 0;
+        $failedSteps = 0;
+        $totalDuration = 0;
+        $byAgent = [];
+
+        foreach ($pipeline->agents() as $order => $agent) {
+            $byAgent[$agent['agent_id']] = [
+                'order' => $order,
+                'agent_id' => $agent['agent_id'],
+                'agent_name' => $agent['name'],
+                'runs' => 0,
+                'success' => 0,
+                'failed' => 0,
+                'total_duration_ms' => 0,
+                'avg_duration_ms' => 0,
+            ];
+        }
+
+        foreach ($steps as $s) {
+            $ok = ($s['status'] ?? '') === 'success';
+            $ms = (int) ($s['duration_ms'] ?? 0);
+            $totalDuration += $ms;
+            $ok ? $passedSteps++ : $failedSteps++;
+
+            $aid = (string) ($s['agent_id'] ?? '');
+            if ($aid !== '') {
+                if (! isset($byAgent[$aid])) {
+                    $byAgent[$aid] = [
+                        'order' => (int) ($s['step'] ?? 0),
+                        'agent_id' => $aid,
+                        'agent_name' => (string) ($s['agent_name'] ?? $aid),
+                        'runs' => 0,
+                        'success' => 0,
+                        'failed' => 0,
+                        'total_duration_ms' => 0,
+                        'avg_duration_ms' => 0,
+                    ];
+                }
+                $byAgent[$aid]['runs']++;
+                $ok ? $byAgent[$aid]['success']++ : $byAgent[$aid]['failed']++;
+                $byAgent[$aid]['total_duration_ms'] += $ms;
+            }
+        }
+
+        foreach ($byAgent as &$item) {
+            $item['avg_duration_ms'] = $item['runs'] > 0 ? (int) round($item['total_duration_ms'] / $item['runs']) : 0;
+        }
+        unset($item);
+
+        return [
+            'total_runs' => count($finals),
+            'total_steps' => $totalSteps,
+            'passed_steps' => $passedSteps,
+            'failed_steps' => $failedSteps,
+            'avg_step_duration_ms' => $totalSteps > 0 ? (int) round($totalDuration / $totalSteps) : 0,
+            'agents' => array_values($byAgent),
+        ];
     }
 
     /**

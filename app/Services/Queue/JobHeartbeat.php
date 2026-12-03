@@ -18,6 +18,9 @@ class JobHeartbeat
     /** @var array<string,float> last write per job in this process, so a burst of model calls writes the cache once per interval */
     private static array $lastWrite = [];
 
+    /** @var array<string,string> last stage written per job in this process */
+    private static array $lastStage = [];
+
     public static function key(string $jobKey): string
     {
         return 'ai-job:hb:' . $jobKey;
@@ -56,21 +59,29 @@ class JobHeartbeat
         $min = (int) config('ai_queue.heartbeat.min_interval_seconds', 5);
         $now = microtime(true);
 
-        if (! $force && isset(self::$lastWrite[$jobKey]) && $now - self::$lastWrite[$jobKey] < $min) {
+        // A change of stage is always written: the screen shows the stage, and a skipped write would show an old one. Only a repeat of
+        // the same stage inside the interval is skipped.
+        $stageChanged = (self::$lastStage[$jobKey] ?? null) !== $stage;
+
+        if (! $force && ! $stageChanged && isset(self::$lastWrite[$jobKey]) && $now - self::$lastWrite[$jobKey] < $min) {
             return;
         }
 
         self::$lastWrite[$jobKey] = $now;
+        self::$lastStage[$jobKey] = $stage;
 
         try {
+            $previous = $this->read($jobKey);
             Cache::put(self::key($jobKey), [
                 'pid' => getmypid(),
                 'host' => gethostname(),
                 'pool' => $pool,
                 'attempt' => $attempt,
                 'stage' => $stage,
-                'started_at' => $this->read($jobKey)['started_at'] ?? time(),
+                'started_at' => $previous['started_at'] ?? time(),
                 'beat_at' => time(),
+                // How many model calls have FINISHED in this run (an `after` beat is one finished call).
+                'calls' => (int) ($previous['calls'] ?? 0) + ($stage === 'model:after' ? 1 : 0),
             ], (int) config('ai_queue.heartbeat.ttl_seconds', 21600));
         } catch (\Throwable) {
             // A cache outage must not fail a generation: the job simply looks unreported (and is then left alone, never failed).
@@ -91,7 +102,7 @@ class JobHeartbeat
 
     public function clear(string $jobKey): void
     {
-        unset(self::$lastWrite[$jobKey]);
+        unset(self::$lastWrite[$jobKey], self::$lastStage[$jobKey]);
 
         try {
             Cache::forget(self::key($jobKey));

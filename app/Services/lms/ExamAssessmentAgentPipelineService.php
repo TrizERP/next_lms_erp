@@ -885,6 +885,421 @@ class ExamAssessmentAgentPipelineService
      * @param array<string, mixed> $options
      * @return McpRequestContext
      */
+    /**
+     * The three steps of the question-paper request. They are steps of ONE agent, the Paper Validator & Publisher (Agent 4 of the
+     * Exam & Assessment automation, ExamAssessmentSequencePipeline), not three more agents: when a
+     * teacher chooses the questions in Teach/Learn and confirms, it carries them out, and they are recorded against this agent.
+     */
+    public const QP_AGENT = ['Paper Validator & Publisher', 'agt_ea_publisher'];
+
+    public const QP_STEPS = [
+        1 => 'Read the question pool',
+        2 => 'Check the selection',
+        3 => 'Create the paper',
+    ];
+
+    /**
+     * The Question Paper stage: what the Exam & Assessment agents do once Teach/Learn has brought a chapter's Question Master to its
+     * target. Three agents, each ending in a validation gate, run through the same tool registry as the rest of this pipeline:
+     *
+     *   1. Question pool reader       (exam_assessment.chapter_question_pool)  the chapter's valid questions, and whether it is ready.
+     *      Gate 1: the chapter is this school's and the Question Master is complete.
+     *   2. Question paper assembler   (exam_assessment.create_question_paper, preview)  checks the teacher's selection against the pool:
+     *      nothing foreign, nothing twice, totals, spread, an identical paper already present. Creates nothing and hands back a
+     *      single-use confirmation. Gate 2: the selection is valid.
+     *   3. Question paper publisher   (exam_assessment.create_question_paper, confirmed)  creates the paper in the Exam module and its
+     *      PDF. Gate 3: the saved paper is read back and matches what was approved.
+     *
+     * mode "preview" runs agents 1 and 2 and stops, waiting for the teacher's confirmation; mode "create" (with that confirmation and the
+     * run id the preview returned) runs agent 3. Runs as the signed-in user, never as an administrator by default.
+     *
+     * EVERY STEP IS RECORDED TWICE, so the Exam & Assessment screen can show what is happening and not only what has happened: a row with
+     * status "running" when the agent starts, updated with its result and time when it ends. All the rows of one request share a run id
+     * (and carry the selected question ids), which is how questionPaperRuns() puts them back together.
+     *
+     * @param array<string,mixed> $options chapter_id, question_ids, paper_name?, paper_desc?, exam_type?, time_allowed?, mode, confirmation_token?, run_id?
+     * @return array<string,mixed>
+     */
+    public function runQuestionPaperPipeline(int $subInstituteId, array $options, McpRequestContext $context): array
+    {
+        $mode = ($options['mode'] ?? 'preview') === 'create' ? 'create' : 'preview';
+        $chapterId = (int) ($options['chapter_id'] ?? 0);
+        $started = microtime(true);
+        $steps = [];
+        $gates = [];
+        $poolTool = \App\Services\Mcp\QuestionPaperAssemblyService::TOOL_POOL;
+        $createTool = \App\Services\Mcp\QuestionPaperAssemblyService::TOOL_CREATE;
+
+        foreach ([$poolTool, $createTool] as $tool) {
+            if (!$this->registry->has($tool)) {
+                return $this->gateFailure(1, 'The Question Paper tools are not registered on this server.');
+            }
+        }
+
+        $chapter = DB::table('chapter_master')->where('id', $chapterId)->where('sub_institute_id', $subInstituteId)->first(['id', 'chapter_name', 'standard_id', 'subject_id']);
+        if ($chapter === null) {
+            return $this->gateFailure(1, 'The chapter was not found for this school.');
+        }
+
+        // The run id ties the preview and the create together. A create that arrives without a valid one gets a fresh id.
+        $runId = preg_match('/^qp_[A-Za-z0-9]{10,40}$/', (string) ($options['run_id'] ?? '')) ? (string) $options['run_id'] : 'qp_' . \Illuminate\Support\Str::ulid();
+        $ids = array_values(array_map('intval', (array) ($options['question_ids'] ?? [])));
+        $args = array_filter([
+            'chapter_id' => $chapterId,
+            'question_ids' => $ids,
+            'paper_name' => $options['paper_name'] ?? null,
+            'paper_desc' => $options['paper_desc'] ?? null,
+            'exam_type' => $options['exam_type'] ?? null,
+            'time_allowed' => isset($options['time_allowed']) && is_numeric($options['time_allowed']) ? (int) $options['time_allowed'] : null,
+        ], fn ($v) => $v !== null && $v !== '');
+        $base = ['pipeline_run' => $runId, 'mode' => $mode, 'chapter_id' => $chapterId, 'standard_id' => (int) $chapter->standard_id, 'question_ids' => $ids, 'question_count' => count($ids)];
+        $begin = fn (int $n) => $this->beginQuestionPaperStep($subInstituteId, $context, $n, $n === 1 ? $poolTool : $createTool, $base);
+        $end = fn (?int $row, string $status, int $ms, array $out) => $this->endQuestionPaperStep($row, $status, $ms, $out);
+        $ms = fn (float $t) => (int) round((microtime(true) - $t) * 1000);
+        $step = fn (int $n, string $status, int $duration, string $summary, array $input) => [
+            'step' => $n, 'agent_name' => self::QP_AGENT[0], 'step_name' => self::QP_STEPS[$n], 'agent_id' => self::QP_AGENT[1], 'tool' => $n === 1 ? $poolTool : $createTool,
+            'status' => $status, 'duration_ms' => $duration, 'input' => $input, 'output_summary' => $summary,
+        ];
+
+        if ($mode === 'preview') {
+            // ---- Agent 1: Question pool reader
+            $row = $begin(1);
+            $t = microtime(true);
+            try {
+                $raw = $this->registry->execute($poolTool, ['chapter_id' => $chapterId], $context);
+                $pool = $raw['result'] ?? [];
+            } catch (Throwable $e) {
+                $end($row, 'failure', $ms($t), ['error' => $e->getMessage()]);
+
+                return $this->gateFailure(1, 'Question pool reader failed: ' . $e->getMessage()) + ['run_id' => $runId];
+            }
+            if (empty($pool['success'])) {
+                $end($row, 'failure', $ms($t), ['error' => $pool['message'] ?? '']);
+
+                return $this->gateFailure(1, (string) ($pool['message'] ?? 'The question pool could not be read.'), (array) ($pool['error']['details'] ?? [])) + ['run_id' => $runId];
+            }
+            $data = (array) ($pool['data'] ?? []);
+            $ready = !empty($data['ready']);
+            $steps['step_1'] = $step(1, $ready ? 'success' : 'failure', $ms($t), (string) $pool['message'], ['chapter_id' => $chapterId]);
+            $end($row, $ready ? 'success' : 'failure', $ms($t), ['summary' => (string) $pool['message'], 'valid_questions' => (int) ($data['valid_questions'] ?? 0), 'target' => (int) ($data['target'] ?? 0)]);
+            $gates['gate_1'] = [
+                'gate' => 1, 'name' => 'Question Master readiness', 'status' => $ready ? 'passed' : 'failed',
+                'valid_questions' => (int) ($data['valid_questions'] ?? 0), 'target' => (int) ($data['target'] ?? 0), 'shortfall' => (int) ($data['shortfall'] ?? 0),
+            ];
+            if (!$ready) {
+                return $this->gateFailure(1, (string) $pool['message'], $gates['gate_1']) + ['run_id' => $runId];
+            }
+
+            // ---- Agent 2: Question paper assembler (preview: creates nothing)
+            $row = $begin(2);
+            $t = microtime(true);
+            try {
+                $raw = $this->registry->execute($createTool, $args, $context);
+            } catch (Throwable $e) {
+                $end($row, 'failure', $ms($t), ['error' => $e->getMessage()]);
+
+                return $this->gateFailure(2, 'Question paper assembler failed: ' . $e->getMessage()) + ['run_id' => $runId];
+            }
+            $preview = (array) ($raw['preview'] ?? []);
+            if (empty($preview['success'])) {
+                $end($row, 'failure', $ms($t), ['error' => $preview['message'] ?? '', 'code' => $preview['error']['code'] ?? null]);
+
+                return $this->gateFailure(2, (string) ($preview['message'] ?? 'The selection could not be checked.'), (array) ($preview['error']['details'] ?? []) + ['code' => $preview['error']['code'] ?? null]) + ['run_id' => $runId];
+            }
+            $pd = (array) ($preview['data'] ?? []);
+            $steps['step_2'] = $step(2, 'success', $ms($t), (string) $preview['message'], ['question_count' => count($ids)]);
+            $end($row, 'success', $ms($t), [
+                'summary' => (string) $preview['message'], 'total_marks' => (int) ($pd['total_marks'] ?? 0), 'question_count' => (int) ($pd['question_count'] ?? 0),
+                'duplicate' => $pd['duplicate'] ?? null, 'paper_name' => $pd['paper']['name'] ?? null,
+            ]);
+            $gates['gate_2'] = [
+                'gate' => 2, 'name' => 'Selection validation', 'status' => 'passed',
+                'question_count' => (int) ($pd['question_count'] ?? 0), 'total_marks' => (int) ($pd['total_marks'] ?? 0), 'duplicate_paper' => $pd['duplicate'] ?? null,
+            ];
+
+            return [
+                'success' => true,
+                'pipeline_status' => 'awaiting_confirmation',
+                'mode' => 'preview',
+                'run_id' => $runId,
+                'confirmation' => $raw['confirmation'] ?? null,
+                'preview' => $pd,
+                'pool' => ['valid_questions' => (int) ($data['valid_questions'] ?? 0), 'target' => (int) ($data['target'] ?? 0)],
+                'pipeline_execution' => ['steps' => array_values($steps), 'total_duration_ms' => $ms($started)],
+                'validation_gates' => array_values($gates),
+            ];
+        }
+
+        // ---- Agent 3: Question paper publisher (creates, after the teacher's confirmation)
+        $token = trim((string) ($options['confirmation_token'] ?? ''));
+        if ($token === '') {
+            return $this->gateFailure(3, 'Confirm the reviewed selection first: a paper is only created after it.') + ['run_id' => $runId];
+        }
+        $row = $begin(3);
+        $t = microtime(true);
+        try {
+            $raw = $this->registry->execute($createTool, $args, $context, $token);
+        } catch (Throwable $e) {
+            $reason = $e instanceof \Illuminate\Validation\ValidationException ? (string) (collect($e->errors())->flatten()->first() ?? 'The confirmation is not valid.') : 'Question paper publisher failed: ' . $e->getMessage();
+            $end($row, 'failure', $ms($t), ['error' => $reason]);
+
+            return $this->gateFailure(3, $reason) + ['run_id' => $runId];
+        }
+        $res = (array) ($raw['result'] ?? []);
+        if (empty($res['success'])) {
+            $end($row, 'failure', $ms($t), ['error' => $res['message'] ?? '', 'code' => $res['error']['code'] ?? null]);
+
+            return $this->gateFailure(3, (string) ($res['message'] ?? 'The paper could not be created.'), (array) ($res['error']['details'] ?? []) + ['code' => $res['error']['code'] ?? null]) + ['run_id' => $runId];
+        }
+        $rd = (array) ($res['data'] ?? []);
+
+        // Gate 3 reads the paper back on its own, so "created" is what the Exam module's table holds.
+        $paper = DB::table('question_paper')->where('id', (int) ($rd['paper_id'] ?? 0))->where('sub_institute_id', $subInstituteId)->first(['id', 'paper_name', 'total_ques', 'total_marks', 'standard_id', 'subject_id', 'exam_type', 'syear', 'ai_generated']);
+        $persisted = $paper !== null && (int) $paper->standard_id === (int) $chapter->standard_id && (int) $paper->subject_id === (int) $chapter->subject_id && (int) $paper->total_ques === (int) ($rd['question_count'] ?? -1);
+        $steps['step_3'] = $step(3, $persisted ? 'success' : 'failure', $ms($t), (string) $res['message'], ['question_count' => count($ids)]);
+        $end($row, $persisted ? 'success' : 'failure', $ms($t), [
+            'summary' => (string) $res['message'], 'paper_id' => $rd['paper_id'] ?? null, 'paper_name' => $paper->paper_name ?? null, 'question_count' => $rd['question_count'] ?? null,
+            'total_marks' => $rd['total_marks'] ?? null, 'duplicate' => (bool) ($rd['duplicate'] ?? false), 'pdf_status' => $rd['pdf_status'] ?? null,
+        ]);
+        $gates['gate_3'] = [
+            'gate' => 3, 'name' => 'Question paper persisted', 'status' => $persisted ? 'passed' : 'failed',
+            'paper_id' => $rd['paper_id'] ?? null, 'duplicate' => (bool) ($rd['duplicate'] ?? false), 'pdf_status' => $rd['pdf_status'] ?? null,
+        ];
+        if (!$persisted) {
+            return $this->gateFailure(3, 'The paper could not be found in the Exam module after it was created.', $gates['gate_3']) + ['run_id' => $runId];
+        }
+
+        return [
+            'success' => true,
+            'pipeline_status' => !empty($rd['duplicate']) ? 'already_exists' : 'completed',
+            'mode' => 'create',
+            'run_id' => $runId,
+            'paper' => $rd + ['paper_name' => $paper->paper_name],
+            'pipeline_execution' => ['steps' => array_values($steps), 'total_duration_ms' => $ms($started)],
+            'validation_gates' => array_values($gates),
+        ];
+    }
+
+    /** Records that an agent of the Question Paper stage has STARTED (status "running"); endQuestionPaperStep() records how it ended. @return int|null the row id */
+    private function beginQuestionPaperStep(int $subInstituteId, McpRequestContext $context, int $step, string $tool, array $input): ?int
+    {
+        if (!Schema::hasTable('ai_agent_runs')) {
+            return null;
+        }
+        try {
+            return (int) DB::table('ai_agent_runs')->insertGetId([
+                'run_reference' => 'ea_qp_' . date('Ymd_His') . '_' . $step . '_' . substr(md5(uniqid('', true)), 0, 6),
+                'agent_id' => 8, // Exam & Assessment Master Agent in ai_agents
+                'agent_key' => $tool,
+                'trigger_type' => 'pipeline',
+                'trigger_reference' => 'exam_assessment_question_paper_step_' . $step,
+                'triggered_by' => $context->userId ?? 1,
+                'subject_entity_key' => 'chapter',
+                'subject_id' => $input['chapter_id'] ?? null,
+                'input' => json_encode($input),
+                'output' => json_encode([]),
+                'tool_calls' => json_encode([['tool' => $tool, 'arguments' => ['chapter_id' => $input['chapter_id'] ?? null, 'question_count' => $input['question_count'] ?? 0]]]),
+                'status' => 'running',
+                'started_at' => Carbon::now(),
+                'sub_institute_id' => $subInstituteId,
+                'client_id' => $context->clientId ?? 1,
+                'actor_role' => $context->role ?? 'staff',
+                'created_at' => Carbon::now(),
+                'updated_at' => Carbon::now(),
+            ]);
+        } catch (\Throwable $e) {
+            Log::warning('Failed to record the start of a question paper agent step: ' . $e->getMessage());
+
+            return null;
+        }
+    }
+
+    private function endQuestionPaperStep(?int $rowId, string $status, int $durationMs, array $output): void
+    {
+        if ($rowId === null) {
+            return;
+        }
+        try {
+            DB::table('ai_agent_runs')->where('id', $rowId)->update([
+                'status' => $status,
+                'output' => json_encode($output),
+                'finished_at' => Carbon::now(),
+                'duration_ms' => $durationMs,
+                'updated_at' => Carbon::now(),
+            ]);
+        } catch (\Throwable $e) {
+            Log::warning('Failed to record the end of a question paper agent step: ' . $e->getMessage());
+        }
+    }
+    /**
+     * The Question Paper requests of a school, one entry per request, for the Exam & Assessment screen: which agents have finished, which
+     * is working now, which are still waiting, what each did and how long it took, the questions that were selected, and the paper made.
+     *
+     * Read-only. Built only from what was recorded (ai_agent_runs, one row per agent step, written when the step starts and again when it
+     * ends) and from the paper's own row in the Exam module. A request made before steps carried a run id is put back together from the
+     * chapter and the order and timing of its steps.
+     *
+     * @return array{runs:list<array<string,mixed>>,server_time:string}
+     */
+    public function questionPaperRuns(int $subInstituteId, int $limit = 15, ?string $runId = null): array
+    {
+        if (!Schema::hasTable('ai_agent_runs')) {
+            return ['runs' => [], 'server_time' => Carbon::now()->toIso8601String()];
+        }
+        $now = time();
+        $rows = DB::table('ai_agent_runs')
+            ->where('sub_institute_id', $subInstituteId)->where('trigger_reference', 'like', 'exam_assessment_question_paper_step_%')
+            ->orderByDesc('id')->limit(450)->get(['id', 'trigger_reference', 'status', 'started_at', 'finished_at', 'duration_ms', 'input', 'output'])->reverse()->values();
+
+        $ttl = (int) config('mcp.confirmation.ttl_minutes', 10) * 60;
+
+        // One group per request. Steps recorded before they carried a run id belong together when they are of one chapter, in increasing
+        // order, and no further apart than the confirmation window (a confirmation comes after the teacher has looked at the preview).
+        $groups = [];
+        $open = null;
+        foreach ($rows as $r) {
+            $in = json_decode((string) $r->input, true) ?: [];
+            $out = json_decode((string) $r->output, true) ?: [];
+            $step = (int) preg_replace('/^.*_step_/', '', (string) $r->trigger_reference);
+            $key = isset($in['pipeline_run']) ? (string) $in['pipeline_run'] : null;
+            if ($key === null) {
+                $ts = (int) strtotime((string) $r->started_at);
+                $chapter = $in['chapter_id'] ?? null;
+                $key = ($open && $open['chapter'] === $chapter && $step > $open['step'] && $ts - $open['ts'] <= $ttl) ? $open['key'] : 'legacy-' . $r->id;
+                $open = ['key' => $key, 'chapter' => $chapter, 'step' => $step, 'ts' => $ts];
+            }
+            $groups[$key]['rows'][$step] = ['id' => (int) $r->id, 'status' => (string) $r->status, 'started_at' => $r->started_at, 'finished_at' => $r->finished_at, 'duration_ms' => $r->duration_ms, 'out' => $out];
+            $groups[$key]['chapter_id'] ??= (int) ($in['chapter_id'] ?? 0);
+            if (!empty($in['question_ids'])) {
+                $groups[$key]['ids'] = array_values(array_map('intval', (array) $in['question_ids']));
+            }
+            $groups[$key]['last_id'] = (int) $r->id;
+        }
+        if ($runId !== null) {
+            $groups = array_intersect_key($groups, [$runId => true]);
+        }
+        uasort($groups, fn ($a, $b) => $b['last_id'] <=> $a['last_id']);
+        $groups = array_slice($groups, 0, max(1, min($limit, 50)), true);
+
+        $chapters = $groups === [] ? collect() : DB::table('chapter_master as c')
+            ->leftJoin('standard as st', 'st.id', '=', 'c.standard_id')->leftJoin('subject as su', 'su.id', '=', 'c.subject_id')
+            ->where('c.sub_institute_id', $subInstituteId)->whereIn('c.id', array_values(array_unique(array_column($groups, 'chapter_id'))))
+            ->get(['c.id', 'c.chapter_name', 'st.name as standard_name', 'su.subject_name'])->keyBy('id');
+        $runs = [];
+        foreach ($groups as $key => $g) {
+            $agents = [];
+            $failed = false;
+            $current = null;
+            foreach ([1, 2, 3] as $n) {
+                $row = $g['rows'][$n] ?? null;
+                $summary = $row['out']['summary'] ?? ($row['out']['error'] ?? null);
+                if ($row === null) {
+                    $prev = $agents[$n - 1] ?? null;
+                    // After a failure the rest never run. Agent 3 only ever waits for the teacher's confirmation.
+                    $state = $failed ? 'skipped' : ($n === 3 && ($prev['state'] ?? '') === 'completed'
+                        ? (($now - (int) strtotime((string) ($prev['finished_at'] ?? ''))) <= $ttl ? 'waiting_for_confirmation' : 'expired') : 'pending');
+                } elseif ($row['status'] === 'running') {
+                    // A step that has been "running" for longer than the confirmation window with no result was cut off.
+                    $state = ($now - (int) strtotime((string) $row['started_at'])) > $ttl ? 'stopped' : 'working';
+                } elseif (in_array($row['status'], ['success', 'completed'], true)) {
+                    $state = 'completed';
+                } else {
+                    $state = 'failed';
+                }
+                $failed = $failed || in_array($state, ['failed', 'stopped'], true);
+                $current ??= $state === 'working' ? self::QP_STEPS[$n] : null;
+                $agents[$n] = [
+                    'step' => $n, 'agent_name' => self::QP_AGENT[0], 'step_name' => self::QP_STEPS[$n], 'tool' => $n === 1 ? \App\Services\Mcp\QuestionPaperAssemblyService::TOOL_POOL : \App\Services\Mcp\QuestionPaperAssemblyService::TOOL_CREATE,
+                    'state' => $state, 'started_at' => $row['started_at'] ?? null, 'finished_at' => $row['finished_at'] ?? null,
+                    'duration_ms' => isset($row['duration_ms']) ? (int) $row['duration_ms'] : null,
+                    'summary' => $state === 'stopped' ? 'No result was recorded; the request that was running this step ended.' : ($summary !== null ? (string) $summary : null),
+                    'error' => $state === 'failed' ? (string) ($row['out']['error'] ?? 'The step failed.') : null,
+                ];
+            }
+
+            $states = array_column($agents, 'state');
+            $out3 = $g['rows'][3]['out'] ?? [];
+            $state = in_array('failed', $states, true) || in_array('stopped', $states, true) ? 'failed'
+                : ($states[2] === 'completed' ? (!empty($out3['duplicate']) ? 'already_exists' : 'completed')
+                : (in_array('working', $states, true) ? 'working' : ($states[2] === 'waiting_for_confirmation' ? 'awaiting_confirmation' : ($states[2] === 'expired' ? 'expired' : 'working'))));
+            $stoppedAt = collect($agents)->first(fn ($a) => in_array($a['state'], ['failed', 'stopped'], true));
+
+            $paper = null;
+            if (!empty($out3['paper_id'])) {
+                $p = DB::table('question_paper')->where('id', (int) $out3['paper_id'])->where('sub_institute_id', $subInstituteId)->first(['id', 'paper_name', 'total_ques', 'total_marks', 'exam_type', 'time_allowed', 'question_ids', 'created_on']);
+                $paper = $p ? ['id' => (int) $p->id, 'name' => $p->paper_name, 'question_count' => (int) $p->total_ques, 'total_marks' => (int) $p->total_marks, 'exam_type' => $p->exam_type, 'time_allowed' => (int) $p->time_allowed, 'created_on' => $p->created_on, 'deleted' => false]
+                    : ['id' => (int) $out3['paper_id'], 'name' => $out3['paper_name'] ?? null, 'deleted' => true];
+                if ($p && empty($g['ids'])) {
+                    $g['ids'] = array_values(array_filter(array_map('intval', explode(',', (string) $p->question_ids))));
+                }
+            }
+
+            $started = collect($agents)->pluck('started_at')->filter()->map(fn ($t) => strtotime((string) $t))->min();
+            $finished = in_array($state, ['completed', 'already_exists', 'failed'], true) ? collect($agents)->pluck('finished_at')->filter()->map(fn ($t) => strtotime((string) $t))->max() : null;
+            $ch = $chapters->get($g['chapter_id']);
+
+            $run = [
+                'run_id' => $key,
+                'state' => $state,
+                'chapter_id' => $g['chapter_id'],
+                'chapter_name' => $ch->chapter_name ?? null, 'standard' => $ch->standard_name ?? null, 'subject' => $ch->subject_name ?? null,
+                'agents' => array_values($agents),
+                'steps_done' => count(array_filter($states, fn ($x) => $x === 'completed')),
+                'steps_total' => 3,
+                'current_agent' => $current,
+                'message' => match ($state) {
+                    'working' => 'Paper Validator & Publisher: ' . ($current ?? 'a step') . ' is running.',
+                    'awaiting_confirmation' => 'The selection has been checked (steps 1 and 2). Waiting for you to confirm it: step 3 creates the paper only after that.',
+                    'expired' => 'The reviewed selection was never confirmed and its confirmation has expired. Nothing was created.',
+                    'completed' => 'The question paper was created' . ($paper ? ' (#' . $paper['id'] . ')' : '') . '.',
+                    'already_exists' => 'An identical question paper already existed' . ($paper ? ' (#' . $paper['id'] . ')' : '') . '; no second copy was made.',
+                    default => 'Stopped at ' . ($stoppedAt['agent_name'] ?? 'an agent') . ': ' . ($stoppedAt['error'] ?? $stoppedAt['summary'] ?? 'it failed') . ' Nothing was created.',
+                },
+                'started_at' => $started ? Carbon::createFromTimestamp($started)->toIso8601String() : null,
+                'finished_at' => $finished ? Carbon::createFromTimestamp($finished)->toIso8601String() : null,
+                'elapsed_seconds' => $started ? max(0, ($finished ?: $now) - $started) : null,
+                'selected_count' => count($g['ids'] ?? []),
+                'paper' => $paper,
+            ];
+
+            if ($runId !== null) {
+                // The selected questions, as the Question Master holds them now.
+                $pool = [];
+                foreach (app(ChapterQuestionBankFiller::class)->questionPool($subInstituteId, (int) $g['chapter_id']) as $q) {
+                    $pool[$q['id']] = $q;
+                }
+                $want = $g['ids'] ?? [];
+                $run['questions'] = array_values(array_filter(array_map(fn ($id) => $pool[$id] ?? null, $want)));
+                $run['questions_not_found'] = array_values(array_diff($want, array_keys($pool)));
+            }
+            $runs[] = $run;
+        }
+
+        return ['runs' => $runs, 'server_time' => Carbon::now()->toIso8601String()];
+    }
+    /**
+     * Agent 1 of the Question Paper stage on its own: the chapter's valid Question Master questions, for the selection screen.
+     *
+     * @return array<string,mixed> the tool's result (success, message, data) or a gate failure
+     */
+    public function readQuestionPool(int $subInstituteId, int $chapterId, McpRequestContext $context): array
+    {
+        $tool = \App\Services\Mcp\QuestionPaperAssemblyService::TOOL_POOL;
+        if (!$this->registry->has($tool)) {
+            return $this->gateFailure(1, 'The Question Paper tools are not registered on this server.');
+        }
+        $t = microtime(true);
+        try {
+            $raw = $this->registry->execute($tool, ['chapter_id' => $chapterId], $context);
+        } catch (Throwable $e) {
+            return $this->gateFailure(1, 'Question pool reader failed: ' . $e->getMessage());
+        }
+        $result = (array) ($raw['result'] ?? []);
+        $result['duration_ms'] = (int) round((microtime(true) - $t) * 1000);
+
+        return $result;
+    }
+
     private function buildContext(int $subInstituteId, array $options): McpRequestContext
     {
         return new McpRequestContext(
@@ -914,7 +1329,8 @@ class ExamAssessmentAgentPipelineService
         array $input,
         string $status,
         int $durationMs,
-        array $output
+        array $output,
+        ?string $triggerReference = null
     ): void {
         if (!Schema::hasTable('ai_agent_runs')) {
             return;
@@ -926,7 +1342,7 @@ class ExamAssessmentAgentPipelineService
                 'agent_id' => 8, // Exam & Assessment Master Agent in ai_agents
                 'agent_key' => $toolKey,
                 'trigger_type' => 'pipeline',
-                'trigger_reference' => 'exam_assessment_pipeline_step_' . $stepNumber,
+                'trigger_reference' => $triggerReference ?? ('exam_assessment_pipeline_step_' . $stepNumber),
                 'triggered_by' => $context->userId ?? 1,
                 'subject_entity_key' => 'standard',
                 'subject_id' => $input['standard_id'] ?? null,
@@ -1165,21 +1581,24 @@ class ExamAssessmentAgentPipelineService
                 ->limit($limit)
                 ->get()
                 ->map(function ($row) {
+                    $stepNumber = preg_match('/_step_(\d+)$/', (string) $row->trigger_reference, $m) ? (int) $m[1] : null;
+
+                    $pipelineAgentNames = [
+                        1 => 'Question Bank Reader',
+                        2 => 'Question Generator',
+                        3 => 'Paper Builder',
+                        4 => 'Paper Validator & Publisher',
+                    ];
+
                     $agentName = match ($row->agent_key) {
                         'exam_assessment.online_exam_summary' => 'Online exam summary reader',
                         'exam_assessment.assignment_status' => 'Assignment status reader',
                         'exam_assessment.draft_review_note' => 'Assessment review drafter',
+                        self::AGENT_KEY => $pipelineAgentNames[$stepNumber] ?? 'Exam & Assessment Pipeline Agent',
+                        \App\Services\Mcp\QuestionPaperAssemblyService::TOOL_POOL => self::QP_AGENT[0] . ': ' . self::QP_STEPS[1],
+                        \App\Services\Mcp\QuestionPaperAssemblyService::TOOL_CREATE => self::QP_AGENT[0] . ': ' . ($stepNumber === 3 ? self::QP_STEPS[3] : self::QP_STEPS[2]),
                         default => 'Exam & Assessment Pipeline Agent',
                     };
-
-                    $stepNumber = null;
-                    if (str_contains($row->trigger_reference, '_step_1')) {
-                        $stepNumber = 1;
-                    } elseif (str_contains($row->trigger_reference, '_step_2')) {
-                        $stepNumber = 2;
-                    } elseif (str_contains($row->trigger_reference, '_step_3')) {
-                        $stepNumber = 3;
-                    }
 
                     return [
                         'id' => $row->id,
@@ -1458,6 +1877,45 @@ class ExamAssessmentAgentPipelineService
                     'audit_logged' => true,
                 ],
             ],
+            'paper_agents' => $this->paperPipelineAgentsOverview($subInstituteId),
+            'live_queue' => app(\App\Services\AI\ExamAssessment\ExamAssessmentSequencePipeline::class)->queueState($subInstituteId),
         ];
+    }
+
+    /** @return list<array<string,mixed>> */
+    private function paperPipelineAgentsOverview(int $subInstituteId): array
+    {
+        $pipeline = app(\App\Services\AI\ExamAssessment\ExamAssessmentSequencePipeline::class);
+        $queue = $pipeline->queueState($subInstituteId);
+        $statuses = [];
+        foreach ((array) ($queue['agents'] ?? []) as $item) {
+            if (isset($item['order'])) {
+                $statuses[(int) $item['order']] = $item;
+            }
+        }
+
+        $out = [];
+        foreach ($pipeline->agents() as $order => $agent) {
+            $live = $statuses[$order] ?? [];
+            $out[] = [
+                'order' => $order,
+                'agent_id' => $agent['agent_id'],
+                'agent_key' => self::AGENT_KEY,
+                'name' => $agent['name'],
+                'purpose' => $agent['purpose'],
+                'gate_name' => $agent['gate_name'],
+                'tables' => $agent['tables'],
+                'tools' => $agent['tools'],
+                'enabled' => true,
+                'visible' => true,
+                'status' => $live['status'] ?? 'pending',
+                'activity' => $live['activity'] ?? null,
+                'duration_ms' => $live['duration_ms'] ?? null,
+                'started_at' => $live['started_at'] ?? null,
+                'finished_at' => $live['finished_at'] ?? null,
+            ];
+        }
+
+        return $out;
     }
 }

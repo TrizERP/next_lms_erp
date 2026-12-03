@@ -935,16 +935,32 @@ class AiModuleController extends AiController
             }
 
             $prefix = "module.{$module}.";
+            $prefixes = $module === 'exam_assessment'
+                ? [$prefix, 'module.exam_assessment_sequence.']
+                : [$prefix];
 
             $query = DB::table('ai_audit_logs')
                 ->where(function ($inner) use ($institute) {
                     $inner->where('sub_institute_id', $institute)
                         ->orWhereNull('sub_institute_id');
                 })
-                ->where('event_type', 'like', $prefix . '%');
+                ->where(function ($inner) use ($prefixes) {
+                    foreach ($prefixes as $idx => $p) {
+                        $idx === 0
+                            ? $inner->where('event_type', 'like', $p . '%')
+                            : $inner->orWhere('event_type', 'like', $p . '%');
+                    }
+                });
 
             if ($request->filled('operation')) {
-                $query->where('event_type', $prefix . $request->input('operation'));
+                $op = (string) $request->input('operation');
+                $query->where(function ($inner) use ($prefixes, $op) {
+                    foreach ($prefixes as $idx => $p) {
+                        $idx === 0
+                            ? $inner->where('event_type', $p . $op)
+                            : $inner->orWhere('event_type', $p . $op);
+                    }
+                });
             }
 
             if ($request->filled('outcome')) {
@@ -955,11 +971,21 @@ class AiModuleController extends AiController
                 $query->where('subject_id', (int) $request->input('subject_id'));
             }
 
+            $stripPrefix = static function (string $eventType) use ($prefixes): string {
+                foreach ($prefixes as $p) {
+                    if (str_starts_with($eventType, $p)) {
+                        return substr($eventType, strlen($p));
+                    }
+                }
+
+                return $eventType;
+            };
+
             $entries = (clone $query)
                 ->orderByDesc('id')
                 ->limit($this->limit($request))
                 ->get()
-                ->map(fn ($row) => $this->presentEntry($row, $prefix))
+                ->map(fn ($row) => $this->presentEntry($row, $stripPrefix((string) $row->event_type)))
                 ->all();
 
             $byOperation = (clone $query)
@@ -967,7 +993,7 @@ class AiModuleController extends AiController
                 ->groupBy('event_type', 'outcome')
                 ->get()
                 ->map(fn ($row) => [
-                    'operation' => substr((string) $row->event_type, strlen($prefix)),
+                    'operation' => $stripPrefix((string) $row->event_type),
                     'outcome' => (string) $row->outcome,
                     'count' => (int) $row->c,
                 ])
@@ -986,14 +1012,14 @@ class AiModuleController extends AiController
     }
 
     /** One ledger row, with its payload decoded. */
-    private function presentEntry(object $row, string $prefix): array
+    private function presentEntry(object $row, string $operation): array
     {
         $payload = $row->payload ? json_decode((string) $row->payload, true) : null;
         $payload = is_array($payload) ? $payload : [];
 
         return [
             'id' => (int) $row->id,
-            'operation' => substr((string) $row->event_type, strlen($prefix)),
+            'operation' => $operation,
             'operation_label' => $payload['operation_label'] ?? null,
             'capability' => $payload['capability'] ?? null,
             'status' => $payload['status'] ?? ($row->outcome === 'success' ? 'completed' : 'failed'),

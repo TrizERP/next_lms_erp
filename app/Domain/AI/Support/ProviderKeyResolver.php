@@ -74,11 +74,44 @@ class ProviderKeyResolver
         return ['api_key' => $envKey, 'api_limit' => null, 'id' => null, 'scope' => 'env', 'priority' => null];
     }
 
-    /** @return array{api_key:string, api_limit:int|null, id:int|string|null, scope:string, priority:int|null}|null */
-    private function fromPool(string $apiType, int|string|null $subInstituteId): ?array
+    /**
+     * EVERY usable credential for one provider type, best first (the same order resolve() takes its single key from), so a caller
+     * whose key is out of quota can move on to the next one. Duplicates by key value are dropped. Extra keys from `$envExtras`
+     * (a comma-separated list, e.g. GEMINI_API_KEYS) are appended after the pool keys, and only when `ai.allow_env_credentials` is on.
+     *
+     * @return array<int, array{api_key:string, api_limit:int|null, id:int|string|null, scope:string, priority:int|null}>
+     */
+    public function resolveAll(string $apiType, int|string|null $subInstituteId = null, ?string $envExtras = null): array
+    {
+        $keys = $this->fromPool($apiType, $subInstituteId, true) ?? [];
+
+        if ((bool) config('ai.allow_env_credentials', false)) {
+            foreach (explode(',', (string) $envExtras) as $raw) {
+                $envKey = trim($raw, " \t\n\r\0\x0B'\"");
+                if ($envKey !== '') {
+                    $keys[] = ['api_key' => $envKey, 'api_limit' => null, 'id' => null, 'scope' => 'env', 'priority' => null];
+                }
+            }
+        }
+
+        $seen = [];
+        $out = [];
+        foreach ($keys as $k) {
+            if (isset($seen[$k['api_key']])) {
+                continue;
+            }
+            $seen[$k['api_key']] = true;
+            $out[] = $k;
+        }
+
+        return $out;
+    }
+
+    /** @return array{api_key:string, api_limit:int|null, id:int|string|null, scope:string, priority:int|null}|array<int, array{api_key:string, api_limit:int|null, id:int|string|null, scope:string, priority:int|null}>|null */
+    private function fromPool(string $apiType, int|string|null $subInstituteId, bool $all = false): ?array
     {
         if (! $this->schema->hasTable('ai_api_keys')) {
-            return null;
+            return $all ? [] : null;
         }
 
         try {
@@ -116,7 +149,29 @@ class ProviderKeyResolver
 
             // Newest active row wins — the convention a rotated key expects, and what
             // stops an older dead key being picked ahead of the one that works.
-            $row = $query->orderByDesc('id')->first();
+            $query->orderByDesc('id');
+
+            if ($all) {
+                $out = [];
+                foreach ($query->get() as $r) {
+                    $raw = trim((string) ($r->api_key ?? ''));
+                    if ($raw === '' || $raw === '-') {
+                        continue;
+                    }
+                    $inst = $hasTenantColumn ? ($r->sub_institute_id ?? null) : null;
+                    $out[] = [
+                        'api_key' => (string) self::decryptIfEncrypted($raw),
+                        'api_limit' => isset($r->api_limit) ? (int) $r->api_limit : null,
+                        'id' => $r->id ?? null,
+                        'scope' => $inst === null || $inst === '' ? 'platform' : 'institute',
+                        'priority' => isset($r->priority) && (int) $r->priority > 0 ? (int) $r->priority : null,
+                    ];
+                }
+
+                return $out;
+            }
+
+            $row = $query->first();
 
             if ($row === null || empty($row->api_key) || trim((string) $row->api_key) === '-') {
                 return null;
@@ -137,7 +192,7 @@ class ProviderKeyResolver
         } catch (Throwable) {
             // A key-table outage is reported as "no key" — the caller says so — rather
             // than failing the generation outright.
-            return null;
+            return $all ? [] : null;
         }
     }
 

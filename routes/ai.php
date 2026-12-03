@@ -343,6 +343,9 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
                 Route::post('run-now', [\App\Http\Controllers\AI\ExamAssessmentAgentController::class, 'runNow']);
                 Route::post('interval', [\App\Http\Controllers\AI\ExamAssessmentAgentController::class, 'setInterval']);
                 Route::post('pipeline', [\App\Http\Controllers\AI\ExamAssessmentAgentController::class, 'pipeline']);
+                Route::get('question-paper/pool', [\App\Http\Controllers\AI\ExamAssessmentAgentController::class, 'questionPaperPool']);
+                Route::get('question-paper/runs', [\App\Http\Controllers\AI\ExamAssessmentAgentController::class, 'questionPaperRuns']);
+                Route::post('question-paper', [\App\Http\Controllers\AI\ExamAssessmentAgentController::class, 'questionPaper']);
                 Route::get('eso', [\App\Http\Controllers\AI\ExamAssessmentAgentController::class, 'eso']);
                 Route::get('history', [\App\Http\Controllers\AI\ExamAssessmentAgentController::class, 'history']);
             });
@@ -429,7 +432,7 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
             | Read / analyse / draft only. start/stop switch the continuous automation on and off; there
             | is deliberately no route that executes, sends or writes a business record.
             */
-            foreach (['users', 'attendance', 'fees-flow', 'exam-flow', 'timetable', 'admission-flow', 'transport-flow', 'inventory-flow'] as $pipelineModule) {
+            foreach (['users', 'attendance', 'fees-flow', 'exam-flow', 'exam-assessment-flow', 'timetable', 'admission-flow', 'transport-flow', 'inventory-flow'] as $pipelineModule) {
                 Route::prefix($pipelineModule . '/agent')->group(function () use ($pipelineModule) {
                     Route::get('state', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'state'])->defaults('module', $pipelineModule);
                     Route::get('eso', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'eso'])->defaults('module', $pipelineModule);
@@ -440,6 +443,13 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
                     Route::get('run', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'run'])->defaults('module', $pipelineModule);
                     Route::get('history', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'history'])->defaults('module', $pipelineModule);
                     Route::post('pipeline', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'pipeline'])->defaults('module', $pipelineModule);
+                    if ($pipelineModule === 'exam-assessment-flow') {
+                        // The chapter queue: runs on the server (worker / scheduler), so it carries on with no page open.
+                        Route::get('queue', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'queueState'])->defaults('module', $pipelineModule);
+                        Route::post('queue/start', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'queueStart'])->defaults('module', $pipelineModule);
+                        Route::post('queue/stop', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'queueStop'])->defaults('module', $pipelineModule);
+                        Route::post('queue/approve', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'queueApprove'])->defaults('module', $pipelineModule);
+                    }
                     if (in_array($pipelineModule, ['admission-flow', 'transport-flow', 'inventory-flow'], true)) {
                         // The action ledger: read it, and let an administrator approve or reject a pending action.
                         Route::get('actions', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'actions'])->defaults('module', $pipelineModule);

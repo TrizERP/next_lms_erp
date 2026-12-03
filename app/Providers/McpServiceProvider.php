@@ -17,6 +17,8 @@ use App\Mcp\Tools\AiTemplatesGenerateTool;
 use App\Mcp\Tools\AiTemplatesListTool;
 use App\Mcp\Tools\AiTemplatesRenderTool;
 use App\Mcp\Tools\AssignmentStatusTool;
+use App\Mcp\Tools\ExamAssessmentChapterQuestionPoolTool;
+use App\Mcp\Tools\ExamAssessmentCreateQuestionPaperTool;
 use App\Mcp\Tools\AttendanceDailyTool;
 use App\Mcp\Tools\AttendanceOverviewTool;
 use App\Mcp\Tools\AttendanceStudentTool;
@@ -207,6 +209,10 @@ class McpServiceProvider extends ServiceProvider
         // The one tool in this module a student may call: a single question of the exam they are attempting.
         ExamAssessmentQuestionHelpTool::class,
         AssignmentStatusTool::class,
+        // The Exam & Assessment agent's Question Paper stage: list a chapter's selectable Question Master questions (read), and create a
+        // paper from a selection after explicit approval (preview, then a single-use confirmation).
+        ExamAssessmentChapterQuestionPoolTool::class,
+        ExamAssessmentCreateQuestionPaperTool::class,
 
         // The leadership dashboard's own briefing: what needs the person today, which classes and departments need a look,
         // what changed. Read-only; ranked from the figures the dashboard shows.
