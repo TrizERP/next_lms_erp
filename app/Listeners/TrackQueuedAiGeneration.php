@@ -26,7 +26,7 @@ class TrackQueuedAiGeneration
         try {
             $job = $event->job;
 
-            if (! $job instanceof GenerateStudyDocumentJob && ! $job instanceof GenerateCoursePresentationJob) {
+            if (! $job instanceof GenerateStudyDocumentJob && ! $job instanceof GenerateCoursePresentationJob && ! $job instanceof \App\Jobs\GenerateChapterAssessmentJob) {
                 return;
             }
 

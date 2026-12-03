@@ -156,6 +156,14 @@ class TeachLearnAgentPipelineService
         }
 
         $targetChapterRecords = $targetChaptersQuery->orderBy('sort_order')->orderBy('chapter_name')->get();
+        // Standard, then Subject, then the chapter's own order: the order the work is lined up in, and so the order it is done in.
+        $standardOrder = DB::table('standard')->whereIn('id', $targetChapterRecords->pluck('standard_id')->unique()->all())->pluck('sort_order', 'id');
+        $targetChapterRecords = $targetChapterRecords->sortBy([
+            fn ($a, $b) => [(int) ($standardOrder[$a->standard_id] ?? $a->standard_id), (int) $a->standard_id] <=> [(int) ($standardOrder[$b->standard_id] ?? $b->standard_id), (int) $b->standard_id],
+            fn ($a, $b) => (int) $a->subject_id <=> (int) $b->subject_id,
+            fn ($a, $b) => (int) $a->sort_order <=> (int) $b->sort_order,
+            fn ($a, $b) => strcmp((string) $a->chapter_name, (string) $b->chapter_name),
+        ])->values();
 
         // Extract and synchronize standardIds and subjectIds from found chapters if not already specified
         if (empty($standardIds) && $targetChapterRecords->isNotEmpty()) {
@@ -554,6 +562,13 @@ class TeachLearnAgentPipelineService
                         $assessFound = null;
                     }
 
+                    // The Question Master is what counts: a chapter with a paper but fewer valid questions than its target (or a concept
+                    // with none) is not finished. It is listed as missing so the Assessment Agent generates ONLY the shortfall; the paper
+                    // already stored is kept (generateChapterAssessment reuses it), never written twice.
+                    if ($assessFound && app(\App\Services\Lms\ChapterQuestionBankFiller::class)->shortfall($subInstituteId, (int) $chapRecord->id)['needs']) {
+                        $assessFound = null;
+                    }
+
                     if ($assessFound) {
                         $chapExisting[] = [
                             'chapter_id' => (int) $chapRecord->id,
@@ -841,9 +856,27 @@ class TeachLearnAgentPipelineService
                     $mChapterId = (int) $mItem['chapter_id'];
                     $mResourceType = $mItem['resource_type'];
 
-                    // The assessment has its own generator below; routing it through the generic one stored
-                    // revision-notes content under the Assessment category.
+                    // The assessment has its own generator; routing it through the generic one stored revision-notes content under the
+                    // Assessment category. It is queued HERE, at its place in the chapter's sequence (after that chapter's documents), so the
+                    // tasks are lined up in the order they were listed: Standard, Subject, Chapter.
                     if (strcasecmp($mResourceType, 'Assessment') === 0) {
+                        if ($checkAssessment) {
+                            // A hundred questions are minutes of model calls, so it is a background job (the ai-docs pool), recorded like the
+                            // documents (queued, running, completed or failed, with times); see ChapterAssessmentRunner.
+                            app(\App\Services\Lms\ChapterAssessmentRunner::class)->start($this->contentAgentService, $subInstituteId, $mChapterId, $this->currentUserId(), $teachingApproach, $selectedTemplate);
+                            $pendingResources[] = [
+                                'kind' => 'document',
+                                'document_kind' => 'assessment',
+                                'chapter_id' => $mChapterId,
+                                'chapter_name' => $mItem['chapter_name'],
+                                'standard_id' => $mItem['standard_id'],
+                                'subject_id' => $mItem['subject_id'],
+                                'resource_type' => 'Assessment',
+                                'status' => 'generating',
+                                'message' => 'The chapter\'s Question Master is being brought up to its target; the Assessment is stored automatically once it is complete.',
+                            ];
+                            $assessmentResult = ['pending' => true];
+                        }
                         continue;
                     }
 
@@ -907,47 +940,6 @@ class TeachLearnAgentPipelineService
                     }
                 }
 
-                // Assessment: only for chapters where the audit found none.
-                if ($checkAssessment) {
-                    foreach ($missingContentAll as $mItem) {
-                        if (strcasecmp($mItem['resource_type'], 'Assessment') !== 0) {
-                            continue;
-                        }
-                        // The paper is written by the model (about half a minute), which is more than a gateway waits for the
-                        // Start Agents answer. So it is written right AFTER the response is sent, needing no queue worker, and the
-                        // screen follows it through resource-status until it is stored or failed, like the study documents.
-                        $aChapterId = (int) $mItem['chapter_id'];
-                        $failKey = self::assessmentFailureKey($subInstituteId, $aChapterId);
-                        \Illuminate\Support\Facades\Cache::forget($failKey);
-                        $svc = $this->contentAgentService;
-                        $aApproach = $teachingApproach;
-                        $aTemplate = $selectedTemplate;
-                        $aImages = $selectedImages;
-                        app()->terminating(function () use ($svc, $subInstituteId, $aChapterId, $aApproach, $aTemplate, $aImages, $failKey) {
-                            try {
-                                $res = $svc->generateChapterAssessment($subInstituteId, $aChapterId, $aApproach, $aTemplate, $aImages);
-                                if (empty($res['success'])) {
-                                    \Illuminate\Support\Facades\Cache::put($failKey, (string) ($res['message'] ?? $res['error'] ?? 'The assessment could not be generated.'), 3600);
-                                }
-                            } catch (Throwable $assEx) {
-                                Log::error("Failed to generate assessment for chapter {$aChapterId}: " . $assEx->getMessage());
-                                \Illuminate\Support\Facades\Cache::put($failKey, $assEx->getMessage(), 3600);
-                            }
-                        });
-                        $pendingResources[] = [
-                            'kind' => 'document',
-                            'document_kind' => 'assessment',
-                            'chapter_id' => $aChapterId,
-                            'chapter_name' => $mItem['chapter_name'],
-                            'standard_id' => $mItem['standard_id'],
-                            'subject_id' => $mItem['subject_id'],
-                            'resource_type' => 'Assessment',
-                            'status' => 'generating',
-                            'message' => 'Being written for this chapter; it is stored automatically as an Assessment.',
-                        ];
-                        $assessmentResult = ['pending' => true];
-                    }
-                }
             }
 
             // Never report a passed gate when generation was needed but nothing was stored.
@@ -1323,7 +1315,7 @@ class TeachLearnAgentPipelineService
     /** Cache key of the last reason an Assessment run failed for a chapter, read by resource-status. */
     public static function assessmentFailureKey(int $subInstituteId, int $chapterId): string
     {
-        return "teach_learn_assessment_failure_{$subInstituteId}_{$chapterId}";
+        return \App\Services\Lms\ChapterAssessmentRunner::failureKey($subInstituteId, $chapterId);
     }
 
     /** True for a stored Assessment this agent wrote as the old generic template (our source, no current version marker). */

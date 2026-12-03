@@ -94,6 +94,12 @@ class GenerateStudyDocumentJob implements ShouldQueue, ShouldBeUnique
         return "study-document:{$this->tenant}:{$this->chapterId}:{$this->kind}";
     }
 
+    /** One generation task of a school at a time, in the order they were queued, however many workers there are (see OneAfterAnother). */
+    public function middleware(): array
+    {
+        return [new \App\Jobs\Middleware\OneAfterAnother($this->tenant, self::heartbeatKey($this->tenant, $this->chapterId, $this->kind))];
+    }
+
     /** Delays before attempt 2, 3, ... when the job throws (the worker applies them); explicit retries use the same numbers. */
     public function backoff(): array
     {
