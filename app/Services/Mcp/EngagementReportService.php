@@ -146,6 +146,7 @@ class EngagementReportService
                 'window_days' => $daysBack,
                 'threshold_percent' => $threshold,
                 'students' => [],
+                'total_scanned' => 0,
                 'note' => 'No attendance recorded in this window for the given filters.',
             ];
         }
@@ -189,6 +190,7 @@ class EngagementReportService
             'threshold_percent' => $threshold,
             'students' => array_slice($flagged, 0, $limit),
             'total_flagged' => count($flagged),
+            'total_scanned' => count($studentIds),
         ];
     }
 

@@ -23,8 +23,8 @@ namespace App\Domain\AI\Fees;
  * │  Fee status explanation  │  FeesPromptService + KB (status explain)│
  * │  Collection workflow     │  FeesPromptService (collectionPrompt)  │
  * │  Fee policy/rule Q       │  FeesKnowledgeBaseService              │
- * │  Fee collection report   │  FeesRecommendationService + MCP       │
- * │  Recommendation          │  FeesRecommendationService             │
+ * │  Fee collection report   │  FeesPromptService (report) + MCP      │
+ * │  Recommendation          │  FeesNextBestActionResolver            │
  * │  Fee data query          │  FeesAgent via fees.getPending MCP     │
  * │  Collect/modify fee      │  FeesGuardrailService + Workflow       │
  * └─────────────────────────┴─────────────────────────────────────────┘

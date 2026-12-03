@@ -51,6 +51,7 @@ use App\Domain\Workflow\Steps\GenerateStepHandler;
 use App\Domain\Workflow\Steps\MeasureStepHandler;
 use App\Domain\Workflow\Steps\NotifyStepHandler;
 use App\Services\Neo4jService;
+use App\Services\PAL\ContextGraph\ContextGraphResolver;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
@@ -132,6 +133,46 @@ class AiServiceProvider extends ServiceProvider
 
             return new GraphQueryService($app->make(OntologyRegistry::class), $neo4j);
         });
+
+        // Same "nullable-with-default resolves to null unless explicitly
+        // bound" trap as GraphQueryService above — without this,
+        // ExamAssessmentRecommendationIntelligenceController's Graph
+        // Reasoning Intelligence capability would silently report "no
+        // Neo4j connection" even when Neo4j is reachable.
+        $this->app->singleton(
+            \App\Domain\KnowledgeGraph\ExamAssessment\ExamAssessmentGraphReasoningEngine::class,
+            function ($app) {
+                $neo4j = null;
+
+                try {
+                    $neo4j = $app->make(Neo4jService::class);
+                } catch (Throwable) {
+                    $neo4j = null;
+                }
+
+                return new \App\Domain\KnowledgeGraph\ExamAssessment\ExamAssessmentGraphReasoningEngine(
+                    $app->make(GraphQueryService::class),
+                    $app->make(OntologyRegistry::class),
+                    $neo4j
+                );
+            }
+        );
+
+        // Same trap, same fix — see the comment above.
+        $this->app->singleton(
+            \App\Domain\KnowledgeGraph\CurriculumPlanning\CurriculumPlanningGraphReasoningEngine::class,
+            function ($app) {
+                $neo4j = null;
+
+                try {
+                    $neo4j = $app->make(Neo4jService::class);
+                } catch (Throwable) {
+                    $neo4j = null;
+                }
+
+                return new \App\Domain\KnowledgeGraph\CurriculumPlanning\CurriculumPlanningGraphReasoningEngine($neo4j);
+            }
+        );
 
         // Platform Services' Workflow (approval chains — platform_workflows /
         // WorkflowController) — NOT the same class as registerWorkflow()'s
@@ -338,7 +379,8 @@ class AiServiceProvider extends ServiceProvider
             $app->make(EvidenceStore::class),
             $app->make(CaseBuilder::class),
             $app->make(ExplanationBuilder::class),
-            $app->make(RecommendationDrafter::class)
+            $app->make(RecommendationDrafter::class),
+            $app->make(ContextGraphResolver::class)
         ));
     }
 
@@ -495,7 +537,8 @@ class AiServiceProvider extends ServiceProvider
                 // Third and last: reads the module's own bound tools when neither of the
                 // two above can route the question, so an unmapped question on a module
                 // page answers from that module's data instead of halting the turn.
-                $app->make(\App\Domain\AI\Lifecycle\Plan\ModuleReadPlanner::class)
+                $app->make(\App\Domain\AI\Lifecycle\Plan\ModuleReadPlanner::class),
+                $app->make(\App\Domain\AI\Conversation\DataAnswerAgent::class)
             )
         );
 
@@ -533,7 +576,8 @@ class AiServiceProvider extends ServiceProvider
                 $app->make(\App\Domain\AI\Conversation\GeneralAnswerService::class),
                 $app->make(\App\Domain\AI\Workspace\ModuleSuggestions::class),
                 $app->make(\App\Domain\AI\Conversation\FollowUpComposer::class),
-                $app->make(\App\Domain\AI\Conversation\ConversationalNarrator::class)
+                $app->make(\App\Domain\AI\Conversation\ConversationalNarrator::class),
+                $app->make(\App\Domain\AI\Conversation\DataAnswerAgent::class)
             )
         );
 

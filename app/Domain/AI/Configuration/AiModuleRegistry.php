@@ -272,6 +272,21 @@ final class AiModuleRegistry
             'gap' => null,
         ],
         [
+            'key' => 'image_library_review',
+            'label' => 'Image Library Picture Check',
+            'description' => 'Looks at a candidate library picture beside the topic it was found for and grades how well it would teach that topic, so teachers see the likely good pictures first. It never lists a picture by itself.',
+            'wired' => true,
+            'consumer' => 'App\Services\ImageLibrary\Review\PictureJudge',
+            // 2048, not less: the reply lists every label read off the picture, and a reasoning model spends output tokens thinking first.
+            // It also keeps the default model off the catalogue's first entry, whose ceiling is below this and which Google has retired.
+            'requires' => ['chat', 'json', 'vision'],
+            'min_output_tokens' => 2048,
+            'offered' => ['gemini', 'openai'],
+            'inherits' => null,
+            'runtime' => 'model',
+            'gap' => null,
+        ],
+        [
             'key' => 'content_embeddings',
             'label' => 'Content Embeddings',
             'description' => 'Vector embeddings that power content search and retrieval.',

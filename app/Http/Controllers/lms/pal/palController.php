@@ -29,6 +29,7 @@ use App\Services\OpenAIService;
 use App\Services\PAL\Integration\ConceptImageSearchService;
 use App\Services\PAL\Integration\JourneyImageService;
 use App\Services\PAL\Integration\PedagogySuggestedContentService;
+use App\Services\PAL\Integration\PedagogySuggestedContentExplainer;
 use App\Services\PAL\Runtime\BktEngine;
 use App\Services\PAL\Intelligence\MisconceptionIntelligenceEngine;
 use Illuminate\Support\Facades\Schema;
@@ -2280,6 +2281,28 @@ public function incrementContentVisit(Request $request)
         }
 
         return is_mobile($type, 'lms/pal/suggested_content', $result, 'view');
+    }
+
+    public function getPedagogySuggestedContentExplanation(Request $request, PedagogySuggestedContentExplainer $explainer)
+    {
+        $ctx = $this->resolveAuthorizedContext($request);
+
+        $result = $explainer->explain(
+            (int) $ctx['student_id'],
+            (int) $ctx['sub_institute_id'],
+            $request->filled('chapter_id') ? (int) $request->input('chapter_id') : null,
+            $request->filled('audit_log_id') ? (int) $request->input('audit_log_id') : null
+        );
+
+        return response()->json([
+            'status_code' => 1,
+            'status' => 1,
+            'explanation_status' => $result['status'],
+            'explanation' => $result['explanation'],
+            'message' => $result['message'],
+            'evidence' => $result['evidence'],
+            'audit_log_id' => $result['audit_log_id'],
+        ]);
     }
 
      public function getSuggestedContent(Request $request)

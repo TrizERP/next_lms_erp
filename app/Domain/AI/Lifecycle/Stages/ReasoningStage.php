@@ -12,7 +12,9 @@ use App\Domain\AI\Lifecycle\StageKey;
 use App\Domain\AI\Lifecycle\StageOutcome;
 use App\Domain\AI\Lifecycle\Support\CaseResolver;
 use App\Domain\AI\Lifecycle\Support\ChannelHealthAnswer;
+use App\Domain\AI\Lifecycle\Support\DashboardBriefingAnswer;
 use App\Domain\AI\Lifecycle\Support\ExamQuestionHelpAnswer;
+use App\Domain\AI\Lifecycle\Support\ModuleBriefingAnswer;
 use App\Domain\AI\Lifecycle\Support\ParentMessageAnswer;
 use App\Domain\AI\Lifecycle\Support\RiskScanLimit;
 use App\Domain\AI\Lifecycle\Support\SelectionAnswerComposer;
@@ -77,6 +79,16 @@ class ReasoningStage implements LifecycleStage
 
     public function run(StageContext $context): StageOutcome
     {
+        // "What needs me today?" on a leadership dashboard: ranked from the dashboard's own figures, never by a model.
+        if ($context->plan?->route === 'dashboard_briefing_flow') {
+            return app(DashboardBriefingAnswer::class)->compose($context);
+        }
+
+        // A module page's own suggested question (hostel occupancy, a class-wise result, a teacher double-booked).
+        if ($context->plan?->route === 'module_briefing_flow') {
+            return app(ModuleBriefingAnswer::class)->compose($context);
+        }
+
         // A multi-turn task owns the answer while it is in flight.
         $admissions = $context->get('admissions_flow');
 

@@ -2,6 +2,7 @@
 
 namespace Tests\Unit;
 
+use App\Domain\AI\Conversation\Intent;
 use App\Domain\AI\Lifecycle\Flows\FeesStudentDetailFlow;
 use PHPUnit\Framework\TestCase;
 
@@ -143,5 +144,72 @@ class FeesStudentDetailFlowTest extends TestCase
         $this->assertArrayNotHasKey("student_ids", FeesStudentDetailFlow::listTarget("Show students with pending fees", []) ?? []);
         // A list of classes is not a list of students.
         $this->assertNull(FeesStudentDetailFlow::listTarget("Now show the details of these students.", $this->classMemory()) === null ? null : (FeesStudentDetailFlow::listTarget("Now show the details of these students.", $this->classMemory())["student_ids"] ?? null));
+    }
+
+    private function intentWithRememberedStudent(int $id): Intent
+    {
+        // The conversation store fills `student_id` from the thread and records that it did so in resolvedFrom.
+        return new Intent('fees_pending', 'Pending fees', 0.9, ['student_id' => $id], [], ['student_id' => $id]);
+    }
+
+    public function test_a_student_left_open_by_the_thread_does_not_turn_an_institute_wide_question_into_that_student(): void
+    {
+        $intent = $this->intentWithRememberedStudent(97382);
+
+        foreach ([
+            'Which students currently have pending or unpaid fees?',
+            'Summarise fee collection for the current period.',
+            'How many students owe fees this term?',
+            'Show the fee summary for all classes',
+        ] as $sentence) {
+            $this->assertNull(FeesStudentDetailFlow::target($sentence, $intent), $sentence);
+        }
+    }
+
+    public function test_a_follow_up_that_points_back_keeps_the_remembered_student(): void
+    {
+        $intent = $this->intentWithRememberedStudent(97382);
+
+        foreach (['How much does he owe?', 'show their fee details', 'what is this student behind on?'] as $sentence) {
+            $this->assertSame(['id' => 97382], FeesStudentDetailFlow::target($sentence, $intent), $sentence);
+        }
+    }
+
+    public function test_a_student_the_sentence_itself_names_always_wins(): void
+    {
+        $intent = $this->intentWithRememberedStudent(97382);
+
+        $this->assertSame(['id' => 42], FeesStudentDetailFlow::target('Which students are like student 42?', $intent));
+    }
+
+    public function test_a_class_named_in_the_question_is_kept_when_no_earlier_answer_listed_it(): void
+    {
+        foreach ([
+            'on standard 9 which students have pending fees?' => '9',
+            'which students in class 10 owe fees' => '10',
+            'students with unpaid fees in grade VI' => 'VI',
+            'who owes the most in std 7' => '7',
+        ] as $sentence => $token) {
+            $target = FeesStudentDetailFlow::listTarget($sentence, []);
+
+            $this->assertNotNull($target, $sentence);
+            $this->assertNull($target['standard_id'], $sentence);
+            $this->assertSame($token, $target['standard_name'] ?? null, $sentence);
+        }
+    }
+
+    public function test_words_after_class_that_are_not_class_names_are_ignored(): void
+    {
+        $target = FeesStudentDetailFlow::listTarget('which students owe fees to the class teacher', []);
+
+        $this->assertNotNull($target);
+        $this->assertArrayNotHasKey('standard_name', $target);
+    }
+
+    public function test_without_a_class_the_list_is_school_wide_as_before(): void
+    {
+        $target = FeesStudentDetailFlow::listTarget('Which students owe the most?', []);
+
+        $this->assertSame(['limit' => 10, 'standard_id' => null], $target);
     }
 }

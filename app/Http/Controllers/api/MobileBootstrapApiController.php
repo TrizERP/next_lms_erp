@@ -95,6 +95,8 @@ class MobileBootstrapApiController extends Controller
                 // Native app screens granted in Roles & Access -> Mobile app, plus a fingerprint the app
                 // compares on resume so a change made by an admin reaches an open app.
                 'app_modules' => \App\Services\Access\MobileAppModules::sectionsFor($instituteId, $profileId, $profileName),
+                // Which granted screens lead the home's Quick actions (empty = the first seven in menu order).
+                'quick_keys' => \App\Services\Access\MobileAppModules::quickKeysFor($instituteId, $profileId, $profileName),
                 'rights_version' => \App\Services\Access\MobileAppModules::versionFor($instituteId, $profileId),
             ],
         ]);

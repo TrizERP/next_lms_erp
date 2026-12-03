@@ -177,7 +177,9 @@ class RoleDashboardApiController extends Controller
             ->selectRaw("DATE(attendance_date) as day, SUM(CASE WHEN attendance_code = 'P' THEN 1 ELSE 0 END) as present, SUM(CASE WHEN attendance_code = 'A' THEN 1 ELSE 0 END) as absent")
             ->where('sub_institute_id', $subInstituteId)
             ->where('syear', $syear)
-            ->whereDate('attendance_date', '>=', $startDate)
+            // A plain comparison: the column is a DATE, and wrapping it in DATE() (whereDate) stopped the index on
+            // attendance_date being used, which made this one query take seconds on a school's attendance history.
+            ->where('attendance_date', '>=', $startDate)
             ->groupBy('day')
             ->get()
             ->keyBy('day');

@@ -3,6 +3,9 @@
 namespace App\Http\Controllers\api;
 
 use App\Http\Controllers\Controller;
+use App\Services\Dashboards\CallerRole;
+use App\Services\Dashboards\ModuleRoleLens;
+use App\Services\Admissions\AdmissionsDashboardInsights;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -31,6 +34,29 @@ use Illuminate\Support\Facades\DB;
  */
 class AdmissionsDashboardApiController extends Controller
 {
+    /**
+     * What the Admissions dashboard says needs the admissions desk, how enquiries become registrations and where they come from. School, year and role come from the login, never from the request. Leadership and the module's own desk get names and
+     * the step to take; the board gets totals and "ask", with no student or family named.
+     */
+    public function insights(Request $request): JsonResponse
+    {
+        $caller = CallerRole::fromSession();
+
+        if ($caller === null) {
+            return response()->json(['status' => '0', 'message' => 'Sign in as staff with a school selected to see this dashboard.'], 403);
+        }
+
+        $context = $caller['context'];
+        $payload = app(AdmissionsDashboardInsights::class)->build((string) $context->selectedInstituteId, (string) $context->academicYear);
+
+        if (isset($payload['attention'])) {
+            $lens = ModuleRoleLens::lens('admissions', $caller['role']);
+            $payload['attention'] = ModuleRoleLens::apply(['kpis' => [], 'attention' => $payload['attention'], 'lists' => []], $lens)['attention'];
+        }
+
+        return response()->json(CallerRole::shape(['status' => '1', 'message' => 'Success'] + $payload, 'admissions', ['overdue_followups']));
+    }
+
     public function summary(Request $request): JsonResponse
     {
         $validated = $request->validate([
@@ -86,7 +112,7 @@ class AdmissionsDashboardApiController extends Controller
             ->limit(8)
             ->get();
 
-        return response()->json([
+        return response()->json(CallerRole::shape([
             'status' => '1',
             'message' => 'Success',
             'context' => [
@@ -103,6 +129,6 @@ class AdmissionsDashboardApiController extends Controller
             'registrations_by_status' => $registrationsByStatus,
             'enquiries_by_standard' => $enquiriesByStandard,
             'recent_enquiries' => $recentEnquiries,
-        ]);
+        ], 'admissions', ['recent_enquiries']));
     }
 }

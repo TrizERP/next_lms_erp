@@ -56,7 +56,7 @@ class ExplanationBuilder
             'audience' => $audience,
         ];
 
-        $report = $this->governance->validateExplanation($draft, $context, $subjectEntityKey, $subjectId);
+        $report = $this->governance->validateExplanation($draft, $context, $subjectEntityKey, $subjectId, $usedKnowledgeGraph);
 
         $id = $this->persist($caseId, $draft, $report, $context, false, null, null);
 

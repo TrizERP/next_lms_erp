@@ -3,6 +3,9 @@
 namespace App\Http\Controllers\api;
 
 use App\Http\Controllers\Controller;
+use App\Services\Dashboards\CallerRole;
+use App\Services\Dashboards\ModuleRoleLens;
+use App\Services\Library\LibraryDashboardInsights;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -25,6 +28,32 @@ use Illuminate\Support\Facades\DB;
  */
 class LibraryDashboardApiController extends Controller
 {
+    /**
+     * What the Library dashboard says needs the librarian, how borrowing is going, how late the overdue books are and which
+     * titles are read most. School, year and role come from the login, never from the request.
+     *
+     * The same register the summary and the assistant's `library.circulation` read, so the numbers agree. Leadership and the
+     * librarian get names and the step to take; the board gets totals and "ask the librarian", with no student named.
+     */
+    public function insights(Request $request): JsonResponse
+    {
+        $caller = CallerRole::fromSession();
+
+        if ($caller === null) {
+            return response()->json(['status' => '0', 'message' => 'Sign in as staff with a school selected to see this dashboard.'], 403);
+        }
+
+        $context = $caller['context'];
+        $payload = app(LibraryDashboardInsights::class)->build((string) $context->selectedInstituteId, (string) $context->academicYear);
+
+        if (isset($payload['attention'])) {
+            $lens = ModuleRoleLens::lens('library', $caller['role']);
+            $payload['attention'] = ModuleRoleLens::apply(['kpis' => [], 'attention' => $payload['attention'], 'lists' => []], $lens)['attention'];
+        }
+
+        return response()->json(CallerRole::shape(['status' => '1', 'message' => 'Success'] + $payload, 'library', ['overdue_books']));
+    }
+
     public function summary(Request $request): JsonResponse
     {
         $validated = $request->validate([
@@ -79,7 +108,7 @@ class LibraryDashboardApiController extends Controller
             ->limit(8)
             ->get();
 
-        return response()->json([
+        return response()->json(CallerRole::shape([
             'status' => '1',
             'message' => 'Success',
             'context' => [
@@ -95,6 +124,6 @@ class LibraryDashboardApiController extends Controller
             ],
             'items_by_material_type' => $byMaterialType,
             'recent_issues' => $recentIssues,
-        ]);
+        ], 'library', ['recent_issues']));
     }
 }

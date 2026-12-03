@@ -47,6 +47,22 @@ class ApiQuestionPaperController extends Controller
             }
         }
 
+        // A paper has no chapter column of its own; its chapters are those of the questions it lists in question_ids.
+        // This only narrows a result set the caller's own scope (tenant, year, teacher timetable) already produced.
+        $chapterIds = array_values(array_filter(
+            array_map('intval', (array) $request->input('chapter_id', [])),
+            fn ($id) => $id > 0
+        ));
+
+        if (!empty($chapterIds)) {
+            $query->whereExists(function ($sub) use ($chapterIds) {
+                $sub->select(DB::raw(1))
+                    ->from('lms_question_master as lqm')
+                    ->whereRaw("FIND_IN_SET(lqm.id, REPLACE(question_paper.question_ids, ' ', '')) > 0")
+                    ->whereIn('lqm.chapter_id', $chapterIds);
+            });
+        }
+
         return $query;
     }
 
