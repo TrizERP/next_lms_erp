@@ -1,4 +1,13 @@
 <style>
+    @page {
+        size: A4 portrait;
+        margin: 14mm 12mm;
+    }
+    html, body, table, th, td, div, p, span, li, h1, h2, h3, strong, b {
+        font-family: 'Noto Sans Devanagari', 'Noto Sans Gujarati', 'Noto Sans', 'Nirmala UI', 'Mangal', 'Lohit Devanagari', 'FreeSans', 'DejaVu Sans', sans-serif;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+    }
     .dot {
         height: 13px;
         width: 13px;

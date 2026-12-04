@@ -319,6 +319,111 @@ class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisi
             'generationConfig' => $generation === [] ? null : $generation,
         ], static fn ($value) => $value !== null);
 
+        // Every active key, best first. A key that answers quota / rate limit / "rejected" hands over to the next one, so a
+        // generation carries on instead of stopping at the first exhausted key. With one key this is exactly the old behaviour.
+        $keys = $this->rotationKeys($key);
+        $lastError = null;
+        foreach ($keys as $i => $candidate) {
+            try {
+                return $this->chatWithKey($candidate, $model, $body, $timeout, $attempts);
+            } catch (AiProviderException $e) {
+                $more = $i < count($keys) - 1;
+                if (! $more || ! $this->shouldRotate($e)) {
+                    throw $e;
+                }
+                $this->coolKey($candidate, $e);
+                $lastError = $e;
+                \Illuminate\Support\Facades\Log::warning('Gemini key unavailable; switching to the next configured key.', [
+                    'status' => $e->status,
+                    'key_id' => $candidate['id'] ?? null,
+                    'next_key_id' => $keys[$i + 1]['id'] ?? null,
+                ]);
+            }
+        }
+
+        throw $lastError ?? new RuntimeException('No usable AI API key is configured.');
+    }
+
+    /**
+     * Keys to try, usable ones first: the key this client resolved, then the other active keys of the same provider. A key that
+     * recently answered quota / rate limit is tried last (it may have recovered), never dropped.
+     *
+     * @param array{api_key:string, id:mixed} $primary
+     * @return array<int, array{api_key:string, id:mixed}>
+     */
+    private function rotationKeys(array $primary): array
+    {
+        $all = [['api_key' => $primary['api_key'], 'id' => $primary['id'] ?? null]];
+
+        try {
+            $extra = app(ProviderKeyResolver::class)->resolveAll(
+                (string) config('ai.provider.gemini.api_type', 'gemini'),
+                $this->subInstituteId,
+                (string) env('GEMINI_API_KEYS', ''),
+            );
+        } catch (Throwable) {
+            $extra = [];
+        }
+
+        $seen = [$primary['api_key'] => true];
+        foreach ($extra as $k) {
+            if (! isset($seen[$k['api_key']])) {
+                $seen[$k['api_key']] = true;
+                $all[] = ['api_key' => $k['api_key'], 'id' => $k['id'] ?? null];
+            }
+        }
+
+        $ready = [];
+        $cooling = [];
+        foreach ($all as $k) {
+            if (self::keyIsCooling($k)) {
+                $cooling[] = $k;
+            } else {
+                $ready[] = $k;
+            }
+        }
+
+        return array_merge($ready, $cooling);
+    }
+
+    /** Only failures another key could fix: quota / rate limit (429) and a refused key (401/403, or Google's 400 API_KEY_INVALID). */
+    private function shouldRotate(AiProviderException $e): bool
+    {
+        return in_array($e->status, [429, 401, 403], true)
+            || ($e->status === 400 && (str_contains($e->getMessage(), 'API_KEY_INVALID') || str_contains($e->getMessage(), 'API key not valid')));
+    }
+
+    private static function coolKeyName(array $key): string
+    {
+        return 'gemini:key-cooling:' . substr(sha1((string) $key['api_key']), 0, 16);
+    }
+
+    private static function keyIsCooling(array $key): bool
+    {
+        try {
+            return (bool) \Illuminate\Support\Facades\Cache::get(self::coolKeyName($key), false);
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    /** Park a key that just failed so the next calls start on a healthy one: a minute for a rate limit, longer for a refused or spent key. */
+    private function coolKey(array $key, AiProviderException $e): void
+    {
+        $perMinute = $e->status === 429 && ($e->quotaMetric === null || str_contains($e->quotaMetric, 'PerMinute'));
+        try {
+            \Illuminate\Support\Facades\Cache::put(self::coolKeyName($key), 1, $perMinute ? now()->addSeconds(75) : now()->addMinutes(30));
+        } catch (Throwable) {
+        }
+    }
+
+    /**
+     * One chat request against ONE key, with the retry and sibling-model rules; throws AiProviderException when the key cannot answer.
+     *
+     * @param array{api_key:string, id:mixed} $key
+     */
+    private function chatWithKey(array $key, ?string $model, array $body, ?int $timeout, ?int $attempts): ?string
+    {
         $response = Http::withHeaders([
             // Header rather than ?key= so the credential stays out of access logs
             // and any URL the exception message might carry.
@@ -476,10 +581,10 @@ class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisi
         return $out;
     }
 
-    private function spentKey(string $model): string
+    private function spentKey(string $model, ?array $key = null): string
     {
         // Tied to the key as well as the model: a different key has its own quota, so changing the key lifts the mark at once.
-        $key = $this->resolveApiKey();
+        $key ??= $this->resolveApiKey();
 
         return 'gemini:daily-spent:' . sha1($model . '|' . (string) $this->subInstituteId . '|' . (string) ($key['id'] ?? '') . '|' . substr(sha1((string) ($key['api_key'] ?? '')), 0, 12));
     }

@@ -13,6 +13,9 @@ use App\Http\Controllers\AI\FeesGraphReasoningController;
 use App\Http\Controllers\AI\FeesGraphRecommendationController;
 use App\Http\Controllers\AI\FeesNextBestActionController;
 use App\Http\Controllers\AI\FeesPredictiveInsightController;
+use App\Http\Controllers\AI\CurriculumPlanningRecommendationIntelligenceController;
+use App\Http\Controllers\AI\EngagementRecommendationIntelligenceController;
+use App\Http\Controllers\AI\ExamAssessmentRecommendationIntelligenceController;
 use App\Http\Controllers\AI\FeesRecommendationIntelligenceController;
 use App\Http\Controllers\AI\GenerationController;
 use App\Http\Controllers\AI\GraphBrowserController;
@@ -330,6 +333,20 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
             Route::post('/agents/{agent}/run', [AgentController::class, 'run'])->where('agent', '[a-z0-9_\-]+');
 
             /*
+            | Centralized AI Orchestration (Master Agent, Central Registry, Neo4j, DAG execution).
+            */
+            Route::prefix('orchestration')->group(function () {
+                Route::get('/agents', [\App\Http\Controllers\AI\OrchestrationController::class, 'agents']);
+                Route::post('/plan', [\App\Http\Controllers\AI\OrchestrationController::class, 'plan']);
+                Route::post('/execute', [\App\Http\Controllers\AI\OrchestrationController::class, 'execute']);
+                Route::post('/stream', [\App\Http\Controllers\AI\OrchestrationController::class, 'stream']);
+                Route::get('/runs', [\App\Http\Controllers\AI\OrchestrationController::class, 'runs']);
+                Route::get('/runs/{runReference}', [\App\Http\Controllers\AI\OrchestrationController::class, 'show'])
+                    ->where('runReference', '[A-Za-z0-9_\-]+');
+                Route::post('/graph/sync', [\App\Http\Controllers\AI\OrchestrationController::class, 'syncGraph']);
+            });
+
+            /*
             | Teach/Learn Course Catalogue Reader Agent - Web Interface Management
             | Start, stop, interval configuration, and continuous loop state without CLI.
             */
@@ -340,6 +357,9 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
                 Route::post('run-now', [\App\Http\Controllers\AI\ExamAssessmentAgentController::class, 'runNow']);
                 Route::post('interval', [\App\Http\Controllers\AI\ExamAssessmentAgentController::class, 'setInterval']);
                 Route::post('pipeline', [\App\Http\Controllers\AI\ExamAssessmentAgentController::class, 'pipeline']);
+                Route::get('question-paper/pool', [\App\Http\Controllers\AI\ExamAssessmentAgentController::class, 'questionPaperPool']);
+                Route::get('question-paper/runs', [\App\Http\Controllers\AI\ExamAssessmentAgentController::class, 'questionPaperRuns']);
+                Route::post('question-paper', [\App\Http\Controllers\AI\ExamAssessmentAgentController::class, 'questionPaper']);
                 Route::get('eso', [\App\Http\Controllers\AI\ExamAssessmentAgentController::class, 'eso']);
                 Route::get('history', [\App\Http\Controllers\AI\ExamAssessmentAgentController::class, 'history']);
             });
@@ -426,7 +446,7 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
             | Read / analyse / draft only. start/stop switch the continuous automation on and off; there
             | is deliberately no route that executes, sends or writes a business record.
             */
-            foreach (['users', 'attendance', 'fees-flow', 'exam-flow', 'timetable', 'admission-flow', 'transport-flow', 'inventory-flow'] as $pipelineModule) {
+            foreach (['users', 'attendance', 'fees-flow', 'exam-flow', 'exam-assessment-flow', 'timetable', 'admission-flow', 'transport-flow', 'inventory-flow'] as $pipelineModule) {
                 Route::prefix($pipelineModule . '/agent')->group(function () use ($pipelineModule) {
                     Route::get('state', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'state'])->defaults('module', $pipelineModule);
                     Route::get('eso', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'eso'])->defaults('module', $pipelineModule);
@@ -437,6 +457,13 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
                     Route::get('run', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'run'])->defaults('module', $pipelineModule);
                     Route::get('history', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'history'])->defaults('module', $pipelineModule);
                     Route::post('pipeline', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'pipeline'])->defaults('module', $pipelineModule);
+                    if ($pipelineModule === 'exam-assessment-flow') {
+                        // The chapter queue: runs on the server (worker / scheduler), so it carries on with no page open.
+                        Route::get('queue', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'queueState'])->defaults('module', $pipelineModule);
+                        Route::post('queue/start', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'queueStart'])->defaults('module', $pipelineModule);
+                        Route::post('queue/stop', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'queueStop'])->defaults('module', $pipelineModule);
+                        Route::post('queue/approve', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'queueApprove'])->defaults('module', $pipelineModule);
+                    }
                     if (in_array($pipelineModule, ['admission-flow', 'transport-flow', 'inventory-flow'], true)) {
                         // The action ledger: read it, and let an administrator approve or reject a pending action.
                         Route::get('actions', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'actions'])->defaults('module', $pipelineModule);
@@ -537,6 +564,38 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
             | PalRecommendationIntelligenceController.
             */
             Route::get('/pal/recommendation-intelligence', [PalRecommendationIntelligenceController::class, 'index']);
+
+            /*
+            | Exam & Assessment — the five-capability aggregator, same shape
+            | as PalRecommendationIntelligenceController /
+            | FeesRecommendationIntelligenceController. Ties the governed
+            | exam_assessment_low_score signal, its Neo4j Assessment/
+            | Question/Chapter/Concept coverage, and
+            | ExamAssessmentNextBestActionResolver's ranked recommendation
+            | into one payload for the Exam & Assessment Recommendation
+            | panel. See ExamAssessmentRecommendationIntelligenceController.
+            */
+            Route::get('/exam-assessment/recommendation-intelligence', [ExamAssessmentRecommendationIntelligenceController::class, 'index']);
+
+            /*
+            | Curriculum Planning — the five-capability aggregator, same
+            | shape as the other four. Ties the real Curriculum->Unit->
+            | Chapter Neo4j chain, behind-schedule-standard SQL
+            | correlations, and CurriculumPlanningNextBestActionResolver's
+            | ranked recommendation into one payload. See
+            | CurriculumPlanningRecommendationIntelligenceController.
+            */
+            Route::get('/curriculum-planning/recommendation-intelligence', [CurriculumPlanningRecommendationIntelligenceController::class, 'index']);
+
+            /*
+            | Engagement — the five-capability aggregator. graph_reasoning
+            | is unconditionally unavailable here (no usable Engagement
+            | graph substrate exists — see EngagementGraphReasoningEngine).
+            | Ties real attendance/homework SQL correlations and the
+            | pipeline's own flagged-student findings into one payload. See
+            | EngagementRecommendationIntelligenceController.
+            */
+            Route::get('/engagement/recommendation-intelligence', [EngagementRecommendationIntelligenceController::class, 'index']);
 
             /*
             | Fees — Graph Reasoning capability (multi-hop/transitive

@@ -26,6 +26,7 @@ class AiModulePipelineTickCommand extends Command
         app(AttendanceAgentPipelineService::class)->tickActive();
         app(\App\Services\AI\Fees\FeesSequencePipeline::class)->tickActive();
         app(\App\Services\AI\Exam\ExamSequencePipeline::class)->tickActive();
+        app(\App\Services\AI\ExamAssessment\ExamAssessmentSequencePipeline::class)->tickActive();
         app(\App\Services\AI\Timetable\TimetableSequencePipeline::class)->tickActive();
         app(\App\Services\AI\Admission\AdmissionSequencePipeline::class)->tickActive();
         app(\App\Services\AI\Transport\TransportSequencePipeline::class)->tickActive();

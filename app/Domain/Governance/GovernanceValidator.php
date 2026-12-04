@@ -69,13 +69,15 @@ class GovernanceValidator
         array $draft,
         McpRequestContext $context,
         ?string $subjectEntityKey = null,
-        int|string|null $subjectId = null
+        int|string|null $subjectId = null,
+        bool $requireGraphEvidence = false
     ): GovernanceReport {
         return $this->explainVerb->validate(
             $draft,
             $context->selectedInstituteId,
             $subjectEntityKey,
-            $subjectId
+            $subjectId,
+            $requireGraphEvidence
         );
     }
 

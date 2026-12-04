@@ -47,7 +47,7 @@ class RoleWorkspaceApiController extends Controller
     ];
 
     /** Roles that may open the fees panel (school-wide money figures). */
-    private const FEES_ROLES = ['admin', 'assistant_admin', 'principal', 'vice_principal', 'trustee', 'clerk', 'assistant_clerk'];
+    public const FEES_ROLES = ['admin', 'assistant_admin', 'principal', 'vice_principal', 'trustee', 'clerk', 'assistant_clerk'];
 
     /** Roles that may look a student up by name (class and a parent's number come back). */
     private const FIND_ROLES = ['admin', 'assistant_admin', 'principal', 'vice_principal', 'counsellor', 'clerk', 'assistant_clerk'];
@@ -253,6 +253,85 @@ class RoleWorkspaceApiController extends Controller
         } catch (\Throwable $e) {
             return null;
         }
+    }
+
+    /** The figures the assistant's briefing is worked out from. Every one is a widget the leadership dashboards already show. */
+    public const BRIEFING_WIDGETS = [
+        'signals', 'attendance_today', 'attendance_trend', 'class_attendance', 'chronic_absentees', 'substitutes_needed',
+        'pending_approvals', 'followups_due', 'parent_msg_age', 'task_aging', 'complaints', 'homework_rate',
+        'fees_period', 'admissions_period',
+        // The board's.
+        'health', 'year_compare', 'decisions_for_me', 'management_delivery', 'fees_month',
+    ];
+
+    /**
+     * Today's figures for the assistant, without a web session: the assistant runs on the API token, so the school, year
+     * and person come from the caller. Only widgets this role is given are computed, by the same code as the dashboard,
+     * and one that cannot be worked out is null ("no data", never a made-up zero).
+     *
+     * @return array<string, mixed>
+     */
+    public function briefing(string $role, int $tenant, $syear, int $userId, ?array $only = null): array
+    {
+        $this->tenant = $tenant;
+        $this->syear = $syear;
+        $this->userId = $userId;
+        $this->today = Carbon::today()->toDateString();
+        $this->period = 'today';
+        $this->role = $role;
+        $this->standardId = 0;
+        $this->pairs = null;
+
+        $own = array_merge(self::widgetsFor($role), \App\Services\Mcp\RoleBriefings::BRIEFING_ONLY);
+        $out = [];
+        foreach ($only ?? self::BRIEFING_WIDGETS as $widget) {
+            if (! in_array($widget, $own, true) || ! method_exists($this, 'w_'.$widget)) {
+                continue;
+            }
+            try {
+                $out[$widget] = $this->{'w_'.$widget}();
+            } catch (\Throwable $e) {
+                $out[$widget] = null;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Requisitions still waiting for a decision, longest waiting first. Asked for by the store keeper's assistant only.
+     * `inventory_requisition_details.requisition_status` 1 is "pending" (see w_requisitions).
+     */
+    private function w_requisitions_waiting(): array
+    {
+        $q = DB::table('inventory_requisition_details')->where('sub_institute_id', $this->tenant)->where('syear', $this->syear)->where('requisition_status', 1);
+
+        return [
+            'total' => (int) (clone $q)->distinct()->count('requisition_no'),
+            'items' => (clone $q)->selectRaw('requisition_no, MIN(requisition_date) as d, COUNT(*) as items')->groupBy('requisition_no')->orderBy('d')->limit(6)->get()
+                ->map(fn ($r) => ['number' => (string) $r->requisition_no, 'date' => $r->d ? substr((string) $r->d, 0, 10) : null, 'items' => (int) $r->items, 'days' => $r->d ? (int) Carbon::parse($r->d)->diffInDays(Carbon::today()) : 0])->all(),
+        ];
+    }
+
+    /**
+     * Exams held in the last 90 days with no marks entered under the same exam title and class. A prompt to check, not an
+     * audit: a schedule titled differently from the marks entered under it will show here even though marks exist.
+     */
+    private function w_marks_pending(): array
+    {
+        $days = 90;
+        $rows = DB::table('exam_schedule as e')->leftJoin('standard as s', 's.id', '=', 'e.standard_id')
+            ->where('e.sub_institute_id', $this->tenant)->whereDate('e.date_', '<', $this->today)->whereDate('e.date_', '>=', Carbon::today()->subDays($days)->toDateString())
+            ->selectRaw('e.id, e.title, e.date_, s.name as standard_name')->orderBy('e.date_')->limit(60)->get();
+
+        $entered = DB::table('result_marks')->where('sub_institute_id', $this->tenant)->selectRaw('LOWER(TRIM(exam_title)) as t, standard_name')->distinct()->get()
+            ->map(fn ($r) => $r->t.'|'.$r->standard_name)->flip();
+
+        $items = $rows->filter(fn ($r) => ! isset($entered[mb_strtolower(trim((string) $r->title)).'|'.$r->standard_name]))
+            ->map(fn ($r) => ['title' => (string) $r->title, 'class_name' => (string) $r->standard_name, 'date' => substr((string) $r->date_, 0, 10), 'days' => (int) Carbon::parse($r->date_)->diffInDays(Carbon::today())])
+            ->values();
+
+        return ['days' => $days, 'held' => $rows->count(), 'total' => $items->count(), 'items' => $items->take(8)->all()];
     }
 
     /** A request for the existing Fees controllers. They read the session off the request, so it must carry the live one. */

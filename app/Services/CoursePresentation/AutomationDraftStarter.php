@@ -87,7 +87,9 @@ class AutomationDraftStarter
         $status = $runs->request($chapterId, $tenant, $userId, $method, $format, ['auto_store' => true, 'profile' => $profile ?: 'Teacher']);
         $job = new GenerateCoursePresentationJob($chapterId, $tenant, $status['run']);
         // A queue worker runs it when there is one; with the synchronous driver it runs right after the response, as for Create.
-        config('queue.default') === 'sync' ? dispatch($job)->afterResponse() : dispatch($job);
+        \App\Services\AI\Pipeline\BackgroundTick::usesAsyncAiQueue()
+            ? \App\Services\AI\Pipeline\BackgroundTick::dispatchAiJob($job, GenerateCoursePresentationJob::CONNECTION, 7200)
+            : dispatch($job)->afterResponse();
 
         return ['success' => true, 'status' => 'draft_started', 'run' => (string) $status['run'], 'method' => $method, 'format' => $format, 'format_label' => $label, 'chapter_id' => $chapterId,
             'message' => "{$label} is being generated. It is stored automatically once it passes validation."];

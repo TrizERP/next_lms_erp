@@ -26,6 +26,15 @@ class ContentAgentService
     public const AGENT_KEY = 'k12_content_generator';
 
     /**
+     * Called with 'before' / 'after' around each model call and 'saving' before the database write while a chapter Assessment is
+     * generated. Null except for the tracked background run, which turns it into the heartbeat the AI Stack screen reads.
+     */
+    public ?\Closure $stageObserver = null;
+
+    /** Set by a background run so rows it writes are stamped with the person who asked, not with the fallback user. */
+    public ?int $actingUserId = null;
+
+    /**
      * Process intelligence content requirement for a single topic.
      *
      * @param int $subInstituteId Tenant institute ID
@@ -951,6 +960,18 @@ HTML;
             && ($existingAssessment->source ?? '') === 'ai_content_agent_generation'
             && !str_contains((string) ($existingAssessment->description ?? ''), ChapterAssessmentWriter::MARKER);
 
+        // THE QUESTION MASTER COMES FIRST. The chapter is brought up to its target number of valid questions in `lms_question_master`
+        // by the same generator and formats as the Add Question form (ChapterQuestionBankFiller): only the shortfall is generated, so a
+        // chapter that already has enough costs a count and nothing else. The printable paper below is drawn from those questions.
+        // When the target cannot be reached this throws, with the counts and the reason, and no paper is stored.
+        @set_time_limit(0);
+        $observer = $this->stageObserver;
+        $fill = app(ChapterQuestionBankFiller::class)->fill($subInstituteId, (int) $chapterId, $this->resolveAuthUserId() ?: null, $observer);
+        if (empty($fill['complete'])) {
+            throw new \RuntimeException((string) $fill['message']);
+        }
+        $bankSaved = (int) $fill['generated'];
+
         if ($existingAssessment && !$isLegacyAgentPaper) {
             return [
                 'success' => true,
@@ -962,13 +983,13 @@ HTML;
                 'title' => $existingAssessment->title,
                 'file_type' => $existingAssessment->file_type ?? 'pdf',
                 'format' => 'assessment',
-                'message' => "Assessment already exists with ID #{$existingAssessment->id}. Verified and reused without duplicate.",
+                'questions_saved' => $bankSaved,
+                'message' => "Assessment already exists with ID #{$existingAssessment->id}. Verified and reused without duplicate. " . $fill['message'],
             ];
         }
 
-        // Real questions for THIS chapter. When the model cannot write them this throws and nothing is stored.
-        @set_time_limit(300);
-        $htmlBody = (new ChapterAssessmentWriter())->write($subInstituteId, $ctx, $teachingApproach);
+        $observer?->__invoke('saving');
+        $htmlBody = (new ChapterAssessmentWriter())->render($ctx, $teachingApproach, app(AssessmentPaperBuilder::class)->build((int) $chapterId));
 
         if ($isLegacyAgentPaper) {
             DB::table('content_master')->where('id', $existingAssessment->id)->update([
@@ -989,42 +1010,45 @@ HTML;
                 'title' => $existingAssessment->title,
                 'file_type' => 'pdf',
                 'format' => 'document',
-                'message' => "Assessment #{$existingAssessment->id} rewritten with questions written for this chapter.",
+                'questions_saved' => $bankSaved,
+                'message' => "Assessment #{$existingAssessment->id} rebuilt from the Question Master. " . $fill['message'],
             ];
         }
 
-        // Save into content_master
-        $contentId = DB::table('content_master')->insertGetId([
-            'grade_id' => $gradeId,
-            'standard_id' => $standardId,
-            'subject_id' => $subjectId,
-            'chapter_id' => $chapterId,
-            'concept_id' => null,
-            'topic_id' => null,
-            'sub_topic_id' => null,
-            'lo_master_ids' => '',
-            'lo_indicator_ids' => '',
-            'lo_category_id' => 1,
-            'title' => $title,
-            'description' => $htmlBody,
-            'file_folder' => '/lms_content_file',
-            'filename' => "study_assessment_{$chapterId}_{$timestamp}.html",
-            'file_type' => 'pdf',
-            'file_size' => (string) strlen($htmlBody),
-            'url' => null,
-            'sort_order' => 1,
-            'show_hide' => 1,
-            'meta_tags' => "ai_generated,teach_learn,Assessment,{$subjectName}" . ($this->imagesUsed($htmlBody, $selectedImages) ? ",user_images" : ""),
-            'content_category' => 'Assessment',
-            'source' => 'ai_content_agent_generation',
-            'syear' => $academicYear,
-            'sub_institute_id' => $subInstituteId,
-            'created_at' => $now,
-            'created_by' => $this->resolveAuthUserId(),
-        ]);
+        // Save the paper into content_master (the questions are already in the Question Master).
+        $contentId = 0;
+        DB::transaction(function () use (&$contentId, $gradeId, $standardId, $subjectId, $chapterId, $title, $htmlBody, $timestamp, $subjectName, $selectedImages, $academicYear, $subInstituteId, $now) {
+            $contentId = DB::table('content_master')->insertGetId([
+                'grade_id' => $gradeId,
+                'standard_id' => $standardId,
+                'subject_id' => $subjectId,
+                'chapter_id' => $chapterId,
+                'concept_id' => null,
+                'topic_id' => null,
+                'sub_topic_id' => null,
+                'lo_master_ids' => '',
+                'lo_indicator_ids' => '',
+                'lo_category_id' => 1,
+                'title' => $title,
+                'description' => $htmlBody,
+                'file_folder' => '/lms_content_file',
+                'filename' => "study_assessment_{$chapterId}_{$timestamp}.html",
+                'file_type' => 'pdf',
+                'file_size' => (string) strlen($htmlBody),
+                'url' => null,
+                'sort_order' => 1,
+                'show_hide' => 1,
+                'meta_tags' => "ai_generated,teach_learn,Assessment,{$subjectName}" . ($this->imagesUsed($htmlBody, $selectedImages) ? ",user_images" : ""),
+                'content_category' => 'Assessment',
+                'source' => 'ai_content_agent_generation',
+                'syear' => $academicYear,
+                'sub_institute_id' => $subInstituteId,
+                'created_at' => $now,
+                'created_by' => $this->resolveAuthUserId(),
+            ]);
 
-        $viewerUrl = url('/api/lms-content-view/' . $contentId);
-        DB::table('content_master')->where('id', $contentId)->update(['url' => $viewerUrl]);
+            DB::table('content_master')->where('id', $contentId)->update(['url' => url('/api/lms-content-view/' . $contentId)]);
+        });
 
         $firstTopicId = DB::table('topic_master')->where('chapter_id', $chapterId)->value('id');
         if ($firstTopicId) {
@@ -1057,7 +1081,8 @@ HTML;
             'title' => $title,
             'file_type' => 'pdf',
             'format' => 'document',
-            'message' => "Successfully generated Chapter Assessment with ID #{$contentId}.",
+            'questions_saved' => $bankSaved,
+            'message' => "Successfully generated Chapter Assessment with ID #{$contentId}. " . $fill['message'],
         ];
     }
 
@@ -1066,6 +1091,10 @@ HTML;
      */
     private function resolveAuthUserId(): int
     {
+        // A background job has no signed-in user: it carries the person who asked.
+        if ($this->actingUserId) {
+            return $this->actingUserId;
+        }
         if (auth()->check() && auth()->id()) {
             return (int) auth()->id();
         }

@@ -1467,6 +1467,13 @@ SCHEMA;
      */
     protected const DEFAULT_BATCH_MAX_TOKENS = 8192;
 
+    /**
+     * When true, a thinking model (Gemini) is asked to answer without spending its output allowance on reasoning first. Off by default, so
+     * every existing caller (the Question Bank's Generate button, PAL ...) behaves exactly as before; the Assessment Agent switches it on
+     * because it asks for many questions at once and a reply cut off mid-JSON loses the whole batch ("did not contain complete JSON").
+     */
+    public bool $quietReasoning = false;
+
     protected function callDeepSeek(string $system, string $user, array $opts): array
     {
         // Name kept for the callers and tests that already use it; the call itself now goes
@@ -1482,7 +1489,7 @@ SCHEMA;
             // No model is passed: the configured one is used (an explicit model would bind
             // to the first provider only). Seed, `thinking` and `reasoning_effort` are
             // DeepSeek-specific request fields that the provider-neutral client cannot carry.
-            $content = $client->chat(
+            $ask = fn () => $client->chat(
                 [
                     ['role' => 'system', 'content' => $system],
                     ['role' => 'user',   'content' => $user],
@@ -1498,6 +1505,25 @@ SCHEMA;
                 true,
                 $this->timeout
             );
+
+            if ($this->quietReasoning) {
+                try {
+                    // A SMALL budget, not zero: measured on the live models, gemini-3-flash-preview accepts 0 but gemini-flash-latest and
+                    // gemini-flash-lite-latest answer 400 "invalid argument" to it, while all three accept 512 and above.
+                    $content = \App\Domain\AI\Support\GeminiClient::withThinkingBudget((int) config('assessment_bank.thinking_budget', 1024), $ask);
+                } catch (AiConfigurationException $e) {
+                    throw $e;
+                } catch (Throwable $e) {
+                    // A model that refuses the setting is asked once more as it was; any other failure is reported as it is.
+                    $m = strtolower($e->getMessage());
+                    if (! str_contains($m, 'think') && ! str_contains($m, 'invalid argument') && ! str_contains($m, 'malformed')) {
+                        throw $e;
+                    }
+                    $content = $ask();
+                }
+            } else {
+                $content = $ask();
+            }
         } catch (AiConfigurationException $e) {
             // An administrator-fixable condition: say what to configure, verbatim.
             return ['ok' => false, 'error' => $e->getMessage()];

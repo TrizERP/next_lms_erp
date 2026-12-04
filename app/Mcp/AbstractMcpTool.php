@@ -2,6 +2,7 @@
 
 namespace App\Mcp;
 
+use App\Services\Mcp\AdministratorCheck;
 use App\Services\Mcp\McpRequestContext;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
@@ -229,6 +230,16 @@ abstract class AbstractMcpTool extends Tool implements McpToolInterface
     protected function authorize(McpRequestContext $context): void
     {
         if ($context->isAdmin) {
+            return;
+        }
+
+        // `tbluser.is_admin` is empty for every user in this estate, so `$context->isAdmin` is false
+        // even for the school's real administrators and they were classed as "staff" and refused
+        // every admin-only tool (fees, payroll, leave, all writes). ToolRegistry::execute() already
+        // lets such a person through using AdministratorCheck; this makes the tool's own check
+        // agree with it. Only a profile that chains up to profile 1 passes — teachers, clerks and
+        // librarians are still refused.
+        if (app(AdministratorCheck::class)->isAdministrator($context)) {
             return;
         }
 

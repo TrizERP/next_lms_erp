@@ -30,12 +30,15 @@ class ExplainVerb
 
     /**
      * @param  array{narrative?:string, claims?:array, audience?:string, is_generated?:bool}  $draft
+     * @param  bool  $requireGraphEvidence  Forwarded to GroundedClaims::validate() —
+     *               see that method's docblock.
      */
     public function validate(
         array $draft,
         int $subInstituteId,
         ?string $subjectEntityKey = null,
-        int|string|null $subjectId = null
+        int|string|null $subjectId = null,
+        bool $requireGraphEvidence = false
     ): GovernanceReport {
         $violations = [];
         $warnings = [];
@@ -73,7 +76,8 @@ class ExplainVerb
             $claims,
             $subInstituteId,
             $subjectEntityKey,
-            $subjectId
+            $subjectId,
+            requireGraphEvidence: $requireGraphEvidence
         );
 
         $violations = array_merge($violations, $groundingReport->violations);

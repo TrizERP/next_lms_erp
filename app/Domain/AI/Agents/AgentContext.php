@@ -12,6 +12,7 @@ use App\Domain\Governance\Verb;
 use App\Domain\KnowledgeGraph\GraphQueryService;
 use App\Domain\Ontology\EntityResolver;
 use App\Services\Mcp\McpRequestContext;
+use App\Services\PAL\ContextGraph\ContextGraphResolver;
 use RuntimeException;
 
 /**
@@ -47,6 +48,7 @@ class AgentContext
         private readonly CaseBuilder $cases,
         private readonly ExplanationBuilder $explanations,
         private readonly RecommendationDrafter $recommendations,
+        private readonly ContextGraphResolver $contextGraph,
     ) {
     }
 
@@ -96,6 +98,19 @@ class AgentContext
         $this->assertEntity($entityKey);
 
         return $this->signals->historyFor($entityKey, $id, $this->scope, $limit);
+    }
+
+    /**
+     * A subject's assembled context — identity, activities, KG relationships
+     * and history — from whichever `ContextGraphResolver` grain answers this
+     * entity key. The same gate as every other read here: an agent not
+     * licensed to read this entity cannot read its context either.
+     */
+    public function contextFor(string $entityKey, int|string $id): array
+    {
+        $this->assertEntity($entityKey);
+
+        return $this->contextGraph->forSubject($entityKey, $id, (int) $this->scope->selectedInstituteId);
     }
 
     // ---- Writing (each gated by the manifest) ------------------------------

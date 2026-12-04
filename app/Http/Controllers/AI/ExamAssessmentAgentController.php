@@ -6,6 +6,7 @@ use App\Services\Lms\ExamAssessmentAgentPipelineService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Validator;
 use Throwable;
 
 /**
@@ -53,9 +54,11 @@ class ExamAssessmentAgentController extends AiController
         try {
             $instituteId = $this->resolveInstituteId($request);
             $state = $this->pipelineService->getAgentState($instituteId);
+            $paperQueue = app(\App\Services\AI\ExamAssessment\ExamAssessmentSequencePipeline::class)->queueState($instituteId);
 
             return $this->success('Exam & Assessment agent state loaded successfully.', [
                 'state' => $state,
+                'paper_queue' => $paperQueue,
                 'server_time' => Carbon::now()->toIso8601String(),
             ]);
         } catch (Throwable $e) {
@@ -182,6 +185,112 @@ class ExamAssessmentAgentController extends AiController
                 'report' => $report,
                 'server_time' => Carbon::now()->toIso8601String(),
             ]);
+        } catch (Throwable $e) {
+            return $this->handle($e);
+        }
+    }
+
+    /**
+     * The verified request context of the signed-in user. The route group sits behind McpAuth and McpContextHydrator, which reject a
+     * request with no valid token or school, so this only ever reads what they set. There is NO fallback school here (unlike
+     * resolveInstituteId above): a Question Paper is written for the school of the signed-in user or not at all.
+     */
+    private function verifiedContext(Request $request): \App\Services\Mcp\McpRequestContext
+    {
+        $context = $request->attributes->get('mcp_context');
+        if (!$context instanceof \App\Services\Mcp\McpRequestContext || $context->selectedInstituteId <= 0) {
+            throw new \Illuminate\Auth\Access\AuthorizationException('Sign in again: this request carries no verified school.');
+        }
+        if ($context->isStudent) {
+            throw new \Illuminate\Auth\Access\AuthorizationException('Question papers are made by staff, and your login is a student login.');
+        }
+
+        return $context;
+    }
+
+    /**
+     * GET /api/ai/exam-assessment/agent/question-paper/pool?chapter_id=
+     * Agent 1 of the Question Paper stage: the chapter's valid Question Master questions, and whether the chapter is ready for a paper.
+     */
+    public function questionPaperPool(Request $request): JsonResponse
+    {
+        try {
+            $context = $this->verifiedContext($request);
+            $chapterId = (int) $request->query('chapter_id', 0);
+            if ($chapterId <= 0) {
+                return $this->failure('chapter_id is required.', 422);
+            }
+            $result = $this->pipelineService->readQuestionPool($context->selectedInstituteId, $chapterId, $context);
+            if (empty($result['success'])) {
+                return $this->failure((string) ($result['message'] ?? $result['error'] ?? 'The question pool could not be read.'), 422, $result);
+            }
+
+            return $this->success((string) $result['message'], ['pool' => $result['data'], 'duration_ms' => $result['duration_ms'] ?? null, 'server_time' => Carbon::now()->toIso8601String()]);
+        } catch (Throwable $e) {
+            return $this->handle($e);
+        }
+    }
+
+    /**
+     * GET /api/ai/exam-assessment/agent/question-paper/runs?limit=&run_id=
+     * The Question Paper requests of the signed-in user's school, one entry per request: each agent's state (completed, working, waiting,
+     * failed), what each did, the selected questions (when run_id is given) and the paper made. Read-only.
+     */
+    public function questionPaperRuns(Request $request): JsonResponse
+    {
+        try {
+            $context = $this->verifiedContext($request);
+            $runId = $request->query('run_id');
+            if ($runId !== null && !preg_match('/^(qp_[A-Za-z0-9]{10,40}|legacy-\d{1,12})$/', (string) $runId)) {
+                return $this->failure('That run id is not valid.', 422);
+            }
+
+            return $this->success('Question paper runs read.', $this->pipelineService->questionPaperRuns(
+                $context->selectedInstituteId,
+                (int) $request->query('limit', 15),
+                $runId !== null ? (string) $runId : null
+            ));
+        } catch (Throwable $e) {
+            return $this->handle($e);
+        }
+    }
+
+    /**
+     * POST /api/ai/exam-assessment/agent/question-paper
+     * The Question Paper stage. mode "preview" checks the selection (agents 1 and 2) and returns a single-use confirmation; mode "create"
+     * with that confirmation makes the paper in the Exam module (agent 3).
+     */
+    public function questionPaper(Request $request): JsonResponse
+    {
+        try {
+            $context = $this->verifiedContext($request);
+
+            $validator = Validator::make($request->all(), [
+                'mode' => 'nullable|in:preview,create',
+                'chapter_id' => 'required|integer|min:1',
+                'question_ids' => 'required|array|min:1|max:500',
+                'question_ids.*' => 'integer|min:1',
+                'confirmation_token' => 'nullable|string|max:100|required_if:mode,create',
+                // Ties the preview and the create of one request together for the progress screen; anything else gets a fresh id.
+                'run_id' => ['nullable', 'string', 'regex:/^qp_[A-Za-z0-9]{10,40}$/'],
+                'paper_name' => 'nullable|string|max:250',
+                'paper_desc' => 'nullable|string|max:250',
+                'exam_type' => 'nullable|string|max:50',
+                'time_allowed' => 'nullable|integer|min:1|max:1440',
+            ]);
+            if ($validator->fails()) {
+                return $this->failure('The question paper request is not valid: ' . $validator->errors()->first(), 422, ['errors' => $validator->errors()->toArray()]);
+            }
+
+            // The school and the user come from the verified context only; nothing about either is read from the body.
+            $report = $this->pipelineService->runQuestionPaperPipeline($context->selectedInstituteId, $validator->validated(), $context);
+            if (!($report['success'] ?? false)) {
+                return $this->failure($report['error'] ?? 'The question paper pipeline failed at a validation gate.', 422, $report);
+            }
+
+            return $this->success($report['pipeline_status'] === 'awaiting_confirmation'
+                ? 'The selection was checked by the Exam & Assessment agents and is ready for your confirmation.'
+                : 'The Exam & Assessment agents finished the question paper.', ['report' => $report, 'server_time' => Carbon::now()->toIso8601String()]);
         } catch (Throwable $e) {
             return $this->handle($e);
         }

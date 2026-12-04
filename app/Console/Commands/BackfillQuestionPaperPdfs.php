@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Http\Controllers\lms\questionpaperController;
 use App\Models\lms\questionpaperModel;
+use App\Services\Lms\QuestionPaperPdfRenderer;
 use Illuminate\Console\Command;
 
 class BackfillQuestionPaperPdfs extends Command
@@ -13,7 +14,7 @@ class BackfillQuestionPaperPdfs extends Command
      *
      * @var string
      */
-    protected $signature = 'lms:backfill-question-pdfs {--id= : Regenerate a single question paper by id} {--force : Regenerate even if the PDF already exists}';
+    protected $signature = 'lms:backfill-question-pdfs {--id= : Regenerate a single question paper by id} {--force : Regenerate even if the PDF already exists} {--fix-broken : Regenerate existing PDFs that contain missing-glyph (??) placeholders for non-ASCII text}';
 
     /**
      * The console command description.
@@ -26,13 +27,14 @@ class BackfillQuestionPaperPdfs extends Command
     {
         $singleId = $this->option('id');
         $force = (bool) $this->option('force');
+        $fixBroken = (bool) $this->option('fix-broken');
 
         $query = questionpaperModel::query();
         if ($singleId) {
             $query->where('id', $singleId);
         }
 
-        $papers = $query->get(['id', 'sub_institute_id', 'syear']);
+        $papers = $query->get(['id', 'sub_institute_id', 'syear', 'paper_name', 'paper_desc', 'question_ids']);
 
         if ($papers->isEmpty()) {
             $this->warn('No matching question papers found.');
@@ -69,8 +71,9 @@ class BackfillQuestionPaperPdfs extends Command
 
         foreach ($papers as $paper) {
             $filename = "{$paper->id}_{$paper->sub_institute_id}_{$paper->syear}.pdf";
+            $existingPath = $stored($filename);
 
-            if (!$force && $stored($filename) !== null) {
+            if (!$force && $existingPath !== null && (!$fixBroken || !QuestionPaperPdfRenderer::needsRegeneration($paper, $existingPath))) {
                 $skipped++;
                 continue;
             }

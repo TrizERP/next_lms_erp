@@ -188,4 +188,72 @@ class ClassTeacherService
 
         return (int) $id;
     }
+
+    /**
+     * Every class that has students this academic year, with its class teacher(s), and the classes that have none.
+     *
+     * A class is a standard and a division with at least one active enrolment this year. The class teacher is the one recorded
+     * in `class_teacher` for the same year, which is not the same thing as the teachers on that class's timetable.
+     *
+     * @param  array<string, mixed>  $filters
+     * @return array<string, mixed>
+     */
+    public function allocation(McpRequestContext $context, array $filters): array
+    {
+        foreach (['class_teacher', 'tblstudent_enrollment', 'standard'] as $table) {
+            if (! Schema::hasTable($table)) {
+                return ['count' => 0, 'classes' => [], 'note' => 'Class teachers are not recorded on this estate.'];
+            }
+        }
+
+        $year = $context->academicYear;
+        $tenant = $context->selectedInstituteId;
+        $limit = min(max((int) ($filters['limit'] ?? 200), 1), 300);
+
+        $classes = DB::table('tblstudent_enrollment as se')
+            ->join('standard as s', 's.id', '=', 'se.standard_id')
+            ->leftJoin('division as d', 'd.id', '=', 'se.section_id')
+            ->where('se.sub_institute_id', $tenant)
+            ->when($year !== null, static fn ($q) => $q->where('se.syear', (int) $year))
+            ->whereNull('se.end_date')
+            ->selectRaw('se.standard_id, se.section_id as division_id, s.name as standard_name, d.name as division_name, COUNT(*) as students')
+            ->groupBy('se.standard_id', 'se.section_id', 's.name', 'd.name', 's.sort_order')
+            ->orderBy('s.sort_order')
+            ->orderBy('d.name')
+            ->limit($limit)
+            ->get();
+
+        $teachers = DB::table('class_teacher as ct')
+            ->join('tbluser as u', 'u.id', '=', 'ct.teacher_id')
+            ->where('ct.sub_institute_id', $tenant)
+            ->when($year !== null, static fn ($q) => $q->where('ct.syear', (int) $year))
+            ->selectRaw("ct.standard_id, ct.division_id, TRIM(CONCAT_WS(' ', u.first_name, u.middle_name, u.last_name)) as teacher_name")
+            ->get()
+            ->groupBy(static fn ($r) => (int) $r->standard_id.'-'.(int) $r->division_id);
+
+        $rows = $classes->map(static function ($c) use ($teachers) {
+            $names = ($teachers->get((int) $c->standard_id.'-'.(int) $c->division_id) ?? collect())->pluck('teacher_name')->filter()->unique()->values()->all();
+
+            return [
+                'standard_id' => (int) $c->standard_id,
+                'division_id' => $c->division_id === null ? null : (int) $c->division_id,
+                'standard_name' => (string) $c->standard_name,
+                'division_name' => $c->division_name === null ? null : (string) $c->division_name,
+                'students' => (int) $c->students,
+                'class_teachers' => $names,
+            ];
+        })->all();
+
+        $without = count(array_filter($rows, static fn (array $r) => $r['class_teachers'] === []));
+
+        return [
+            'count' => count($rows),
+            'academic_year' => $year !== null ? (int) $year : null,
+            'with_class_teacher' => count($rows) - $without,
+            'without_class_teacher' => $without,
+            'classes' => $rows,
+            'rule' => 'A class is a standard and division with at least one active enrolment this academic year. Its class teacher is '
+                . 'the one recorded in the class teacher register for the same year; this is not the list of who teaches it.',
+        ];
+    }
 }

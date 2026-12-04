@@ -30,6 +30,7 @@ use App\Http\Controllers\fees\fees_cancel\feesCancelController;
 use App\Http\Controllers\fees\fees_circular\feesCircularController;
 use App\Http\Controllers\fees\fees_circular\feesCircularMasterController;
 use App\Http\Controllers\api\FeesDashboardApiController;
+use App\Http\Controllers\api\ModuleDashboardApiController;
 use App\Http\Controllers\api\RoleDashboardApiController;
 use App\Http\Controllers\api\RoleWorkspaceApiController;
 use App\Http\Controllers\api\DashboardAssistantApiController;
@@ -133,6 +134,8 @@ Route::get('academic-terms', [ApiLoginController::class, 'academicTerms'])->name
 Route::middleware('api.session')->get('own-profile', [\App\Http\Controllers\api\OwnProfileApiController::class, 'show']);
 // Native mobile shell bootstrap: identity + role menu, all derived from the JWT.
 Route::middleware('api.session')->get('mobile/bootstrap', [\App\Http\Controllers\api\MobileBootstrapApiController::class, 'show']);
+// The app reports which screens fell back to a legacy call (one log line each; see the controller).
+Route::middleware(['api.session', 'throttle:60,1,mobile-client-log'])->post('mobile/client-log', [\App\Http\Controllers\api\MobileClientLogApiController::class, 'store']);
 // Menus ticked "Mobile" in web Roles & Access (tblgroupwise_rights / tblindividual_rights .is_mobile).
 Route::middleware('api.session')->get('mobile/role-menu', [\App\Http\Controllers\api\MobileRoleMenuApiController::class, 'show']);
 
@@ -180,14 +183,22 @@ Route::middleware(['api.session', 'check_permissions', 'api.cache:60'])->post('f
 // Flat "who owes money" list backing the Outstanding tile's drill-in (see
 // FeesDashboardApiController@defaulters and MobileDynamicPageFieldRegistry).
 Route::middleware(['api.session', 'check_permissions', 'api.cache:60'])->post('fees-dashboard/defaulters', [FeesDashboardApiController::class, 'defaulters']);
+// The Fees dashboard's briefing: position, classes, pace and what to do first. Identity and tenant come from the JWT only.
+Route::middleware(['api.session', 'api.cache:60'])->post('fees-dashboard/insights', [FeesDashboardApiController::class, 'insights']);
+// The dashboard a module opens on from the main menu (Attendance, Exam, Time Table, Inventory ...), from that module's own read
+// tools. Identity, school and year come from the JWT only; the request only names the module. Staff only.
+Route::middleware(['api.session', 'staff.only', 'api.cache:60'])->post('module-dashboard/summary', [ModuleDashboardApiController::class, 'summary']);
 // Module dashboards (Admissions/Students) — stateless: tenant/year travel in
 // the request body and there's no permission check, so no session middleware
 // is required.
-Route::post('admissions-dashboard/summary', [AdmissionsDashboardApiController::class, 'summary'])->middleware('api.cache:60');
-Route::post('students-dashboard/summary', [StudentsDashboardApiController::class, 'summary'])->middleware('api.cache:60');
-Route::post('library-dashboard/summary', [LibraryDashboardApiController::class, 'summary'])->middleware('api.cache:60');
-Route::post('hostel-dashboard/summary', [HostelDashboardApiController::class, 'summary'])->middleware('api.cache:60');
-Route::post('transportation-dashboard/summary', [TransportationDashboardApiController::class, 'summary'])->middleware('api.cache:60');
+Route::post('admissions-dashboard/summary', [AdmissionsDashboardApiController::class, 'summary'])->middleware(['api.session', 'api.cache:60']);
+Route::post('admissions-dashboard/insights', [AdmissionsDashboardApiController::class, 'insights'])->middleware(['api.session', 'api.cache:60']);
+Route::post('students-dashboard/summary', [StudentsDashboardApiController::class, 'summary'])->middleware(['api.session', 'api.cache:60']);
+Route::post('students-dashboard/insights', [StudentsDashboardApiController::class, 'insights'])->middleware(['api.session', 'api.cache:60']);
+Route::post('library-dashboard/summary', [LibraryDashboardApiController::class, 'summary'])->middleware(['api.session', 'api.cache:60']);
+Route::post('library-dashboard/insights', [LibraryDashboardApiController::class, 'insights'])->middleware(['api.session', 'api.cache:60']);
+Route::post('hostel-dashboard/summary', [HostelDashboardApiController::class, 'summary'])->middleware(['api.session', 'api.cache:60']);
+Route::post('transportation-dashboard/summary', [TransportationDashboardApiController::class, 'summary'])->middleware(['api.session', 'api.cache:60']);
 Route::middleware(['api.session', 'staff.only'])->get('transportation/van-summary/students/{t_id}/{t_s_id}', [\App\Http\Controllers\transportation\van_wise_students_detail\van_wise_students_detail_report_controller::class, 'studentsJson']);
 // Role-based dashboards (Admin/Teacher/Student) — identity comes only from the
 // JWT via ApiSessionHydrator, never from the request body, so a token cannot
@@ -1227,6 +1238,27 @@ Route::prefix('v1')->middleware('api.session')->group(function () {
     Route::get('browse/tree', [\App\Http\Controllers\api\v1\DocumentController::class, 'tree']);
     Route::get('tags', [\App\Http\Controllers\api\v1\DocumentController::class, 'tags']);
     Route::get('audit', [\App\Http\Controllers\api\v1\DocumentController::class, 'audit']);
+});
+
+/*
+|--------------------------------------------------------------------------
+| Image Library API v1
+|--------------------------------------------------------------------------
+| Real, licensed K-12 pictures with descriptions agents and teachers can search. Hosted as an `Images` tab in the Document
+| Library UI but a separate system: own tables, storage and search (see ImageLibraryController). Staff only.
+*/
+Route::prefix('v1/image-library')->middleware(['api.session', 'staff.only'])->group(function () {
+    Route::get('assets', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'index']);
+    Route::post('assets', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'store']);
+    Route::get('assets/{id}', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'show'])->whereNumber('id');
+    Route::patch('assets/{id}', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'update'])->whereNumber('id');
+    Route::delete('assets/{id}', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'destroy'])->whereNumber('id');
+    Route::post('assets/{id}/review', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'reviewAction'])->whereNumber('id');
+
+    Route::get('facets', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'facets']);
+    Route::get('curriculum', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'curriculum']);
+    Route::get('topics', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'topics']);
+    Route::patch('topics/{topicId}', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'updateTopic'])->whereNumber('topicId');
 });
 
 // ------------------------------------------------------------------

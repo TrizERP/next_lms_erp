@@ -1149,6 +1149,11 @@ class ContentGenerationService
     {
         $tenant = (int) ($input['sub_institute_id'] ?? 1);
 
+        // The model work is over; what follows is writing to the database (reported to the background job's heartbeat, if there is one).
+        if (! $dryRun) {
+            $this->modelCallObserver?->__invoke('saving');
+        }
+
         return $this->withStudyDeckImages($tenant, fn () => $this->publishStudyDocumentNow($kind, $input, $document, $html, $dryRun, $authoredBy));
     }
 

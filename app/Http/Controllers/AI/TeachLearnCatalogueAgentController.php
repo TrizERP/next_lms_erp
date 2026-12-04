@@ -323,6 +323,8 @@ class TeachLearnCatalogueAgentController extends AiController
      */
     public function pipeline(Request $request): JsonResponse
     {
+        @set_time_limit(300);
+
         try {
             $instituteId = $this->resolveInstituteId($request);
             $options = $request->all();
@@ -503,6 +505,7 @@ class TeachLearnCatalogueAgentController extends AiController
             $tenant = $this->resolveInstituteId($request);
             $runs = app(\App\Services\CoursePresentation\GenerationRun::class);
             $watch = app(\App\Services\Queue\QueuedJobWatch::class);
+            $progress = app(\App\Services\Queue\GenerationProgress::class);
             $out = [];
 
             foreach (array_slice((array) $request->input('items', []), 0, 30) as $item) {
@@ -540,22 +543,12 @@ class TeachLearnCatalogueAgentController extends AiController
                     continue;
                 }
 
-                // A chapter Assessment is written after the Start Agents response; it is stored when a current-version row exists.
+                // A chapter Assessment tops the Question Master up in the background and is stored when its paper row exists; where it stands
+                // (waiting for a worker, running, stored, failed) is judged by the runner from the run record, the queue and the heartbeat.
                 if (($item['document_kind'] ?? '') === 'assessment') {
                     $row['document_kind'] = 'assessment';
-                    $paper = DB::table('content_master')
-                        ->where('sub_institute_id', $tenant)->where('chapter_id', $chapterId)->where('show_hide', 1)
-                        ->where('content_category', 'Assessment')
-                        ->where('description', 'like', '%' . \App\Services\Lms\ChapterAssessmentWriter::MARKER . '%')
-                        ->orderByDesc('id')->first(['id']);
-                    if ($paper) {
-                        $row['state'] = 'stored';
-                        $row['content_id'] = (int) $paper->id;
-                        $row['url'] = url('/api/lms-content-view/' . (int) $paper->id);
-                    } elseif ($why = \Illuminate\Support\Facades\Cache::get(\App\Services\Lms\TeachLearnAgentPipelineService::assessmentFailureKey($tenant, $chapterId))) {
-                        $row['state'] = 'failed';
-                        $row['error'] = (string) $why;
-                    }
+                    $row = app(\App\Services\Lms\ChapterAssessmentRunner::class)->status($tenant, $chapterId) + $row;
+                    $row['progress'] = $progress->forItem($tenant, $chapterId, 'assessment', $row);
                     $out[] = $row;
                     continue;
                 }
@@ -566,10 +559,31 @@ class TeachLearnCatalogueAgentController extends AiController
                 }
                 $row['document_kind'] = $kind->value;
                 // stored / failed / queued / running, from the stored row, the failure note and the queue row (never from timing alone).
-                $out[] = $watch->studyDocument($tenant, $chapterId, $kind) + $row;
+                $doc = $watch->studyDocument($tenant, $chapterId, $kind) + $row;
+                // What it is doing, since when, and how long it should take: read from the run record, the heartbeat and the queue.
+                $doc['progress'] = $progress->forItem($tenant, $chapterId, $kind->value, $doc);
+                $out[] = $doc;
             }
 
-            return $this->success('Resource status read.', ['items' => $out, 'server_time' => Carbon::now()->toIso8601String()]);
+            // The whole line: which task is running, the order the others will run in, and the expected finish of each and of all of them.
+            $line = [];
+            try {
+                $line = $progress->overview($tenant, $out);
+                foreach ($out as $i => $row) {
+                    $key = ($row['kind'] ?? '') === 'presentation'
+                        ? 'p:' . ($row['chapter_id'] ?? 0) . ':' . ($row['run'] ?? '')
+                        : 'd:' . ($row['chapter_id'] ?? 0) . ':' . ($row['document_kind'] ?? '');
+                    if (isset($line['positions'][$key]) && isset($out[$i]['progress'])) {
+                        $out[$i]['progress']['queue_position'] = $line['positions'][$key];
+                    } elseif (isset($line['positions'][$key])) {
+                        $out[$i]['queue_position'] = $line['positions'][$key];
+                    }
+                }
+            } catch (Throwable) {
+                // The summary is a view onto the run records: a problem reading them must not take the item statuses away.
+            }
+
+            return $this->success('Resource status read.', ['items' => $out, 'queue' => $line['queue'] ?? null, 'server_time' => Carbon::now()->toIso8601String()]);
         } catch (Throwable $e) {
             return $this->handle($e);
         }
@@ -591,6 +605,16 @@ class TeachLearnCatalogueAgentController extends AiController
             }
             $userId = session()->get('user_id') ?? (auth()->check() ? auth()->id() : null);
             $userId = $userId ? (int) $userId : null;
+
+            if (($item['kind'] ?? '') === 'document' && ($item['document_kind'] ?? '') === 'assessment') {
+                // An Assessment retry never makes a second copy of anything: a stored paper is reported as stored, a job still waiting in the
+                // queue is kept (only its wait clock restarts), a live run is left alone, and a dead one is closed and started again, which
+                // counts the Question Master again and generates only what is still missing (see ChapterAssessmentRunner::retry).
+                $approach = (string) ($item['teaching_approach'] ?? '') ?: 'Explicit instruction / direct teaching';
+                $state = app(\App\Services\Lms\ChapterAssessmentRunner::class)->retry($this->contentAgentService, $tenant, $chapterId, $userId, $approach);
+
+                return $this->success('Retry requested.', ['item' => $state + ['kind' => 'document', 'chapter_id' => $chapterId, 'document_kind' => 'assessment']]);
+            }
 
             if (($item['kind'] ?? '') === 'document') {
                 $kind = \App\Services\StudyDeck\Documents\DocumentKind::fromValue((string) ($item['document_kind'] ?? ''));

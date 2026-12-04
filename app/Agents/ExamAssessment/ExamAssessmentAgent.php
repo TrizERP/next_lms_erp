@@ -180,6 +180,8 @@ class ExamAssessmentAgent implements Agent
             1.0
         );
 
+        $this->addContextNote($context, $caseId, $studentId);
+
         $explanation = $context->explain(
             $caseId,
             $this->buildClaims($context, $signals, $stored['evidence_ids'], $studentId),
@@ -220,6 +222,73 @@ class ExamAssessmentAgent implements Agent
             ],
             'recommendation' => $recommendation,
         ];
+    }
+
+    /**
+     * Attaches the student's wider Context Graph (learning activities, KG
+     * relationships, history) to the case as a situational-awareness note —
+     * not as a claim. `ExplanationBuilder` requires every claim to cite
+     * verified `ai_evidence`; the context graph's facts are read live and
+     * aren't themselves evidence rows, so they go on the case via
+     * `addHypothesis()` (which accepts an unsupported hypothesis) rather than
+     * being smuggled into `buildClaims()` as something they are not.
+     */
+    private function addContextNote(AgentContext $context, int $caseId, int $studentId): void
+    {
+        try {
+            $note = $this->describeStudentContext($context->contextFor('student', $studentId));
+        } catch (\Throwable) {
+            return;
+        }
+
+        if ($note === null) {
+            return;
+        }
+
+        $context->addHypothesis(
+            $caseId,
+            $note,
+            'Assembled from the Context Graph for the reviewer\'s situational awareness, not cited as grounds for the case above.',
+            [],
+            [],
+            null
+        );
+    }
+
+    private function describeStudentContext(array $studentContext): ?string
+    {
+        if (($studentContext['available'] ?? false) !== true) {
+            return null;
+        }
+
+        $parts = [];
+
+        $engagementEvents = (int) ($studentContext['learning_activities']['total_engagement_events'] ?? 0);
+        if ($engagementEvents > 0) {
+            $parts[] = sprintf('%d recorded engagement event(s)', $engagementEvents);
+        }
+
+        $blockers = count($studentContext['knowledge_graph']['root_blockers'] ?? []);
+        if ($blockers > 0) {
+            $parts[] = sprintf('%d unresolved concept prerequisite blocker(s)', $blockers);
+        }
+
+        $competencies = count($studentContext['historical_context']['recent_competencies'] ?? []);
+        if ($competencies > 0) {
+            $parts[] = sprintf('%d recently-tracked concept mastery record(s)', $competencies);
+        }
+
+        if ($parts === []) {
+            return null;
+        }
+
+        $name = $studentContext['user_context']['name'] ?? null;
+
+        return sprintf(
+            '%s also has %s on record, per the Context Graph.',
+            $name ?: 'This student',
+            implode(' and ', $parts)
+        );
     }
 
     /**
