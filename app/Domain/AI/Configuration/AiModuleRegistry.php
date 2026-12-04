@@ -272,6 +272,16 @@ final class AiModuleRegistry
             'gap' => null,
         ],
         [
+            'key' => 'video_generation',
+            'label' => 'Video Generation',
+            'description' => 'Grounded chapter video plans and fact checks.',
+            'wired' => true,
+            'consumer' => 'App\Services\VideoGeneration\PlanCompleter',
+            'requires' => ['chat', 'json'],
+            'min_output_tokens' => 4096,
+            'offered' => ['gemini'],
+            // Video generation must stay on the free Gemini key and never fall through to another provider; no other module is restricted.
+            'strict_offered' => true,
             'key' => 'image_library_review',
             'label' => 'Image Library Picture Check',
             'description' => 'Looks at a candidate library picture beside the topic it was found for and grades how well it would teach that topic, so teachers see the likely good pictures first. It never lists a picture by itself.',
@@ -371,6 +381,9 @@ final class AiModuleRegistry
     public function offered(string $key): array
     {
         $preferred = array_values((array) ($this->find($key)['offered'] ?? []));
+        if (($this->find($key)['strict_offered'] ?? false) === true) {
+            return $preferred;
+        }
         $all = ['gemini', 'openai', 'openrouter', 'deepseek', 'groq', 'mistral', 'anthropic'];
 
         return array_values(array_unique(array_merge($preferred, $all)));

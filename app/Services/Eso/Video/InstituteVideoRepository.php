@@ -81,7 +81,7 @@ class InstituteVideoRepository
         }
 
         $query = DB::table('content_master as cm')
-            ->select('cm.*')
+            ->select(\App\Models\lms\contentModel::columnsWithoutVideoData('cm'))
             ->where('cm.chapter_id', $chapterId);
 
         // file_type is unusable ('link' even for mp4s), so match the authored

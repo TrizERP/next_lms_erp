@@ -18,21 +18,29 @@ $retiredGeminiModels = [
     'gemini-1.0-pro'   => 'gemini-3-flash-preview',
 ];
 
-$geminiModel = (static function () use ($retiredGeminiModels): string {
-    $model = trim((string) env('GEMINI_MODEL', ''));
+$normalizeGeminiModel = static function (mixed $value) use ($retiredGeminiModels): string {
+    $model = trim((string) $value);
+    if (str_starts_with($model, 'models/')) {
+        $model = substr($model, strlen('models/'));
+    }
 
-    return $retiredGeminiModels[$model] ?? ($model !== '' ? $model : 'gemini-3-flash-preview');
-})();
+    return $retiredGeminiModels[$model] ?? $model;
+};
+
+$geminiModel = $normalizeGeminiModel(env('GEMINI_MODEL'));
+if ($geminiModel === '') {
+    $geminiModel = 'gemini-3.6-flash';
+}
 
 // The model the document (homework / exam answer-sheet) client tries when the main
 // one is busy or out of quota. Empty means "no fallback". A retired id is remapped
 // the same way as above, so a stale GEMINI_FALLBACK_MODEL=gemini-2.5-flash resolves
 // to the main model and the client treats it as no fallback rather than retrying it.
-$geminiFallbackModel = (static function () use ($retiredGeminiModels): string {
-    $model = trim((string) env('GEMINI_FALLBACK_MODEL', ''));
+$geminiFallbackModel = $normalizeGeminiModel(env('GEMINI_FALLBACK_MODEL'));
 
-    return $retiredGeminiModels[$model] ?? $model;
-})();
+// Ids the Gemini API does not serve (verified against the model list). A catalogue row may still name one, so the client skips them
+// when it looks for a sibling model instead of spending a request on a 404.
+$unsupportedGeminiModels = ['gemini-3.6-pro'];
 
 // Seconds a whole-document Gemini call may take (see 'document_timeout' below). Anything
 // that is not a positive number falls back to 90 rather than being used: a 0 or a typo
@@ -55,6 +63,7 @@ return [
     // Retired Gemini ids -> replacement. Also applied to a model saved in AI Providers
     // (see AiConfigurationResolver::modelFor), not only to .env values.
     'retired_gemini_models' => $retiredGeminiModels,
+    'unsupported_gemini_models' => $unsupportedGeminiModels,
 
     // Base URL of the server that holds uploaded homework files (e.g. https://dev.triz.co.in).
     // Only for a machine that shares the database but not the files; empty on a real server.

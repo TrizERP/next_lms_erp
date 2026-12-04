@@ -1307,6 +1307,29 @@ Route::prefix('live-chat')->middleware(['api.session', 'livechat.identity'])->gr
 Route::match(['get'], 'ai/conversation/settings', [\App\Http\Controllers\AI\ConversationalSettingsController::class, 'getSettings']);
 Route::match(['put', 'post'], 'ai/conversation/settings', [\App\Http\Controllers\AI\ConversationalSettingsController::class, 'saveSettings']);
 
+// Teacher Workspace > Video Generation (see VideoGenerationController): reads for staff, spend/publish behind the content-create gate.
+// The media route has no session: a <video> tag cannot send a token, so it opens by a signed, expiring address.
+Route::get('lms/video-generation/media/{id}/{kind}', [\App\Http\Controllers\api\lms\VideoGenerationController::class, 'media'])
+    ->whereNumber('id')->where('kind', 'video|vtt|srt|poster')->middleware('signed:relative')->name('video-generation.media');
+Route::get('lms/content-master/{id}/media', [\App\Http\Controllers\api\lms\VideoGenerationController::class, 'contentMasterMedia'])
+    ->whereNumber('id')->name('content-master.media');
+Route::middleware(['api.session', 'staff.only'])->prefix('lms/video-generation')->group(function () {
+    Route::get('history', [\App\Http\Controllers\api\lms\VideoGenerationController::class, 'history']);
+    Route::get('projects/{id}', [\App\Http\Controllers\api\lms\VideoGenerationController::class, 'show'])->whereNumber('id');
+});
+Route::middleware(['api.session', 'lms.auth', 'perm:lms.content,create'])->prefix('lms/video-generation')->group(function () {
+    $c = \App\Http\Controllers\api\lms\VideoGenerationController::class;
+    Route::post('generate-plan', [$c, 'generatePlan'])->middleware('throttle:10,1');
+    Route::post('projects/{id}/plan', [$c, 'updatePlan'])->whereNumber('id');
+    Route::post('projects/{id}/approve-plan', [$c, 'approvePlan'])->whereNumber('id');
+    Route::post('projects/{id}/reopen-plan', [$c, 'reopenPlan'])->whereNumber('id');
+    Route::post('projects/{id}/retry-plan', [$c, 'retryPlan'])->whereNumber('id')->middleware('throttle:10,1');
+    Route::post('projects/{id}/render', [$c, 'render'])->whereNumber('id')->middleware('throttle:10,1');
+    Route::post('projects/{id}/publish', [$c, 'publish'])->whereNumber('id');
+    Route::post('projects/{id}/unpublish', [$c, 'unpublish'])->whereNumber('id');
+    Route::post('projects/{id}/discard', [$c, 'discard'])->whereNumber('id');
+});
+
 // Course Presentation pilot: the two choices and a read-only source pre-flight. See CoursePresentationController.
 Route::middleware(['api.session', 'staff.only'])->prefix('lms/course-presentation')->group(function () {
     Route::get('options', [\App\Http\Controllers\api\lms\CoursePresentationController::class, 'options']);

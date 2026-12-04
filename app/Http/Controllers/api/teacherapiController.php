@@ -998,8 +998,12 @@ $data[] = $dataArray;
                     if (count($topicData) > 0) {
                         foreach ($topicData as $tkey => $tval) {
                             $contentData = DB::table('content_master')
-                                ->selectRaw("*,if(filename = '','',concat('https://".$_SERVER['SERVER_NAME']."/storage',
-                                    file_folder,'/',filename)) as full_path ")
+                                ->select(array_merge(
+                                    \App\Models\lms\contentModel::columnsWithoutVideoData(),
+                                    [DB::raw("if(source = 'AI Video' and coalesce(url, '') <> '', url,
+                                        if(filename = '','',concat('https://".$_SERVER['SERVER_NAME']."/storage',
+                                        file_folder,'/',filename))) as full_path ")],
+                                ))
                                 ->where('sub_institute_id', $sub_institute_id)
                                 ->where('chapter_id', $chapter_id)
                                 ->where('topic_id', $tval['id'])

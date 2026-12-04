@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\ExamEvaluation;
 
+use App\Domain\AI\Configuration\ResolvedAiConfiguration;
 use App\Jobs\EvaluateAnswerSheetJob;
 use App\Jobs\IdentifyAnswerSheetJob;
 use App\Services\Evaluation\QueueTiming;
@@ -290,9 +291,12 @@ class QueueAndGeminiConfigTest extends ExamEvaluationTestCase
         $this->assertSame($gemini['model'], $gemini['fallback_model']);
         $this->assertSame('gemini-3.6-flash', $gemini['model']);
 
-        config(['ai.provider.gemini.fallback_model' => $gemini['fallback_model'], 'gemini.model' => $gemini['model']]);
+        config(['ai.provider.gemini.fallback_model' => $gemini['fallback_model']]);
         $method = new \ReflectionMethod(GeminiClient::class, 'fallbackModel');
-        $this->assertNull($method->invoke(new GeminiClient()), 'the client does not retry the model that just refused');
+        $client = (new GeminiClient())->forConfiguration(
+            new ResolvedAiConfiguration('gemini', $gemini['model'], 'test-key', 'test')
+        );
+        $this->assertNull($method->invoke($client), 'the client does not retry the model that just refused');
     }
 
     public function test_a_pinned_retired_main_model_is_still_mapped_forward(): void
@@ -300,5 +304,13 @@ class QueueAndGeminiConfigTest extends ExamEvaluationTestCase
         // The local .env pins gemini-2.5-flash; nothing needs editing for that to keep working.
         $this->assertSame('gemini-3.6-flash', $this->config('ai.php', ['GEMINI_MODEL' => 'gemini-2.5-flash'])['provider']['gemini']['model']);
         $this->assertSame('gemini-3.6-pro', $this->config('ai.php', ['GEMINI_MODEL' => 'gemini-1.5-pro'])['provider']['gemini']['model']);
+    }
+
+    public function test_prefixed_retired_model_ids_are_normalized_in_configuration(): void
+    {
+        $this->assertSame(
+            'gemini-3.6-flash',
+            $this->config('ai.php', ['GEMINI_MODEL' => 'models/gemini-2.5-flash'])['provider']['gemini']['model']
+        );
     }
 }

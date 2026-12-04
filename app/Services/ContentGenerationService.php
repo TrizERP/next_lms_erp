@@ -1207,7 +1207,8 @@ class ContentGenerationService
         $chapter = $input['chapter'];
         $name = strtolower($kind->label());
 
-        $row = DB::table('content_master')->where('id', $contentId)->first();
+        $row = DB::table('content_master')->where('id', $contentId)
+            ->first(\App\Models\lms\contentModel::columnsWithoutVideoData());
         if (!$row || (int) $row->chapter_id !== (int) $chapter->id || (int) $row->sub_institute_id !== $tenant
             || $row->content_category !== $kind->category() || DocumentKind::fromFilename($row->filename) !== $kind) {
             return $this->fail('Content ' . $contentId . ' is not a ' . $name . ' of this chapter and school, so it was not updated.', 422);

@@ -4,6 +4,7 @@ namespace Tests\Unit;
 
 use App\Domain\AI\Configuration\AiConfigurationException;
 use App\Domain\AI\Configuration\AiConfigurationResolver;
+use App\Domain\AI\Configuration\AiModelClientFactory;
 use App\Domain\AI\Configuration\AiModuleRegistry;
 use App\Domain\AI\Configuration\ProviderCapabilities;
 use App\Domain\AI\Configuration\ProviderCompatibility;
@@ -12,8 +13,11 @@ use App\Domain\AI\Support\AiProviderException;
 use App\Domain\AI\Support\FallbackChainModelClient;
 use App\Domain\AI\Support\ModelClient;
 use App\Domain\AI\Support\SchemaCache;
+use App\Services\VideoGeneration\PlanCompleter;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
+use RuntimeException;
 use Tests\TestCase;
 
 /**
@@ -156,6 +160,338 @@ class AiProviderChainTest extends TestCase
         $this->assertSame(['gemini', 'openrouter'], array_map(fn ($c) => $c->provider, $chain));
         $this->assertSame('SCHOOL-7', $chain[0]->apiKey);
         $this->assertSame('module', $chain[0]->source);
+    }
+
+    public function test_video_generation_uses_its_gemini_key_and_records_usage_under_its_ai_module(): void
+    {
+        $this->row([
+            'api_type' => 'OPENROUTER_API_KEY',
+            'ai_module' => 'video_generation',
+            'priority' => 1,
+        ]);
+        $this->row([
+            'api_type' => 'gemini',
+            'ai_module' => 'video_generation',
+            'model' => 'models/gemini-2.5-flash',
+            'api_key' => 'VIDEO-GEMINI-KEY',
+            'priority' => 2,
+        ]);
+        Http::fake([
+            '*generativelanguage.googleapis.com/*' => Http::response([
+                'candidates' => [['content' => ['parts' => [['text' => '{"ok":true}']]]]],
+            ]),
+        ]);
+
+        $client = app(AiModelClientFactory::class)->for('video_generation', 7);
+        $result = $client->chat([['role' => 'user', 'content' => 'Return JSON']], null, 128, null, true, 30);
+
+        $this->assertSame('{"ok":true}', $result);
+        Http::assertSent(fn ($request) => ($request->header('x-goog-api-key')[0] ?? null) === 'VIDEO-GEMINI-KEY'
+            && str_contains($request->url(), '/models/gemini-3.6-flash:generateContent'));
+        $usage = DB::table('ai_usage_events')->first();
+        $this->assertSame('video_generation', $usage->ai_module);
+        $this->assertSame('gemini', $usage->provider);
+    }
+
+    public function test_video_generation_does_not_rewrite_the_live_gemini_flash_alias(): void
+    {
+        $this->row([
+            'api_type' => 'gemini',
+            'ai_module' => 'video_generation',
+            'model' => 'gemini-flash-latest',
+            'api_key' => 'VIDEO-GEMINI-KEY',
+        ]);
+        Http::fake([
+            '*generativelanguage.googleapis.com/*' => Http::response([
+                'candidates' => [['content' => ['parts' => [['text' => '{"ok":true}']]]]],
+            ]),
+        ]);
+
+        app(AiModelClientFactory::class)
+            ->for('video_generation', 7)
+            ->chat([['role' => 'user', 'content' => 'Return JSON']], null, 128, null, true, 30);
+
+        Http::assertSent(fn ($request) => str_contains($request->url(), '/models/gemini-flash-latest:generateContent'));
+    }
+
+    public function test_video_plan_uses_the_configured_model_and_requests_structured_json(): void
+    {
+        $this->row([
+            'api_type' => 'gemini',
+            'ai_module' => 'video_generation',
+            'model' => 'gemini-flash-latest',
+            'api_key' => 'VIDEO-GEMINI-KEY',
+        ]);
+        Http::fake(function ($request) {
+            if (str_contains($request->url(), '/models?')) {
+                return Http::response([
+                    'models' => [[
+                        'name' => 'models/gemini-flash-latest',
+                        'supportedGenerationMethods' => ['generateContent'],
+                        'inputTokenLimit' => 1048576,
+                        'outputTokenLimit' => 65536,
+                    ]],
+                ]);
+            }
+
+            return Http::response([
+                'candidates' => [['content' => ['parts' => [['text' => '{"title":"Plan","scenes":[]}']]]]],
+            ]);
+        });
+
+        $result = PlanCompleter::make(7)->complete('Return JSON', 'Write a short plan', 128);
+
+        $this->assertSame('{"title":"Plan","scenes":[]}', $result);
+        Http::assertSent(fn ($request) => str_contains($request->url(), '/models/gemini-flash-latest:generateContent')
+            && ($request->header('x-goog-api-key')[0] ?? null) === 'VIDEO-GEMINI-KEY'
+            && ($request->data()['generationConfig']['responseMimeType'] ?? null) === 'application/json');
+    }
+
+    public function test_video_plan_fails_before_generation_when_configured_model_is_unavailable(): void
+    {
+        $this->row([
+            'api_type' => 'gemini',
+            'ai_module' => 'video_generation',
+            'model' => 'gemini-3.6-pro',
+            'api_key' => 'VIDEO-GEMINI-KEY',
+        ]);
+        Http::fake(function () {
+            return Http::response([
+                'models' => [[
+                    'name' => 'models/gemini-flash-latest',
+                    'supportedGenerationMethods' => ['generateContent'],
+                    'outputTokenLimit' => 65536,
+                ]],
+            ]);
+        });
+
+        try {
+            PlanCompleter::make(7);
+            $this->fail('An unavailable configured model must stop plan generation.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('gemini-3.6-pro', $exception->getMessage());
+            $this->assertStringContainsString('AI & Intelligence', $exception->getMessage());
+        }
+
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), ':generateContent'));
+    }
+
+    /** Two Gemini keys for video generation: a 429 on the first is answered by the second, inside the same call. */
+    private function twoVideoKeys(): void
+    {
+        $this->row(['api_type' => 'gemini', 'ai_module' => 'video_generation', 'model' => 'gemini-3.8-flash', 'api_key' => 'PRIMARY-KEY', 'priority' => 1, 'sub_institute_id' => 7]);
+        $this->row(['api_type' => 'gemini', 'ai_module' => 'video_generation', 'model' => 'gemini-3.6-flash', 'api_key' => 'SECONDARY-KEY', 'priority' => 2, 'sub_institute_id' => 7]);
+    }
+
+    private function quota429(string $metric): \Illuminate\Http\Client\Response|\GuzzleHttp\Promise\PromiseInterface
+    {
+        return Http::response(['error' => ['code' => 429, 'status' => 'RESOURCE_EXHAUSTED', 'message' => 'quota', 'details' => [
+            ['@type' => 'type.googleapis.com/google.rpc.QuotaFailure', 'violations' => [['quotaMetric' => 'generate_content_free_tier_requests', 'quotaId' => $metric]]],
+            ['@type' => 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay' => '3600s'],
+        ]]], 429);
+    }
+
+    public function test_video_chain_has_both_keys_in_priority_order_and_no_other_module_sees_them(): void
+    {
+        $this->twoVideoKeys();
+        $this->row(['api_type' => 'gemini', 'api_key' => 'POOL-KEY']);
+
+        $video = app(AiConfigurationResolver::class)->resolveChain('video_generation', 7);
+        $this->assertSame(['PRIMARY-KEY', 'SECONDARY-KEY'], array_map(fn ($c) => $c->apiKey, $video));
+        $this->assertSame(['gemini', 'gemini'], array_map(fn ($c) => $c->provider, $video));
+
+        foreach (['homework', 'content_generation', 'study_deck'] as $module) {
+            $keys = array_map(fn ($c) => $c->apiKey, app(AiConfigurationResolver::class)->resolveChain($module, 7));
+            $this->assertNotContains('PRIMARY-KEY', $keys, $module);
+            $this->assertNotContains('SECONDARY-KEY', $keys, $module);
+        }
+    }
+
+    public function test_a_daily_quota_429_on_the_primary_video_key_is_answered_by_the_secondary_key(): void
+    {
+        $this->twoVideoKeys();
+        $used = [];
+        Http::fake(function ($request) use (&$used) {
+            $key = $request->header('x-goog-api-key')[0] ?? '';
+            $used[] = $key;
+            if ($key === 'PRIMARY-KEY') {
+                return $this->quota429('GenerateRequestsPerDayPerProjectPerModel-FreeTier');
+            }
+
+            return Http::response(['candidates' => [['content' => ['parts' => [['text' => '{"ok":true}']]]]]]);
+        });
+
+        $result = app(AiModelClientFactory::class)->for('video_generation', 7)->chat([['role' => 'user', 'content' => 'Return JSON']], null, 128, null, true, 30);
+
+        $this->assertSame('{"ok":true}', $result);
+        $this->assertContains('PRIMARY-KEY', $used);
+        $this->assertSame('SECONDARY-KEY', end($used));
+    }
+
+    public function test_a_per_minute_429_also_falls_through_to_the_secondary_key(): void
+    {
+        $this->twoVideoKeys();
+        Http::fake(function ($request) {
+            return ($request->header('x-goog-api-key')[0] ?? '') === 'PRIMARY-KEY'
+                ? $this->quota429('GenerateRequestsPerMinutePerProjectPerModel-FreeTier')
+                : Http::response(['candidates' => [['content' => ['parts' => [['text' => 'second']]]]]]);
+        });
+
+        $this->assertSame('second', app(AiModelClientFactory::class)->for('video_generation', 7)->chat([['role' => 'user', 'content' => 'x']], null, 128));
+    }
+
+    public function test_when_both_video_keys_are_spent_the_error_is_reported_and_no_other_provider_is_used(): void
+    {
+        $this->twoVideoKeys();
+        $this->row(['api_type' => 'OPENROUTER_API_KEY', 'api_key' => 'PAID-OTHER']);
+        $hosts = [];
+        Http::fake(function ($request) use (&$hosts) {
+            $hosts[] = parse_url($request->url(), PHP_URL_HOST);
+
+            return $this->quota429('GenerateRequestsPerDayPerProjectPerModel-FreeTier');
+        });
+
+        try {
+            app(AiModelClientFactory::class)->for('video_generation', 7)->chat([['role' => 'user', 'content' => 'x']], null, 128);
+            $this->fail('Both keys are spent; the call must fail rather than use another provider.');
+        } catch (\Throwable $e) {
+            $this->assertStringNotContainsString('PRIMARY-KEY', $e->getMessage());
+            $this->assertStringNotContainsString('SECONDARY-KEY', $e->getMessage());
+        }
+        $this->assertSame(['generativelanguage.googleapis.com'], array_values(array_unique($hosts)));
+    }
+    private function okReply(): \Illuminate\Http\Client\Response|\GuzzleHttp\Promise\PromiseInterface
+    {
+        return Http::response(['candidates' => [['content' => ['parts' => [['text' => '{"ok":true}']]]]], 'usageMetadata' => ['promptTokenCount' => 11, 'candidatesTokenCount' => 5, 'thoughtsTokenCount' => 2]]);
+    }
+
+    public function test_writing_starts_on_the_key_rows_model_and_the_fact_check_uses_the_check_model_with_usage_metered(): void
+    {
+        $this->twoVideoKeys();
+        $urls = [];
+        Http::fake(function ($request) use (&$urls) {
+            $urls[] = $request->url();
+
+            return $this->okReply();
+        });
+        $meter = new \App\Services\VideoGeneration\VideoUsageMeter();
+        $completer = new \App\Services\VideoGeneration\AiProviderCompleter(app(AiModelClientFactory::class)->for('video_generation', 7), 30, $meter);
+
+        $completer->stage('author');
+        $completer->complete('s', 'p', 100);
+        $completer->stage('fact_check');
+        $completer->complete('s', 'p', 100);
+
+        $this->assertStringContainsString('/models/gemini-3.8-flash:generateContent', $urls[0]);
+        $this->assertStringContainsString('/models/gemini-3.5-flash-lite:generateContent', $urls[1]);
+
+        $summary = $meter->summary();
+        $primaryId = (string) DB::table('ai_api_keys')->where('ai_module', 'video_generation')->where('priority', 1)->value('id');
+        $this->assertSame(['gemini-3.8-flash' => 1], $summary['stages']['author']['models']);
+        $this->assertSame([$primaryId => 1], $summary['stages']['author']['key_ids']);
+        $this->assertSame(11, $summary['stages']['author']['input_tokens']);
+        $this->assertSame(7, $summary['stages']['author']['output_tokens'], 'thinking tokens count as output');
+        $this->assertSame(['gemini-3.5-flash-lite' => 1], $summary['stages']['fact_check']['models']);
+        $this->assertSame(2, $summary['totals']['provider_requests']);
+        $this->assertStringNotContainsString('PRIMARY-KEY', json_encode($summary));
+    }
+
+    public function test_the_check_stage_moves_to_the_next_check_model_when_its_daily_quota_is_spent_and_the_quota_error_is_counted(): void
+    {
+        $this->twoVideoKeys();
+        $models = [];
+        Http::fake(function ($request) use (&$models) {
+            preg_match('#/models/([^:]+):#', $request->url(), $m);
+            $models[] = $m[1];
+
+            return $m[1] === 'gemini-3.5-flash-lite'
+                ? $this->quota429('GenerateRequestsPerDayPerProjectPerModel-FreeTier')
+                : $this->okReply();
+        });
+        $meter = new \App\Services\VideoGeneration\VideoUsageMeter();
+        $completer = new \App\Services\VideoGeneration\AiProviderCompleter(app(AiModelClientFactory::class)->for('video_generation', 7), 30, $meter);
+
+        $completer->stage('fact_check');
+        $completer->complete('s', 'p', 100);
+
+        $this->assertSame(['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'], $models);
+        $stage = $meter->summary()['stages']['fact_check'];
+        $this->assertSame(['gemini-3.1-flash-lite' => 1], $stage['models']);
+        $this->assertSame(1, $stage['quota_errors']);
+        $this->assertSame(2, $stage['provider_requests']);
+    }
+
+    public function test_writing_falls_back_through_the_configured_siblings_and_never_tries_an_unsupported_model(): void
+    {
+        $this->twoVideoKeys();
+        config(['video_generation.models.write_fallback_models' => ['gemini-3.8-flash', 'gemini-3.6-pro', 'gemini-3.7-flash', 'gemini-3.5-flash']]);
+        $models = [];
+        Http::fake(function ($request) use (&$models) {
+            preg_match('#/models/([^:]+):#', $request->url(), $m);
+            $models[] = $m[1];
+
+            return in_array($m[1], ['gemini-3.8-flash'], true)
+                ? $this->quota429('GenerateRequestsPerDayPerProjectPerModel-FreeTier')
+                : $this->okReply();
+        });
+        $completer = new \App\Services\VideoGeneration\AiProviderCompleter(app(AiModelClientFactory::class)->for('video_generation', 7), 30, new \App\Services\VideoGeneration\VideoUsageMeter());
+
+        $completer->stage('author');
+        $completer->complete('s', 'p', 100);
+
+        $this->assertSame(['gemini-3.8-flash', 'gemini-3.7-flash'], $models, 'gemini-3.6-pro is skipped');
+    }
+
+    public function test_the_model_plan_of_video_generation_does_not_leak_into_other_modules(): void
+    {
+        $this->twoVideoKeys();
+        $this->row(['api_type' => 'gemini', 'api_key' => 'POOL-KEY', 'model' => 'gemini-flash-latest']);
+        $models = [];
+        Http::fake(function ($request) use (&$models) {
+            preg_match('#/models/([^:]+):#', $request->url(), $m);
+            $models[] = $m[1];
+
+            return $this->okReply();
+        });
+        // Homework before and after a video check call: its model must not change because video generation named its own.
+        app(AiModelClientFactory::class)->for('homework', 7)->chat([['role' => 'user', 'content' => 'x']], null, 100);
+        $video = new \App\Services\VideoGeneration\AiProviderCompleter(app(AiModelClientFactory::class)->for('video_generation', 7), 30);
+        $video->stage('fact_check');
+        $video->complete('s', 'p', 100);
+        app(AiModelClientFactory::class)->for('homework', 7)->chat([['role' => 'user', 'content' => 'x']], null, 100);
+
+        $this->assertSame('gemini-3.5-flash-lite', $models[1]);
+        $this->assertSame($models[0], $models[2]);
+        $this->assertNotSame('gemini-3.5-flash-lite', $models[0]);
+    }
+    public function test_video_default_uses_flash_catalogue_model_with_correct_output_limit(): void
+    {
+        $this->row(['api_type' => 'gemini', 'api_key' => 'VIDEO-GEMINI-KEY']);
+        foreach ([
+            ['gemini-flash-latest', 1466, 0],
+            ['gemini-3.6-flash', 1466, 1],
+            ['gemini-3.6-pro', 8192, 3],
+        ] as [$model, $limit, $order]) {
+            DB::table('ai_models')->insert([
+                'provider' => 'gemini',
+                'model_id' => $model,
+                'label' => $model,
+                'max_output_tokens' => $limit,
+                'sort_order' => $order,
+                'status' => 1,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+
+        $migration = require database_path('migrations/2026_12_03_170000_correct_gemini_flash_catalog_output_limits.php');
+        $migration->up();
+        $this->forgetSingletons();
+
+        $chain = app(AiConfigurationResolver::class)->resolveChain('video_generation', 7);
+        $this->assertSame('gemini-flash-latest', $chain[0]->model);
+        $this->assertSame(65536, DB::table('ai_models')->where('model_id', 'gemini-flash-latest')->value('max_output_tokens'));
+        $this->assertSame(8192, DB::table('ai_models')->where('model_id', 'gemini-3.6-pro')->value('max_output_tokens'));
     }
 
     // ---- capability ------------------------------------------------------
