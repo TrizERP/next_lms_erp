@@ -88,6 +88,11 @@ class Kernel extends ConsoleKernel
             }
         })->everyMinute()->name('users-attendance-agent-tick')->withoutOverlapping(15);
 
+        // Central AI orchestrator: runs queued orchestration requests, recovers stuck ones and watches the agent
+        // fleet. Off until AI_ORCHESTRATOR_TICK_ENABLED=true; ai:orchestrator-tick can always be run by hand.
+        $schedule->command('ai:orchestrator-tick')->everyMinute()->name('ai-orchestrator-tick')->withoutOverlapping(15)
+            ->when(fn () => (bool) config('ai.orchestration.tick_enabled', false));
+
         // MariaDB -> Neo4j outbox. Controllers flush inline so a change is
         // visible immediately; this is the safety net that catches anything the
         // inline flush could not deliver (Neo4j restart, bolt timeout) and, more

@@ -4,6 +4,10 @@ namespace App\Http\Controllers\AI;
 
 use App\Domain\AI\Orchestration\AgentDescriptor;
 use App\Domain\AI\Orchestration\CentralAgentRegistry;
+use App\Domain\AI\Orchestration\AgentDetailService;
+use App\Domain\AI\Orchestration\AutonomousMode;
+use App\Domain\AI\Orchestration\FleetMonitor;
+use App\Domain\AI\Orchestration\OrchestrationQueue;
 use App\Domain\AI\Orchestration\OrchestrationGraphService;
 use App\Domain\AI\Orchestration\OrchestrationRunStore;
 use App\Domain\AI\Orchestration\WorkflowOrchestrator;
@@ -26,6 +30,12 @@ class OrchestrationController extends AiController
         private readonly OrchestrationRunStore $store,
         private readonly OrchestrationGraphService $graph,
         private readonly AdministratorCheck $adminCheck,
+        private readonly OrchestrationQueue $queue,
+        private readonly FleetMonitor $fleet,
+        private readonly AutonomousMode $autonomous,
+        private readonly AgentDetailService $details,
+        private readonly \App\Domain\AI\Orchestration\ModuleWorkflowService $workflows,
+        private readonly \App\Domain\AI\Orchestration\AutonomousSupervisor $supervisor,
     ) {
     }
 
@@ -200,6 +210,155 @@ class OrchestrationController extends AiController
                 $result,
                 $result['synced'] ? 200 : 503
             );
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+
+    /** Live state of every existing agent, read from the stores they already write to. */
+    public function fleet(Request $request)
+    {
+        try {
+            $scope = $this->scope($request);
+
+            return $this->success('Agent fleet loaded.', [
+                'fleet' => $this->fleet->snapshotCached($scope->selectedInstituteId),
+                'queue' => $this->queue->counts($scope->selectedInstituteId),
+            ]);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+
+    /** Queue a request for the autonomous supervisor instead of running it inside this HTTP call. */
+    public function submit(Request $request)
+    {
+        try {
+            $scope = $this->scope($request);
+            $validated = $request->validate([
+                'request' => 'required_without:tasks|string|max:2000',
+                'product' => 'nullable|string|in:all,k12,people_competency,enterprise_brain,shared',
+                'tasks' => 'nullable|array|min:1|max:20',
+                'input' => 'nullable|array',
+                'entities' => 'nullable|array',
+                'capabilities' => 'nullable|array',
+                'max_agents' => 'nullable|integer|min:1|max:12',
+            ]);
+
+            // Reject an impossible plan now, while the caller can still fix it, rather than failing it later in the queue.
+            $this->orchestrator->plan((string) ($validated['request'] ?? ''), $scope, $validated);
+
+            $entry = $this->queue->submit((string) ($validated['request'] ?? 'Explicit DAG execution'), $scope, $validated);
+
+            return $this->success('Orchestration request queued.', ['queued' => $entry], 202);
+        } catch (\InvalidArgumentException $e) {
+            return $this->failure($e->getMessage(), 422);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+
+    public function queue(Request $request)
+    {
+        try {
+            $scope = $this->scope($request);
+
+            return $this->success('Orchestration queue loaded.', [
+                'counts' => $this->queue->counts($scope->selectedInstituteId),
+                'items' => $this->queue->list($scope->selectedInstituteId, $this->limit($request, 30, 100)),
+            ]);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+
+    public function cancel(Request $request, string $ticket)
+    {
+        try {
+            $scope = $this->scope($request);
+            $entry = $this->queue->cancel($ticket, $scope->selectedInstituteId);
+
+            return $entry === null
+                ? $this->failure('No such queued request in your scope.', 404)
+                : $this->success($entry['status'] === 'cancelled' ? 'Request cancelled.' : 'Request already started; it will finish.', ['queued' => $entry]);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+    /** State and recent cycle summaries of the autonomous mode for the caller's institute. */
+    public function autonomous(Request $request)
+    {
+        try {
+            $scope = $this->scope($request);
+
+            return $this->success('Autonomous mode loaded.', [
+                'autonomous' => $this->autonomous->state($scope->selectedInstituteId),
+                'preview' => $this->supervisor->preview($scope->selectedInstituteId),
+                'scheduler_enabled' => (bool) config('ai.orchestration.tick_enabled', false),
+            ]);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+
+    public function startAutonomous(Request $request)
+    {
+        try {
+            $scope = $this->scope($request);
+            if (! $this->adminCheck->isAdministrator($scope)) {
+                return $this->failure('Starting autonomous mode requires administrator privileges.', 403);
+            }
+            $v = $request->validate(['interval_seconds' => 'nullable|integer|min:60|max:86400']);
+
+            return $this->success('Autonomous mode started.', ['autonomous' => $this->autonomous->start($scope, $v['interval_seconds'] ?? null)]);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+
+    public function stopAutonomous(Request $request)
+    {
+        try {
+            $scope = $this->scope($request);
+            if (! $this->adminCheck->isAdministrator($scope)) {
+                return $this->failure('Stopping autonomous mode requires administrator privileges.', 403);
+            }
+
+            return $this->success('Autonomous mode stopped.', ['autonomous' => $this->autonomous->stop($scope->selectedInstituteId)]);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+    /** One agent in full: purpose, state, dependencies both ways, run history, orchestration tasks, recovery notes. */
+    public function moduleWorkflow(Request $request, string $module)
+    {
+        try {
+            $scope = $this->scope($request);
+            $product = (string) $request->query('product', 'k12');
+            if (! in_array($product, ['k12', 'people_competency', 'enterprise_brain', 'shared'], true)) {
+                return $this->failure('Unknown product.', 422);
+            }
+            $workflow = $this->workflows->workflow($module, $scope->selectedInstituteId, $product);
+            if ($workflow === null) {
+                return $this->failure('No agents are registered for this module.', 404);
+            }
+
+            return $this->success('Module workflow loaded.', ['workflow' => $workflow]);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+
+    public function agentDetail(Request $request, string $agentKey)
+    {
+        try {
+            $scope = $this->scope($request);
+            $descriptor = $this->registry->find($agentKey, $scope->selectedInstituteId);
+            if ($descriptor === null || ! $descriptor->permitsRole($scope->role)) {
+                return $this->failure('No such agent in your scope.', 404);
+            }
+
+            return $this->success('Agent loaded.', ['detail' => $this->details->detail($agentKey, $scope->selectedInstituteId)]);
         } catch (Throwable $exception) {
             return $this->handle($exception);
         }

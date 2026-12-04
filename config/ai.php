@@ -2234,4 +2234,16 @@ return [
             ],
         ],
     ],
+    /*
+    | Central AI orchestrator.
+    |
+    | chat_bridge: when true, a chat question that spans two or more modules is also queued as an orchestration
+    | run and the answer says so. The chat answer itself is never changed. Default off.
+    */
+    'orchestration' => [
+        'chat_bridge' => (bool) env('AI_ORCHESTRATION_CHAT_BRIDGE', false),
+        // The every-minute scheduler entry (ai:orchestrator-tick). Off by default; the command itself always works.
+        'tick_enabled' => (bool) env('AI_ORCHESTRATOR_TICK_ENABLED', false),
+    ],
+
 ];

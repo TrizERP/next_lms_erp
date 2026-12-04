@@ -344,6 +344,15 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
                 Route::get('/runs/{runReference}', [\App\Http\Controllers\AI\OrchestrationController::class, 'show'])
                     ->where('runReference', '[A-Za-z0-9_\-]+');
                 Route::post('/graph/sync', [\App\Http\Controllers\AI\OrchestrationController::class, 'syncGraph']);
+                Route::get('/fleet', [\App\Http\Controllers\AI\OrchestrationController::class, 'fleet']);
+                Route::post('/submit', [\App\Http\Controllers\AI\OrchestrationController::class, 'submit']);
+                Route::get('/queue', [\App\Http\Controllers\AI\OrchestrationController::class, 'queue']);
+                Route::post('/queue/{ticket}/cancel', [\App\Http\Controllers\AI\OrchestrationController::class, 'cancel'])->where('ticket', '[A-Za-z0-9_\-]+');
+                Route::get('/autonomous', [\App\Http\Controllers\AI\OrchestrationController::class, 'autonomous']);
+                Route::get('/module-workflow/{module}', [\App\Http\Controllers\AI\OrchestrationController::class, 'moduleWorkflow'])->where('module', '[A-Za-z0-9_\-]+');
+                Route::get('/agent-detail/{agentKey}', [\App\Http\Controllers\AI\OrchestrationController::class, 'agentDetail'])->where('agentKey', '[A-Za-z0-9_:\-]+');
+                Route::post('/autonomous/start', [\App\Http\Controllers\AI\OrchestrationController::class, 'startAutonomous']);
+                Route::post('/autonomous/stop', [\App\Http\Controllers\AI\OrchestrationController::class, 'stopAutonomous']);
             });
 
             /*

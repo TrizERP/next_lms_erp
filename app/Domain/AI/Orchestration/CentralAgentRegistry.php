@@ -39,6 +39,10 @@ final class CentralAgentRegistry
 
     /** @var array<string, array<string, mixed>> */
     private const AGENT_METADATA = [
+        // Two manifest rows whose runner classes were never written. They are Fees agents (they ran under Fees),
+        // so they are listed under the Fees module, as unavailable, instead of the generic domain bucket.
+        'fees_next_best_action' => ['product' => 'k12', 'module' => 'fees'],
+        'fees_agentic_insight' => ['product' => 'k12', 'module' => 'fees'],
         'k12_academic_risk' => [
             'product' => 'k12',
             'module' => 'student',
@@ -482,6 +486,37 @@ final class CentralAgentRegistry
                     'step_count' => count($steps),
                     'internal_agents' => $steps,
                 ],
+            );
+        }
+
+        // 3b. LMS / PAL / Fees pipeline stacks that keep their state in tables (see StatePipelineCatalog).
+        foreach (StatePipelineCatalog::STACKS as $key => $cfg) {
+            $available = class_exists($cfg['class']);
+            $descriptors[$key] = new AgentDescriptor(
+                key: $key,
+                name: $cfg['name'],
+                product: 'k12',
+                domain: 'k12',
+                module: $cfg['module'],
+                source: 'state_pipeline',
+                agentType: 'pipeline',
+                purpose: $cfg['invoke'] === 'observe'
+                    ? 'Existing continuous agent, observed by the orchestrator (state read live from its own table).'
+                    : 'Existing continuous agent pipeline, run through its own runPipeline() entry point.',
+                runnerClass: $cfg['class'],
+                capabilities: $cfg['capabilities'],
+                keywords: $cfg['keywords'],
+                entities: $cfg['entities'],
+                signals: [],
+                tools: [],
+                dependencies: [],
+                produces: ['pipeline_state', 'summary_counts'],
+                maxVerb: 'recommend',
+                mayExecuteActions: false,
+                allowedRoles: ['admin', 'staff'],
+                available: $available,
+                unavailableReason: $available ? null : 'Pipeline class is missing.',
+                metadata: ['state_table' => $cfg['table'], 'invoke' => $cfg['invoke']],
             );
         }
 
