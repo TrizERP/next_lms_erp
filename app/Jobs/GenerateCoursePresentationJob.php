@@ -45,9 +45,8 @@ class GenerateCoursePresentationJob implements ShouldQueue, ShouldBeUnique
         // finish or failure, and by ai:queue-recover after a crash.
         $this->uniqueFor = max(60, (int) config('ai_queue.decks.lock_ttl_seconds', 21600));
 
-        // Its own queue, so it is not left waiting in `default` where no worker runs. With the synchronous driver the controller
-        // runs it after the response, as before.
-        if (config('queue.default') !== 'sync') {
+        // Route to the dedicated `ai-decks` database pool whenever async queuing is available so HTTP requests never hang.
+        if (\App\Services\AI\Pipeline\BackgroundTick::usesAsyncAiQueue()) {
             $this->onConnection(self::CONNECTION)->onQueue((string) config('queue.connections.' . self::CONNECTION . '.queue', 'ai-decks'));
         }
     }

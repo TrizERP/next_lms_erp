@@ -333,6 +333,20 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
             Route::post('/agents/{agent}/run', [AgentController::class, 'run'])->where('agent', '[a-z0-9_\-]+');
 
             /*
+            | Centralized AI Orchestration (Master Agent, Central Registry, Neo4j, DAG execution).
+            */
+            Route::prefix('orchestration')->group(function () {
+                Route::get('/agents', [\App\Http\Controllers\AI\OrchestrationController::class, 'agents']);
+                Route::post('/plan', [\App\Http\Controllers\AI\OrchestrationController::class, 'plan']);
+                Route::post('/execute', [\App\Http\Controllers\AI\OrchestrationController::class, 'execute']);
+                Route::post('/stream', [\App\Http\Controllers\AI\OrchestrationController::class, 'stream']);
+                Route::get('/runs', [\App\Http\Controllers\AI\OrchestrationController::class, 'runs']);
+                Route::get('/runs/{runReference}', [\App\Http\Controllers\AI\OrchestrationController::class, 'show'])
+                    ->where('runReference', '[A-Za-z0-9_\-]+');
+                Route::post('/graph/sync', [\App\Http\Controllers\AI\OrchestrationController::class, 'syncGraph']);
+            });
+
+            /*
             | Teach/Learn Course Catalogue Reader Agent - Web Interface Management
             | Start, stop, interval configuration, and continuous loop state without CLI.
             */

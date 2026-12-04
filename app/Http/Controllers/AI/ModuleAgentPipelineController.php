@@ -41,6 +41,7 @@ class ModuleAgentPipelineController extends AiController
 
     public function state(Request $request, string $module): JsonResponse
     {
+        @set_time_limit(180);
         try {
             [$pipeline, $scope] = $this->resolve($request, $module, false);
 
@@ -243,6 +244,7 @@ class ModuleAgentPipelineController extends AiController
 
     public function queueState(Request $request, string $module): JsonResponse
     {
+        @set_time_limit(180);
         try {
             [$pipeline, $scope] = $this->examAssessmentQueue($request, $module);
             $queue = $pipeline->queueState($scope->selectedInstituteId);
@@ -258,6 +260,7 @@ class ModuleAgentPipelineController extends AiController
 
     public function queueStart(Request $request, string $module): JsonResponse
     {
+        @set_time_limit(180);
         try {
             [$pipeline, $scope] = $this->examAssessmentQueue($request, $module);
             $queue = $pipeline->startQueue($scope->selectedInstituteId, $scope, (array) $request->input('chapter_ids', []), $request->only(['easy_pct', 'hard_pct', 'auto_approve']));

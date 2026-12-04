@@ -1227,8 +1227,19 @@ class StudentHomeworkApiController extends Controller
         // the frontend built a URL from the stored value. Keep this well
         // under 50 chars.
         $file_name = 'hwgen/hw' . time() . substr(md5(uniqid('', true)), 0, 6) . '.pdf';
-        $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadHTML($html);
-        $binary = $pdf->output();
+
+        if (\App\Services\Lms\QuestionPaperPdfRenderer::containsNonAscii($html)) {
+            $tmpPdf = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'hwgen_' . bin2hex(random_bytes(6)) . '.pdf';
+            try {
+                \App\Services\Lms\QuestionPaperPdfRenderer::renderHtml($html, $tmpPdf);
+                $binary = (string) file_get_contents($tmpPdf);
+            } finally {
+                @unlink($tmpPdf);
+            }
+        } else {
+            $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadHTML($html);
+            $binary = $pdf->output();
+        }
 
         \Illuminate\Support\Facades\Storage::disk('public')->put('student/' . $file_name, $binary);
 

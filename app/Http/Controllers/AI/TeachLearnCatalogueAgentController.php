@@ -323,6 +323,8 @@ class TeachLearnCatalogueAgentController extends AiController
      */
     public function pipeline(Request $request): JsonResponse
     {
+        @set_time_limit(300);
+
         try {
             $instituteId = $this->resolveInstituteId($request);
             $options = $request->all();
