@@ -106,6 +106,15 @@ class ReconcileCommand extends Command
         // list, not as its own SYNCED/STATIC/NO-SOURCE line.
         ['Standard', 'HAS_FEE_SCHEDULE', 'FeeRecord', null],
         ['StuDetail', 'MADE_PAYMENT', 'FeePayment', null],
+
+        // Added 2026-12-01 (Recommendation Intelligence Neo4j-only audit):
+        // attendance_student -> AttendanceRecord went live 2026-11-27 and was
+        // already spot-checked by neo4j:completeness's ONTOLOGY_WIRING_EDGES,
+        // but had no row here, so --fix could not repair drift on it. Adding
+        // this row to close that gap, not to endorse EngagementGraphReasoningEngine
+        // trusting this edge yet - it still reports itself unavailable because
+        // the resulting ENGAGED_WITH/AttendanceRecord coverage is too thin.
+        ['StuDetail', 'HAS_ATTENDANCE', 'AttendanceRecord', null],
     ];
 
     /**
@@ -146,6 +155,19 @@ class ReconcileCommand extends Command
         'standard'            => 'created_at',
         'sub_std_map'         => 'created_at',
     ];
+
+    /**
+     * Every relationship TYPE this command's --relationships audit covers
+     * (e.g. 'HAS_UNIT'), de-duplicated. Read-only accessor so other tooling
+     * (neo4j:recommendation-audit) can check "is this edge drift-repairable"
+     * without hand-copying K12_EDGES and risking the two lists drifting apart.
+     *
+     * @return array<int, string>
+     */
+    public static function auditedRelationshipTypes(): array
+    {
+        return array_values(array_unique(array_column(self::K12_EDGES, 1)));
+    }
 
     public function handle(ProjectionRegistry $registry, GraphDrain $drain, Neo4jService $neo4j): int
     {

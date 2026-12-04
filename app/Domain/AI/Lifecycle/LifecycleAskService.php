@@ -8,6 +8,7 @@ use App\Domain\AI\Conversation\ConversationStore;
 use App\Domain\AI\Conversation\FollowUpComposer;
 use App\Domain\AI\Conversation\GeneralAnswerService;
 use App\Domain\AI\Conversation\Intent;
+use App\Domain\AI\Lifecycle\Flows\DashboardBriefingFlow;
 use App\Domain\AI\Lifecycle\Modules\ModuleResolver;
 use App\Domain\AI\Lifecycle\Plan\Plan;
 use App\Domain\AI\Workspace\ModuleSuggestions;
@@ -44,6 +45,9 @@ class LifecycleAskService
         private readonly FollowUpComposer $followUps,
         // Optional so a service built by hand keeps the deterministic headline it always had.
         private readonly ?ConversationalNarrator $narrator = null,
+        // The fallback behind the fixed routes: reads the data with read-only tools and answers from what they return.
+        // Optional so a service built by hand keeps exactly the behaviour it had.
+        private readonly ?\App\Domain\AI\Conversation\DataAnswerAgent $agent = null,
     ) {
     }
 
@@ -74,6 +78,15 @@ class LifecycleAskService
         // A question that points at the rows the thread just printed belongs to the
         // module that printed them, whatever domain nouns it happens to contain.
         $options['points_at_previous_answer'] = $threadHint['points_at_previous_answer'];
+
+        // One of the dashboard's own questions, for someone whose dashboard can answer it. Said to the resolver
+        // so it keeps the turn on the dashboard whatever nouns the sentence uses ("fee collection", "departments").
+        unset($options['dashboard_briefing']);
+        $briefingTopic = DashboardBriefingFlow::topicFor($question, $scope);
+
+        if ($briefingTopic !== null) {
+            $options['dashboard_briefing'] = $briefingTopic;
+        }
 
         $resolution = $this->modules->resolve($question, $options, $scope->selectedInstituteId);
 
@@ -300,6 +313,23 @@ class LifecycleAskService
         $context->set('answer_source', $context->get('out_of_page') !== null ? 'out_of_page' : 'stages');
 
         if ($headline === null) {
+            // Nothing was taught to route this sentence. The agent decides what it is: a question about this school is
+            // answered from the data its tools return (or "the data does not hold that"); small talk and general knowledge it
+            // answers directly and labels as such. It comes BEFORE the plain general answer, because a school question that
+            // the fixed routes missed ("how many subjects on standard 6?") must not be answered from a model's memory.
+            $viaAgent = $this->dataAgent($context, $trace);
+
+            if ($viaAgent !== null) {
+                $context->set('answer_source', 'agent');
+
+                return $this->compose->make(
+                    $viaAgent['headline'],
+                    array_merge($sections, $viaAgent['sections']),
+                    $context->actions(),
+                    $followUps
+                );
+            }
+
             // Before falling back to "nothing to report", see whether this was simply
             // not an ERP question. general() returns null for anything that was refused
             // or that the estate should have answered, so a real refusal keeps its own
@@ -416,6 +446,89 @@ class LifecycleAskService
     }
 
     /**
+     * The answer read from the school's data by the agent, as a headline and the sections to show with it. Null when the
+     * agent is off, has no model, or could not answer, so the caller falls back to the plain refusal it always had.
+     *
+     * @return array{headline:string, sections:array<int,array<string,mixed>>}|null
+     */
+    private function dataAgent(StageContext $context, LifecycleTrace $trace): ?array
+    {
+        if ($this->agent === null || ! $this->agent->isAvailable()) {
+            return null;
+        }
+
+        // A refusal keeps its own message: only a turn that was merely unrouted (planning could not place it) is read by the
+        // agent. A block anywhere else (no permission, tool refused, provider down) has a reason the person is owed, and a
+        // model must not smooth it over. Likewise when a tool already returned data or a case was built: the estate has
+        // answered.
+        // A sentence that names no module can still reach reasoning, which then reports "no student or case identified":
+        // for such a sentence that means "there was no subject", not a refusal worth keeping (same rule as general()).
+        $domainFree = $context->get('modules_considered', []) === [];
+
+        foreach (StageKey::inExecutionOrder() as $key) {
+            if ($key === StageKey::Planning || ($domainFree && $key === StageKey::Reasoning)) {
+                continue;
+            }
+
+            if ($trace->outcomeOf($key)->status === StageStatus::Blocked) {
+                return null;
+            }
+        }
+
+        foreach ($context->toolCalls() as $call) {
+            if (($call['status'] ?? null) === 'completed' || ($call['count'] ?? 0) > 0) {
+                return null;
+            }
+        }
+
+        if ($context->cases !== [] || $context->sections() !== []) {
+            return null;
+        }
+
+        $answer = $this->agent->answer($context->question, $this->historyFor($context), $context->scope, $context->module->key);
+
+        if ($answer === null) {
+            return null;
+        }
+
+        $sections = [];
+
+        if (($answer['details'] ?? null) !== null) {
+            $sections[] = $this->compose->text('Details', (string) $answer['details']);
+        }
+
+        $table = $answer['table'] ?? null;
+
+        if (is_array($table) && ! empty($table['rows'])) {
+            $items = [];
+
+            foreach ($table['rows'] as $row) {
+                $items[] = [
+                    'title' => (string) $row['label'],
+                    'lines' => [],
+                    'meta' => array_map('strval', array_filter((array) ($row['values'] ?? []), 'is_scalar')),
+                ];
+            }
+
+            $sections[] = $this->compose->records($table['title'] !== '' ? (string) $table['title'] : 'Data', $items);
+        }
+
+        if (! $answer['general']) {
+            $note = "Read live from this school's records (".implode(', ', $answer['tools'] ?: ['no data tool was needed']).'). Figures are taken from what those reads returned.';
+
+            if (! $answer['verified']) {
+                $note .= ' Some figures in this answer could not be matched to the data, so check them before relying on them.';
+            }
+
+            $sections[] = $this->compose->text('Source', $note);
+        } else {
+            $sections[] = $this->generalProvenance();
+        }
+
+        return ['headline' => $answer['headline'], 'sections' => array_values(array_filter($sections))];
+    }
+
+    /**
      * A general answer, when and only when this was not an ERP question.
      *
      * The dangerous version of this feature answers "how many students are in 8B?" from a
@@ -506,6 +619,38 @@ class LifecycleAskService
     }
 
     /**
+     * The last few question / answer pairs of this thread, oldest first. Empty for a new or unstored thread.
+     *
+     * @return array<int, array{question:string, answer:string}>
+     */
+    private function recentTurnsOf(StageContext $context): array
+    {
+        $id = $context->thread['id'] ?? null;
+
+        if ($id === null || ! \Illuminate\Support\Facades\Schema::hasTable('ai_conversation_turns')) {
+            return [];
+        }
+
+        $rows = \Illuminate\Support\Facades\DB::table('ai_conversation_turns')
+            ->where('conversation_id', (int) $id)
+            ->where('user_id', $context->scope->userId)
+            ->orderByDesc('sequence')
+            ->limit(4)
+            ->get(['question', 'answer']);
+
+        $turns = [];
+
+        foreach ($rows->reverse() as $row) {
+            $answer = json_decode((string) $row->answer, true);
+            $headline = is_array($answer) ? trim((string) ($answer['headline'] ?? '')) : trim((string) $row->answer);
+
+            $turns[] = ['question' => (string) $row->question, 'answer' => $headline];
+        }
+
+        return $turns;
+    }
+
+    /**
      * Prior turns of this thread, so a general follow-up keeps its subject.
      *
      * @return array<int, array{role:string, content:string}>
@@ -514,8 +659,11 @@ class LifecycleAskService
     {
         $turns = $context->thread['recent_turns'] ?? null;
 
+        // The thread record carries no transcript (only structured memory), so `recent_turns` was never filled and a
+        // follow-up reached the model with no earlier conversation: "and for class 7?" had nothing to follow. Read the last
+        // few turns of this thread, newest last, with each answer reduced to its headline.
         if (! is_array($turns)) {
-            return [];
+            $turns = $this->recentTurnsOf($context);
         }
 
         $history = [];
@@ -557,6 +705,32 @@ class LifecycleAskService
      */
     private function fallback(StageContext $context, LifecycleTrace $trace): array
     {
+        // Every tool the turn tried was refused, and each refusal says why ("available to administrators
+        // only"). That reason is the answer: "Laravel MCP refused 2 tool calls" read as a fault of the app,
+        // when the account simply is not allowed to see this data.
+        $refusals = [];
+        $anyCompleted = false;
+
+        foreach ($context->toolCalls() as $call) {
+            if (($call['status'] ?? null) === 'completed') {
+                $anyCompleted = true;
+            }
+
+            $reason = trim((string) ($call['error'] ?? ''));
+
+            if (($call['status'] ?? null) === 'blocked' && $reason !== '') {
+                $reason = preg_replace('/^This tool is /i', 'That is ', $reason) ?? $reason;
+                $refusals[$reason] = rtrim($reason, '.') . '.';
+            }
+        }
+
+        if (! $anyCompleted && $refusals !== []) {
+            return [
+                'I cannot show that for this account.',
+                $this->compose->text('Why', implode(' ', array_values($refusals)) . ' Sign in with an account that has access, or ask an administrator.'),
+            ];
+        }
+
         foreach (StageKey::inExecutionOrder() as $key) {
             $outcome = $trace->outcomeOf($key);
 

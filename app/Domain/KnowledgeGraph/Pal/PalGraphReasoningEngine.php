@@ -5,6 +5,8 @@ namespace App\Domain\KnowledgeGraph\Pal;
 use App\Services\PAL\Coherence\CoherenceMapRepository;
 use App\Services\PAL\Coherence\CoherenceRecommender;
 use App\Services\PAL\Coherence\GraphRagRetriever;
+use Illuminate\Support\Facades\Log;
+use Throwable;
 
 /**
  * Turns the Set Coherence Map (Neo4j, PAL's own prerequisite graph) into
@@ -59,7 +61,14 @@ class PalGraphReasoningEngine
 
     private function nextBestActionCard(int $learnerId, int $standardId, int $subjectId): array
     {
-        $result = $this->recommender->nextBestAction($learnerId, $standardId, $subjectId);
+        try {
+            $result = $this->recommender->nextBestAction($learnerId, $standardId, $subjectId);
+        } catch (Throwable $e) {
+            Log::warning('PalGraphReasoningEngine next-best-action traversal error: '.$e->getMessage());
+
+            return $this->unavailable('pal.graph_reasoning.next_best_action', 'Next best action (graph reasoning)', 'The graph traversal failed: '.$e->getMessage());
+        }
+
         $why = $result['why'] ?? [];
         $rule = $why['rule'] ?? $result['action'];
 
@@ -77,9 +86,18 @@ class PalGraphReasoningEngine
             ];
         }
 
-        $context = $result['concept'] !== null
-            ? $this->ragRetriever->contextFor($learnerId, (int) $result['concept']['id'], $this->resolveTenantForLearner($learnerId))
-            : null;
+        $context = null;
+
+        if ($result['concept'] !== null) {
+            try {
+                $context = $this->ragRetriever->contextFor($learnerId, (int) $result['concept']['id'], $this->resolveTenantForLearner($learnerId));
+            } catch (Throwable $e) {
+                // Enrichment only — the recommendation itself already succeeded
+                // above, so a failure here degrades the card's extra context
+                // to null rather than discarding an otherwise-valid card.
+                Log::warning('PalGraphReasoningEngine rag-context enrichment error: '.$e->getMessage());
+            }
+        }
 
         return [
             'id' => 'pal.graph_reasoning.next_best_action',
@@ -105,7 +123,13 @@ class PalGraphReasoningEngine
 
     private function healthCard(int $standardId, int $subjectId, int $tenant): array
     {
-        $health = $this->map->health($standardId, $subjectId, $tenant);
+        try {
+            $health = $this->map->health($standardId, $subjectId, $tenant);
+        } catch (Throwable $e) {
+            Log::warning('PalGraphReasoningEngine health traversal error: '.$e->getMessage());
+
+            return $this->unavailable('pal.graph_reasoning.health', 'Coherence map health (root blockers, cycles)', 'The graph traversal failed: '.$e->getMessage());
+        }
 
         if ($health['concepts'] === 0) {
             return $this->unavailable(

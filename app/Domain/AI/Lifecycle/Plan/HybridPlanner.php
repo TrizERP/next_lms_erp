@@ -25,6 +25,8 @@ class HybridPlanner implements Planner
         private readonly DeterministicPlanner $deterministic,
         private readonly LlmPlanner $llm,
         private readonly ModuleReadPlanner $moduleRead,
+        // When present and able to answer, a question no taught route matched is left to it (see plan()).
+        private readonly ?\App\Domain\AI\Conversation\DataAnswerAgent $agent = null,
     ) {
     }
 
@@ -63,6 +65,15 @@ class HybridPlanner implements Planner
         }
 
         if (! $context->module->supports('conversational')) {
+            return null;
+        }
+
+        // No taught route matched. The data agent answers these better than either planner below: it reads across every
+        // module's read tools, looks at what came back and may read again, where the model planner picks tools for one
+        // module in a single pass and the module read calls the first tools with default arguments (and so answered
+        // "how many subjects on standard 6?" with a list of students). Returning null here hands the turn to the agent
+        // in LifecycleAskService; when the agent is off or has no model, the two planners below run exactly as before.
+        if ($this->agent !== null && $this->agent->isAvailable()) {
             return null;
         }
 

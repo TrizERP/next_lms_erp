@@ -4,9 +4,11 @@ namespace App\Agents\CurriculumPlanning;
 
 use App\Domain\AI\Agents\Agent;
 use App\Domain\AI\Agents\AgentContext;
+use App\Domain\AI\Evidence\EvidenceItem;
+use App\Domain\AI\Signals\DetectedSignal;
+use App\Domain\AI\Signals\ThresholdRegistry;
 use App\Services\Mcp\CurriculumPlanningReportService;
 use App\Services\Mcp\McpRequestContext;
-use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -17,14 +19,23 @@ use Illuminate\Support\Facades\DB;
  * The agent may detect, analyze, diagnose, and draft. It may not alter course configurations
  * or change scheduled periods directly. All recommendations are stored in the pending
  * approval queue for academic coordinator / educator sign-off.
+ *
+ * Behind-schedule periods are read per-period (from `lms_lesson_plan_periods`, scoped by
+ * standard/subject), but the registered `curriculum_pacing_gap` signal
+ * (`ai_signal_definitions`) is declared against the `curriculum` entity. So periods are
+ * grouped back to the curriculum they belong to (via their lesson plan's standard_id +
+ * subject_id, matched against `lms_curriculum`) before a signal is raised — one signal
+ * per curriculum, carrying every behind-schedule period as its evidence.
  */
 class CurriculumPlanningAgent implements Agent
 {
     private const CASE_TYPE = 'curriculum_planning_review';
     private const WORKFLOW_KEY = 'curriculum_planning_review';
+    private const SIGNAL_KEY = 'curriculum_pacing_gap';
 
     public function __construct(
         private readonly CurriculumPlanningReportService $reportService,
+        private readonly ThresholdRegistry $thresholds,
     ) {
     }
 
@@ -88,6 +99,8 @@ class CurriculumPlanningAgent implements Agent
             ];
         }
 
+        $governedCases = $this->raiseGovernedSignals($context, $tenantId, $curricula, $behindPeriods);
+
         return [
             'sub_institute_id' => $tenantId,
             'curricula_scanned' => count($curricula),
@@ -97,6 +110,7 @@ class CurriculumPlanningAgent implements Agent
             'average_coverage_pct' => $coverageData['average_coverage_pct'] ?? 0.0,
             'completion_rate_pct' => $paceData['completion_rate_pct'] ?? 0.0,
             'cases' => $cases,
+            'governed_cases' => $governedCases,
             'confidence' => 1.0,
             'message' => sprintf(
                 'Scanned %d curricula across %d units. Detected %d behind-schedule lesson period(s).',

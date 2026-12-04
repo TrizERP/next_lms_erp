@@ -211,14 +211,26 @@ class RecommendationDrafter
     {
         $prefix = sprintf('REC-%d-', now()->year);
 
-        $last = DB::table('ai_recommendations')
+        // The highest NUMBERED reference this year. Reading "the last row" broke once a row carried a
+        // reference with letters (REC-2026-PA2BAB82219, from seeded data): its numeric part reads as 0, so the
+        // next reference came out as REC-2026-000001, which already existed, and every recommendation insert
+        // (and with it the whole agent run behind "Which students are at academic risk?") failed on the
+        // unique index.
+        $max = DB::table('ai_recommendations')
             ->where('recommendation_reference', 'like', $prefix . '%')
-            ->orderByDesc('id')
-            ->value('recommendation_reference');
+            ->whereRaw('recommendation_reference REGEXP ?', ['^' . $prefix . '[0-9]+$'])
+            ->selectRaw('MAX(CAST(SUBSTRING(recommendation_reference, ?) AS UNSIGNED)) as seq', [strlen($prefix) + 1])
+            ->value('seq');
 
-        $sequence = $last ? ((int) substr($last, strlen($prefix))) + 1 : 1;
+        $sequence = ((int) $max) + 1;
 
-        return $prefix . str_pad((string) $sequence, 6, '0', STR_PAD_LEFT);
+        // Another run may have taken that number a moment ago; step past anything that exists.
+        do {
+            $reference = $prefix . str_pad((string) $sequence, 6, '0', STR_PAD_LEFT);
+            $sequence++;
+        } while (DB::table('ai_recommendations')->where('recommendation_reference', $reference)->exists());
+
+        return $reference;
     }
 
     private function hydrate(object $row): array

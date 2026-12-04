@@ -3,6 +3,10 @@
 namespace App\Http\Controllers\api;
 
 use App\Http\Controllers\Controller;
+use App\Services\Dashboards\AttentionLinks;
+use App\Services\Dashboards\DashboardIntelligence;
+use App\Services\Dashboards\ModuleRoleLens;
+use App\Services\Fees\FeesDashboardInsights;
 use App\Http\Controllers\fees\fees_report\feesDefaulterReportController;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -19,6 +23,48 @@ use function App\Helpers\FeeMonthId;
  */
 class FeesDashboardApiController extends Controller
 {
+    /**
+     * What the Fees dashboard says needs attention, the school's fee position, the classes that carry it and the pace of
+     * collection. Who is asking and for which school and year come from the login, never from the request, and only the
+     * roles that already see the dashboard's fees panel may call it.
+     *
+     * It reads the same ledger the assistant's `fees.position` tool reads, so the two give one figure.
+     */
+    public function insights(Request $request): JsonResponse
+    {
+        $role = RoleWorkspaceApiController::roleKeyFor((string) session()->get('user_profile_name'));
+
+        if (session()->get('is_student') || ! in_array($role, RoleWorkspaceApiController::FEES_ROLES, true)) {
+            return response()->json(['status' => '0', 'message' => 'The fees dashboard is not available for your role.'], 403);
+        }
+
+        $tenant = (string) (int) session()->get('sub_institute_id');
+        $syear = (string) session()->get('syear');
+
+        if ($tenant === '0' || $syear === '') {
+            return response()->json(['status' => '0', 'message' => 'No school or academic year is selected.'], 422);
+        }
+
+        $payload = app(FeesDashboardInsights::class)->build($tenant, $syear);
+
+        // What the reader sees depends on their job: leadership everything, the accounts desk the same with names, the board
+        // totals only (no student names, and "ask" rather than "do").
+        $lens = ModuleRoleLens::lens('fees', $role);
+
+        if (! $lens['people']) {
+            $payload['top_accounts'] = [];
+        }
+
+        if (isset($payload['attention'])) {
+            $payload['attention'] = AttentionLinks::apply('fees', ModuleRoleLens::apply(['kpis' => [], 'attention' => $payload['attention'], 'lists' => []], $lens)['attention'], $lens);
+        }
+
+        $payload['audience'] = ['role' => $role, 'view' => $lens['view'], 'label' => $lens['label'], 'note' => $lens['note'], 'people' => $lens['people']];
+        $payload['intelligence'] = DashboardIntelligence::for('fees', (int) $tenant, (int) $syear, $lens, is_array($payload['kpis'] ?? null) ? $payload['kpis'] : []);
+
+        return response()->json(['status' => '1', 'message' => 'Success'] + $payload);
+    }
+
     public function summary(Request $request): JsonResponse
     {
         $validated = $request->validate([

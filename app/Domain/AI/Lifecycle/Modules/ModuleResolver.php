@@ -109,6 +109,15 @@ class ModuleResolver
             return $this->answer($modules['exam_assessment'], 'exam_question_pinned', $scores);
         }
 
+        // 0b. One of the dashboard's own questions, typed on the dashboard ("which classes or departments need my
+        // attention?"). Its words name classes and departments, which would hand it to the Staff module and answer
+        // with a teacher list; on this page it is a question about the dashboard, whatever nouns it uses.
+        $page = $options['route'] ?? null;
+        if (isset($modules['dashboard']) && is_string($page) && $page !== '' && ($options['dashboard_briefing'] ?? null) !== null
+            && $this->fromRoute($page, $modules)?->key === 'dashboard') {
+            return $this->answer($modules['dashboard'], 'dashboard_briefing_question', $scores);
+        }
+
         // 1. Named outright — unless the words plainly belong somewhere else.
         if (is_string($explicit) && isset($modules[$explicit])) {
             // An elliptical follow-up carries no domain signal of its own, so the screen

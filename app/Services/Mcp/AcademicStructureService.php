@@ -36,6 +36,18 @@ class AcademicStructureService
         $standards = $this->standards($context, $gradeId);
         $divisions = $this->divisions($context);
 
+        // Strength: how many students sit in each class (and division). Asked for on purpose, because it costs a grouped query.
+        $strength = ($filters['include_student_counts'] ?? false) === true ? $this->strength($context, $divisions) : null;
+
+        if ($strength !== null) {
+            $standards = array_map(static function (array $s) use ($strength) {
+                $s['students'] = $strength['by_standard'][$s['standard_id']]['students'] ?? 0;
+                $s['by_division'] = $strength['by_standard'][$s['standard_id']]['divisions'] ?? [];
+
+                return $s;
+            }, $standards);
+        }
+
         // Divisions are institute-wide rather than per-standard in this schema, so the
         // honest thing is to say so rather than imply a nesting that is not there.
         return [
@@ -48,9 +60,64 @@ class AcademicStructureService
                 'grades' => count($grades),
                 'standards' => count($standards),
                 'divisions' => count($divisions),
-            ],
+            ] + ($strength === null ? [] : ['students' => $strength['total']]),
+            'students_basis' => $strength === null ? null : $strength['basis'],
+            // Students whose enrolment points at a class that is not defined for this institute: counted in the total, and
+            // named here so the classes plus this figure add up to it rather than leaving the reader a few short.
+            'students_in_unlisted_class' => $strength === null ? null : max(0, $strength['total'] - array_sum(array_column($standards, 'students'))),
             'note' => 'Divisions are defined for the institute rather than per standard, so a '
                 . 'standard and a division are combined at enrolment rather than pre-paired here.',
+        ];
+    }
+
+    /**
+     * Enrolled, active students per standard and division for the request's academic year.
+     *
+     * @param  array<int, array<string, mixed>>  $divisions
+     * @return array{total:int, basis:string, by_standard:array<int, array{students:int, divisions:array<int, array<string,mixed>>}>}
+     */
+    private function strength(McpRequestContext $context, array $divisions): array
+    {
+        if (! Schema::hasTable('tblstudent_enrollment') || ! Schema::hasTable('tblstudent')) {
+            return ['total' => 0, 'basis' => 'no enrolment table', 'by_standard' => []];
+        }
+
+        $query = DB::table('tblstudent_enrollment as e')
+            ->join('tblstudent as s', 's.id', '=', 'e.student_id')
+            ->where('e.sub_institute_id', $context->selectedInstituteId)
+            ->whereNull('e.end_date')
+            ->where('s.status', 1);
+
+        if ($context->academicYear !== null) {
+            $query->where('e.syear', $context->academicYear);
+        }
+
+        $rows = $query
+            ->selectRaw('e.standard_id, e.section_id, COUNT(DISTINCT e.student_id) as students')
+            ->groupBy('e.standard_id', 'e.section_id')
+            ->get();
+
+        $names = [];
+
+        foreach ($divisions as $d) {
+            $names[$d['division_id']] = $d['name'];
+        }
+
+        $by = [];
+        $total = 0;
+
+        foreach ($rows as $r) {
+            $std = (int) $r->standard_id;
+            $n = (int) $r->students;
+            $by[$std]['students'] = ($by[$std]['students'] ?? 0) + $n;
+            $by[$std]['divisions'][] = ['division_id' => (int) $r->section_id, 'name' => $names[(int) $r->section_id] ?? null, 'students' => $n];
+            $total += $n;
+        }
+
+        return [
+            'total' => $total,
+            'basis' => 'Active students currently enrolled'.($context->academicYear !== null ? ' for academic year '.$context->academicYear : '').'.',
+            'by_standard' => $by,
         ];
     }
 
@@ -145,6 +212,20 @@ class AcademicStructureService
         // that has never set it would otherwise get an empty catalogue.
         if (($filters['active_only'] ?? false) === true) {
             $query->where('status', 1);
+        }
+
+        // The subjects of one class, from the school's subject-to-standard mapping (what the timetable and the
+        // curriculum are built from). Without this the tool could only list every subject the school has ever defined.
+        $standardId = (int) ($filters['standard_id'] ?? 0);
+
+        if ($standardId > 0 && Schema::hasTable('sub_std_map')) {
+            $mapped = DB::table('sub_std_map')
+                ->where('sub_institute_id', $context->selectedInstituteId)
+                ->where('standard_id', $standardId)
+                ->when(Schema::hasColumn('sub_std_map', 'deleted_at'), fn ($q) => $q->whereNull('deleted_at'))
+                ->pluck('subject_id');
+
+            $query->whereIn('id', $mapped);
         }
 
         $search = trim((string) ($filters['query'] ?? ''));
