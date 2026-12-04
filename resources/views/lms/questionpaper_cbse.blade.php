@@ -12,12 +12,14 @@
         }
         
         body {
-            font-family: 'Times New Roman', Times, serif;
+            font-family: 'Noto Sans Devanagari', 'Noto Sans Gujarati', 'Noto Sans', 'Nirmala UI', 'Mangal', 'Lohit Devanagari', 'FreeSans', 'DejaVu Sans', 'Times New Roman', Times, serif;
             font-size: 14px;
             line-height: 1.6;
             color: #000;
             background: #fff;
             padding: 20px;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
         }
         
         .cbse-paper {

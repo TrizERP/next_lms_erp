@@ -355,11 +355,22 @@ class questionpaperController extends Controller
         </html>';
 
         //Get Question Paper Data
-        $data['questionpaper_data'] = questionpaperModel::find($questionpaper_id)->toArray();
+        $paperModel = questionpaperModel::find($questionpaper_id);
+        if (!$paperModel) {
+            throw new \RuntimeException("Question paper {$questionpaper_id} not found.");
+        }
+        $data['questionpaper_data'] = $paperModel->toArray();
 
-        //Get all questions subject wise
-        $question_ids = explode(",", $data['questionpaper_data']['question_ids']);
-        $data['question_arr'] = lmsQuestionMasterModel::whereIn("id", $question_ids)->get()->toArray();
+        //Get all questions subject wise (preserving the paper's question_ids sequence)
+        $question_ids = array_values(array_filter(array_map('intval', explode(',', (string) ($data['questionpaper_data']['question_ids'] ?? '')))));
+        if ($question_ids !== []) {
+            $order = array_flip($question_ids);
+            $questions = lmsQuestionMasterModel::whereIn("id", $question_ids)->get()->toArray();
+            usort($questions, static fn ($a, $b) => ($order[$a['id']] ?? PHP_INT_MAX) <=> ($order[$b['id']] ?? PHP_INT_MAX));
+            $data['question_arr'] = $questions;
+        } else {
+            $data['question_arr'] = [];
+        }
 
         $answer = array();
         foreach ($data['question_arr'] as $key => $val) {
@@ -408,33 +419,12 @@ class questionpaperController extends Controller
     }
 
     /**
-     * Renders an HTML file to a PDF file using Dompdf (pure PHP, no external
-     * binary). Replaces the previous exec('/usr/local/bin/wkhtmltopdf ...')
-     * call, which depended on a Unix-only binary at a hardcoded path, was not
-     * available on every environment, wasn't shell-escaped, and swallowed
-     * failures silently (exec() returns the last output line, never throws).
+     * Renders an HTML file to a PDF file with Unicode/Indic script support
+     * (headless Chromium when available, or Dompdf with the bundled Indic TTF font).
      */
     public function htmlToPDF($htmlPath, $pdfPath)
     {
-        if (!file_exists($htmlPath)) {
-            throw new \RuntimeException("htmlToPDF: source HTML file not found: {$htmlPath}");
-        }
-
-        $options = new Options();
-        $options->set('isHtml5ParserEnabled', true);
-        $options->set('isRemoteEnabled', true);
-        $options->set('defaultPaperSize', 'a4');
-
-        $dompdf = new Dompdf($options);
-        $dompdf->loadHtml(file_get_contents($htmlPath));
-        $dompdf->setPaper('A4', 'portrait');
-        $dompdf->render();
-
-        file_put_contents($pdfPath, $dompdf->output());
-
-        if (!file_exists($pdfPath)) {
-            throw new \RuntimeException("htmlToPDF: failed to write PDF to {$pdfPath}");
-        }
+        \App\Services\Lms\QuestionPaperPdfRenderer::render((string) $htmlPath, (string) $pdfPath);
 
         return true;
     }
@@ -621,6 +611,11 @@ public function edit(Request $request, $id)
                 "message"     => "Question-Paper Update Cancel Or failed",
             ];
         }else{
+        try {
+            $this->generatePDF($questionpaper, $id);
+        } catch (\Throwable $e) {
+            Log::error("questionpaperController::update PDF generation failed for paper {$id}: {$e->getMessage()}");
+        }
         $res = [
             "status_code" => 1,
             "message"     => "Question-Paper Updated Successfully",

@@ -340,6 +340,33 @@ class AiServiceProvider extends ServiceProvider
             $app->make(ExplanationBuilder::class),
             $app->make(RecommendationDrafter::class)
         ));
+
+        // ---- Centralized AI Orchestration Layer ----------------------------
+
+        $this->app->singleton(\App\Domain\AI\Orchestration\CentralAgentRegistry::class, fn ($app) => new \App\Domain\AI\Orchestration\CentralAgentRegistry(
+            $app->make(AgentRegistry::class),
+            $app
+        ));
+
+        $this->app->singleton(\App\Domain\AI\Orchestration\OrchestrationGraphService::class, function ($app) {
+            $neo4j = null;
+
+            try {
+                $neo4j = $app->make(Neo4jService::class);
+            } catch (Throwable) {
+                $neo4j = null;
+            }
+
+            return new \App\Domain\AI\Orchestration\OrchestrationGraphService($neo4j);
+        });
+
+        $this->app->singleton(\App\Domain\AI\Orchestration\AgentSelector::class);
+        $this->app->singleton(\App\Domain\AI\Orchestration\TaskDecomposer::class);
+        $this->app->singleton(\App\Domain\AI\Orchestration\AgentHandoffBus::class);
+        $this->app->singleton(\App\Domain\AI\Orchestration\ExistingAgentExecutor::class);
+        $this->app->singleton(\App\Domain\AI\Orchestration\OrchestrationRunStore::class);
+        $this->app->singleton(\App\Domain\AI\Orchestration\WorkflowOrchestrator::class);
+        $this->app->singleton(\App\Domain\AI\Orchestration\MasterOrchestrationAgent::class);
     }
 
     // ---- AI Workspace ------------------------------------------------------

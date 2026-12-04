@@ -3,7 +3,9 @@
 namespace App\Services\AI\Pipeline;
 
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Throwable;
 
 /**
@@ -83,5 +85,97 @@ class BackgroundTick
 
             return is_dir('/proc/' . $pid);
         });
+    }
+
+    /**
+     * Whether AI study-document / presentation / assessment jobs can be placed on the database pool (`ai_docs` / `ai_decks`)
+     * instead of running inline via `afterResponse()` / `terminating()` inside the web request.
+     *
+     * Even when `QUEUE_CONNECTION=sync`, HTTP web requests with a `jobs` table must NOT run 10+ minute generations
+     * inside the request lifecycle, because proxies / serverless gateways (Vercel) time out with HTTP 504.
+     */
+    public static function usesAsyncAiQueue(): bool
+    {
+        if (config('queue.default') !== 'sync') {
+            return true;
+        }
+
+        if (app()->runningInConsole() || app()->runningUnitTests()) {
+            return false;
+        }
+
+        static $hasJobsTable = null;
+        if ($hasJobsTable === null) {
+            try {
+                $hasJobsTable = Schema::hasTable('jobs');
+            } catch (Throwable) {
+                $hasJobsTable = false;
+            }
+        }
+
+        return $hasJobsTable;
+    }
+
+    /**
+     * Dispatch an AI background job (`ai_docs` or `ai_decks`) and ensure a detached `--stop-when-empty`
+     * queue worker is spawned when the host relies on `QUEUE_CONNECTION=sync` without Supervisor.
+     */
+    public static function dispatchAiJob(object $job, string $connection, int $timeout = 3600): void
+    {
+        $queueCfg = (string) config("queue.connections.{$connection}.queue", $connection === 'ai_decks' ? 'ai-decks' : 'ai-docs');
+        if (method_exists($job, 'onConnection')) {
+            $job->onConnection($connection)->onQueue($queueCfg);
+        }
+
+        dispatch($job);
+
+        if (config('queue.default') === 'sync') {
+            $listenQueues = $connection === 'ai_decks' ? $queueCfg . ',course-presentation' : $queueCfg;
+            self::ensureAiQueueWorker($connection, $listenQueues, $timeout);
+        }
+    }
+
+    /**
+     * Spawn a detached one-shot `queue:work --stop-when-empty` process for an AI pool when needed.
+     */
+    public static function ensureAiQueueWorker(string $connection, string $queues, int $timeout = 3600): bool
+    {
+        try {
+            $firstQueue = trim(explode(',', $queues)[0] ?? 'ai-docs');
+            if (Schema::hasTable('jobs')) {
+                $alreadyReserved = DB::table('jobs')
+                    ->where('queue', $firstQueue)
+                    ->whereNotNull('reserved_at')
+                    ->exists();
+                if ($alreadyReserved) {
+                    return false;
+                }
+            }
+
+            if (! Cache::add("ai_queue_worker:launch:{$connection}", 1, 15)) {
+                return false;
+            }
+
+            $php = preg_match('/php(\.exe)?$/i', PHP_BINARY) ? PHP_BINARY : 'php';
+            $artisan = base_path('artisan');
+            $cmdArgs = sprintf(
+                'queue:work %s --queue=%s --sleep=2 --tries=3 --timeout=%d --stop-when-empty',
+                escapeshellarg($connection),
+                escapeshellarg($queues),
+                max(60, $timeout)
+            );
+
+            if (stripos(PHP_OS_FAMILY, 'Windows') !== false) {
+                pclose(popen('start /B "" "' . $php . '" "' . $artisan . '" ' . $cmdArgs . ' > NUL 2>&1', 'r'));
+            } else {
+                exec('"' . $php . '" "' . $artisan . '" ' . $cmdArgs . ' > /dev/null 2>&1 &');
+            }
+
+            return true;
+        } catch (Throwable $e) {
+            Log::warning("Could not start AI queue worker for {$connection}: " . $e->getMessage());
+
+            return false;
+        }
     }
 }

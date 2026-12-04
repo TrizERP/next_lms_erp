@@ -70,8 +70,8 @@ class GenerateStudyDocumentJob implements ShouldQueue, ShouldBeUnique
         // (config/ai_queue.php). A normal finish or failure releases it at once; a crash is released by ai:queue-recover.
         $this->uniqueFor = max(60, (int) config('ai_queue.docs.lock_ttl_seconds', 21600));
 
-        // With the synchronous driver it runs after the response, as the presentation draft does.
-        if (config('queue.default') !== 'sync') {
+        // Route to the dedicated `ai-docs` database pool whenever async queuing is available so HTTP requests never hang.
+        if (\App\Services\AI\Pipeline\BackgroundTick::usesAsyncAiQueue()) {
             $this->onConnection(self::CONNECTION)
                 ->onQueue((string) config('queue.connections.' . self::CONNECTION . '.queue', 'ai-docs'));
         }

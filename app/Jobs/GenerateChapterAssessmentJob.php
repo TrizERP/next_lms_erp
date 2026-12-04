@@ -46,7 +46,7 @@ class GenerateChapterAssessmentJob implements ShouldQueue, ShouldBeUnique
         $this->runId = (string) Str::ulid();
         $this->uniqueFor = max(60, (int) config('ai_queue.docs.lock_ttl_seconds', 21600));
 
-        if (config('queue.default') !== 'sync') {
+        if (\App\Services\AI\Pipeline\BackgroundTick::usesAsyncAiQueue()) {
             $this->onConnection(GenerateStudyDocumentJob::CONNECTION)
                 ->onQueue((string) config('queue.connections.' . GenerateStudyDocumentJob::CONNECTION . '.queue', 'ai-docs'));
         }

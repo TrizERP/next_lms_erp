@@ -106,5 +106,19 @@ class CurriculumPlanningAgent implements Agent
             ),
         ];
     }
+
+    public function summarize(array $result): string
+    {
+        if (! empty($result['message'])) {
+            return (string) $result['message'];
+        }
+
+        return sprintf(
+            'Curriculum Planning: Scanned %d curricula across %d units and detected %d behind-schedule lesson period(s).',
+            (int) ($result['curricula_scanned'] ?? 0),
+            (int) ($result['total_units'] ?? 0),
+            (int) ($result['gaps_detected'] ?? 0)
+        );
+    }
 }
 

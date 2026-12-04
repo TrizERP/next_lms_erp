@@ -356,6 +356,15 @@ class ApiQuestionPaperController extends Controller
         $updated = questionpaperModel::where("id", $id)->update($questionpaper);
 
         if ($updated) {
+            try {
+                (new questionpaperController())->generatePDF([
+                    'sub_institute_id' => $sub_institute_id,
+                    'syear' => $syear,
+                ], $id);
+            } catch (\Throwable $e) {
+                Log::error("ApiQuestionPaperController::update PDF generation failed for paper {$id}: {$e->getMessage()}");
+            }
+
             return response()->json([
                 'status_code' => 1,
                 'message' => 'Question-Paper Updated Successfully'
@@ -745,8 +754,8 @@ class ApiQuestionPaperController extends Controller
         $path = $this->locateStoredPaper($filename);
         $renderError = null;
 
-        // Missing on this host: render it once, then look again.
-        if ($path === null) {
+        // Missing on this host or cached from an older render lacking Indic/Hindi font glyphs: render cleanly now.
+        if ($path === null || \App\Services\Lms\QuestionPaperPdfRenderer::needsRegeneration($paper, $path)) {
             $renderError = $this->renderMissingPaper($paper);
             $path = $this->locateStoredPaper($filename);
         }

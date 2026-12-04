@@ -551,7 +551,144 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
             'status' => $r['paper_id'] !== null ? 'Paper exists' : ($r['missing'] === 0 ? 'Ready to build' : ($r['type'] === $firstNeed ? 'Next: needs ' . $r['missing'] . ' more' : 'Waiting: needs ' . $r['missing'] . ' more')),
         ], $rows);
 
-        return ['rows' => $rows, 'public_rows' => $public, 'missing' => $missing, 'unique' => $taken === [] || max($taken) === 1];
+        $existingPapers = count(array_filter($rows, fn ($r) => $r['paper_id'] !== null));
+
+        return ['rows' => $rows, 'public_rows' => $public, 'missing' => $missing, 'unique' => $taken === [] || max($taken) === 1, 'existing_papers' => $existingPapers];
+    }
+
+    /**
+     * Count distinct school Paper Types that currently have a saved paper made solely of each chapter's questions.
+     *
+     * @param list<array<string,mixed>> $chapterRows entries with id, standard_id, subject_id
+     * @return array<int,int> chapter_id => saved paper type count
+     */
+    private function matchedPaperTypesByChapter(int $inst, array $chapterRows): array
+    {
+        $chapterIds = array_values(array_unique(array_filter(array_map(fn ($c) => (int) ($c['id'] ?? 0), $chapterRows))));
+        if ($chapterIds === []) {
+            return [];
+        }
+
+        $types = app(QuestionPaperAssemblyService::class)->paperTypes($inst);
+        if ($types === []) {
+            return array_fill_keys($chapterIds, 0);
+        }
+
+        $stdIds = array_values(array_unique(array_filter(array_map(fn ($c) => (int) ($c['standard_id'] ?? 0), $chapterRows))));
+        $subIds = array_values(array_unique(array_filter(array_map(fn ($c) => (int) ($c['subject_id'] ?? 0), $chapterRows))));
+
+        // Group question_master IDs by chapter_id in one batch query.
+        $qChapter = DB::table('lms_question_master')
+            ->whereIn('chapter_id', $chapterIds)
+            ->pluck('chapter_id', 'id')
+            ->all();
+
+        $paperQuery = DB::table('question_paper')
+            ->where('sub_institute_id', $inst)
+            ->whereIn('exam_type', $types);
+        if ($stdIds !== []) {
+            $paperQuery->whereIn('standard_id', $stdIds);
+        }
+        if ($subIds !== []) {
+            $paperQuery->whereIn('subject_id', $subIds);
+        }
+
+        $papers = $paperQuery->get(['standard_id', 'subject_id', 'exam_type', 'question_ids']);
+
+        $byKey = [];
+        foreach ($chapterRows as $c) {
+            $cid = (int) ($c['id'] ?? 0);
+            if ($cid > 0) {
+                $byKey[((int) ($c['standard_id'] ?? 0)) . ':' . ((int) ($c['subject_id'] ?? 0))][$cid] = true;
+            }
+        }
+
+        $matchedTypes = array_fill_keys($chapterIds, []);
+        foreach ($papers as $p) {
+            $ids = $this->ids($p->question_ids);
+            if ($ids === []) {
+                continue;
+            }
+            $ownerCid = null;
+            $sameChapter = true;
+            foreach ($ids as $qid) {
+                $qidCid = isset($qChapter[$qid]) ? (int) $qChapter[$qid] : 0;
+                if ($qidCid <= 0) {
+                    $sameChapter = false;
+                    break;
+                }
+                if ($ownerCid === null) {
+                    $ownerCid = $qidCid;
+                } elseif ($ownerCid !== $qidCid) {
+                    $sameChapter = false;
+                    break;
+                }
+            }
+            if (! $sameChapter || $ownerCid === null) {
+                continue;
+            }
+            $pairKey = ((int) $p->standard_id) . ':' . ((int) $p->subject_id);
+            if (! isset($byKey[$pairKey][$ownerCid])) {
+                continue;
+            }
+            $matchedTypes[$ownerCid][(string) $p->exam_type] = true;
+        }
+
+        $counts = [];
+        foreach ($chapterIds as $cid) {
+            $counts[$cid] = count($matchedTypes[$cid] ?? []);
+        }
+
+        return $counts;
+    }
+
+    private function countChapterSavedPapers(int $inst, int $chapterId, int $standardId, int $subjectId): int
+    {
+        $counts = $this->matchedPaperTypesByChapter($inst, [[
+            'id' => $chapterId,
+            'standard_id' => $standardId,
+            'subject_id' => $subjectId,
+        ]]);
+
+        return (int) ($counts[$chapterId] ?? 0);
+    }
+
+    /**
+     * Reconcile completed queue chapters' `papers` counts against real DB rows in question_paper.
+     *
+     * @param list<array<string,mixed>> $chapters
+     */
+    private function reconcileQueueChapterPapers(int $inst, array &$chapters): bool
+    {
+        $doneRows = [];
+        foreach ($chapters as $idx => $c) {
+            if (($c['state'] ?? '') === 'done' && (int) ($c['id'] ?? 0) > 0) {
+                $doneRows[$idx] = $c;
+            }
+        }
+        if ($doneRows === []) {
+            return false;
+        }
+
+        $counts = $this->matchedPaperTypesByChapter($inst, array_values($doneRows));
+        $changed = false;
+        foreach ($doneRows as $idx => $c) {
+            $cid = (int) $c['id'];
+            $actual = (int) ($counts[$cid] ?? 0);
+            $recorded = (int) ($c['papers'] ?? 0);
+            if ($actual > $recorded) {
+                $chapters[$idx]['papers'] = $actual;
+                $note = (string) ($chapters[$idx]['note'] ?? '');
+                if ($note === '' || str_starts_with($note, '0 question paper(s) saved') || str_contains($note, 'already has its paper: nothing to build')) {
+                    $chapters[$idx]['note'] = "{$actual} question paper(s) saved in the Exam module for {$c['name']}, " . self::PAPER_QUESTIONS . ' questions each.';
+                } elseif (preg_match('/^\d+\s+question paper\(s\)\s+saved\b/i', $note)) {
+                    $chapters[$idx]['note'] = "{$actual} question paper(s) saved in the Exam module for {$c['name']}, " . self::PAPER_QUESTIONS . ' questions each.';
+                }
+                $changed = true;
+            }
+        }
+
+        return $changed;
     }
 
     /** No chapter chosen: every chapter's readiness, then stop so a person chooses. */
@@ -782,12 +919,13 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
         $todo = array_values(array_filter($plan['rows'], fn ($r) => $r['paper_id'] === null));
 
         if ($todo === []) {
+            $existing = (int) ($plan['existing_papers'] ?? count($plan['rows']));
             $headline = 'Every paper type of ' . $chapter['name'] . ' already has its paper: nothing to build.';
 
             return [
-                'tool' => 'paper_builder', 'input' => ['chapter_id' => $cid], 'summary' => ['papers' => 0],
+                'tool' => 'paper_builder', 'input' => ['chapter_id' => $cid], 'summary' => ['papers' => 0, 'total_papers_saved' => $existing],
                 'records' => ['fetched' => count($pool), 'processed' => count($plan['rows']), 'produced' => 0],
-                'metrics' => [['label' => 'Paper types', 'value' => count($plan['rows'])], ['label' => 'Papers to build', 'value' => 0]],
+                'metrics' => [['label' => 'Paper types', 'value' => count($plan['rows'])], ['label' => 'Papers to build', 'value' => 0], ['label' => 'Papers already saved', 'value' => $existing]],
                 'tables' => [$this->table('types', 'Paper types and their papers', self::TYPE_COLUMNS, $plan['public_rows'])], 'findings' => [$headline], 'sources' => [],
                 'gate_checks' => ['nothing_to_build' => [true, 'All ' . count($plan['rows']) . ' paper type(s) already have a paper.']],
                 'data' => [],
@@ -939,12 +1077,13 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
             $created += ($r['duplicate'] ?? false) ? 0 : 1;
             $savedRows[] = ['type' => ucfirst($p['type']), 'paper' => '#' . $r['paper_id'] . ' ' . $this->cut((string) $r['name'], 50), 'questions' => $r['question_count'], 'marks' => $r['total_marks'], 'saved_in' => 'question_paper (Exam → Question Paper)', 'pdf' => ($res['data']['pdf_status'] ?? 'pending') === 'ready' ? 'Created' : 'Being created', 'read_back' => $ok ? 'Matches' : 'Differs'];
         }
+        $totalSaved = $this->countChapterSavedPapers($inst, (int) $chapter['id'], (int) $chapter['standard_id'], (int) $chapter['subject_id']);
         $headline = "{$created} question paper(s) saved in the Exam module for {$chapter['name']}, " . self::PAPER_QUESTIONS . ' questions each.';
         $savedTable = $this->table('published', 'The papers saved in the Exam module', [['type', 'Paper type'], ['paper', 'Paper'], ['questions', 'Questions'], ['marks', 'Marks'], ['saved_in', 'Saved in'], ['pdf', 'PDF'], ['read_back', 'Read back']], $savedRows);
 
         return [
             'tool' => 'exam_assessment.create_question_paper', 'input' => ['chapter_id' => $chapter['id'], 'approved' => true, 'papers' => $count],
-            'summary' => ['papers_saved' => $created, 'papers' => $count],
+            'summary' => ['papers_saved' => $created, 'total_papers_saved' => $totalSaved, 'papers' => $count],
             'records' => ['fetched' => $count, 'processed' => $count, 'produced' => $created],
             'metrics' => [['label' => 'Papers saved', 'value' => $created], ['label' => 'Questions each', 'value' => self::PAPER_QUESTIONS], ['label' => 'Saved in', 'value' => 'question_paper']],
             'tables' => [$savedTable, $paperTable], 'findings' => array_merge([$headline], $errors), 'sources' => [],
@@ -1185,8 +1324,19 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
         }
         $s = $this->resumeWaitingIfNeeded($inst, $s);
         $enriched = $this->enrichQueueChapters($inst, (array) ($s['chapters'] ?? []));
-        if ($enriched['changed']) {
+        $changed = $enriched['changed'];
+        if ($changed) {
             $s['chapters'] = $enriched['chapters'];
+        }
+        $lastSynced = (int) ($s['papers_synced_at'] ?? 0);
+        if ($lastSynced <= 0 || (time() - $lastSynced) >= 15) {
+            if ($this->reconcileQueueChapterPapers($inst, $s['chapters'])) {
+                $changed = true;
+            }
+            $s['papers_synced_at'] = time();
+            $changed = true;
+        }
+        if ($changed) {
             $this->queueSave($inst, $s);
         }
 
@@ -1428,8 +1578,14 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
 
                     $sum = (array) ($r['step_result']['output_summary'] ?? []);
                     $headline = (string) ($r['final_output']['headline'] ?? $r['note'] ?? '');
-                    if ($n === 4 && isset($sum['papers_saved'])) {
+                    if (isset($sum['total_papers_saved'])) {
+                        $s['chapters'][$i]['papers'] = max((int) $s['chapters'][$i]['papers'], (int) $sum['total_papers_saved']);
+                    } elseif ($n === 4 && isset($sum['papers_saved'])) {
                         $s['chapters'][$i]['papers'] += (int) $sum['papers_saved'];
+                    }
+                    if (($n === 3 || $n === 4) && (int) $s['chapters'][$i]['papers'] > 0 && (str_starts_with($headline, '0 question paper(s) saved') || str_contains($headline, 'nothing to build') || preg_match('/^\d+\s+question paper\(s\)\s+saved\b/i', $headline))) {
+                        $savedCount = (int) $s['chapters'][$i]['papers'];
+                        $headline = "{$savedCount} question paper(s) saved in the Exam module for {$ch['name']}, " . self::PAPER_QUESTIONS . ' questions each.';
                     }
                     if ($n === 2 && isset($sum['batch'])) {
                         $s['batches'][] = [

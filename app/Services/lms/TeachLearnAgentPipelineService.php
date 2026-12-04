@@ -194,6 +194,8 @@ class TeachLearnAgentPipelineService
         $primaryStandardId = !empty($standardIds) ? $standardIds[0] : (int) ($options['standard_id'] ?? 0);
         $primaryStandardName = !empty($standardMap[$primaryStandardId]) ? (string) $standardMap[$primaryStandardId] : $standardName;
         $primarySubjectId = !empty($subjectIds) ? $subjectIds[0] : null;
+        $handover = is_array($options['handover'] ?? null) ? $options['handover'] : [];
+        $targetChapterIds = $targetChapterRecords->pluck('id')->map(fn ($v) => (int) $v)->all();
 
         // Build authenticated MCP context for the pipeline run
         $context = $this->buildContext($subInstituteId, $options);
@@ -201,7 +203,83 @@ class TeachLearnAgentPipelineService
         // ====================================================================
         // STEP 1: Course Catalogue Reader (Agent 1)
         // Task: Validate only the selected Standards, Subjects, and Chapters.
+        // When Step 2 or Step 3 receives a valid handover from Step 1, verify the
+        // standard ownership locally and reuse it instead of re-running lms.courses.
         // ====================================================================
+        $handoffStandardId = isset($handover['resolved_standard_id']) && is_numeric($handover['resolved_standard_id'])
+            ? (int) $handover['resolved_standard_id']
+            : 0;
+        $canReuseStep1 = is_int($requestedStep) && $requestedStep >= 2 && $handoffStandardId > 0 && (
+            in_array($handoffStandardId, $standardIds, true)
+            || DB::table('standard')->where('sub_institute_id', $subInstituteId)->where('id', $handoffStandardId)->exists()
+        );
+
+        if ($canReuseStep1) {
+            $resolvedStandardId = $handoffStandardId;
+            $resolvedStandardName = (string) ($standardMap[$resolvedStandardId] ?? ($handover['resolved_standard_name'] ?? $primaryStandardName));
+            $subjects = [];
+            foreach ($subjectMap as $sId => $sName) {
+                $subjects[] = [
+                    'subject_id' => (int) $sId,
+                    'subject_name' => (string) $sName,
+                    'category' => 'General',
+                    'chapter_count' => $targetChapterRecords->where('subject_id', (int) $sId)->count(),
+                ];
+            }
+            $allChapters = $targetChapterRecords->map(fn ($c) => [
+                'chapter_id' => (int) $c->id,
+                'chapter_name' => (string) $c->chapter_name,
+                'subject_id' => (int) $c->subject_id,
+                'subject_name' => (string) ($subjectMap[$c->subject_id] ?? 'General'),
+                'academic_year' => null,
+            ])->all();
+
+            $step1Input = [
+                'standard_id' => $resolvedStandardId,
+                'standard_name' => $resolvedStandardName,
+                'standard_ids' => $standardIds,
+                'subject_ids' => $subjectIds,
+                'chapter_ids' => $chapterIds,
+                'reused_from_handover' => true,
+            ];
+            $step1Summary = sprintf(
+                'Reused validated Standard %s (ID: %d), %d Subject(s), %d Chapter(s) from Step 1 handover.',
+                $resolvedStandardName,
+                $resolvedStandardId,
+                max(count($subjectIds), count($subjects)),
+                count($targetChapterRecords)
+            );
+            $steps['step_1'] = [
+                'step' => 1,
+                'agent_name' => 'Course catalogue reader',
+                'agent_id' => 'agt_34dc52f6dc24',
+                'tool' => 'lms.courses',
+                'status' => 'success',
+                'duration_ms' => 0,
+                'input' => $step1Input,
+                'output_summary' => $step1Summary,
+            ];
+            $gates['gate_1'] = [
+                'gate' => 1,
+                'name' => 'Curriculum Hierarchy Validation',
+                'status' => 'passed',
+                'resolved_standard_id' => $resolvedStandardId,
+                'resolved_standard_name' => $resolvedStandardName,
+                'resolved_standard_ids' => $standardIds,
+                'resolved_subject_ids' => $subjectIds,
+                'target_chapters_count' => count($targetChapterRecords),
+                'target_chapters' => $targetChapterRecords->map(fn ($c) => [
+                    'id' => $c->id,
+                    'chapter_name' => $c->chapter_name,
+                    'standard_id' => $c->standard_id,
+                    'subject_id' => $c->subject_id,
+                ])->all(),
+                'subjects_count' => max(count($subjectIds), count($subjects)),
+                'chapters_count' => count($targetChapterRecords) ?: count($allChapters),
+            ];
+            $gates['gate_a'] = ['gate' => 'A', 'name' => 'Curriculum Grounding', 'status' => 'passed'];
+            $handoff1to2 = ['valid' => true];
+        } else {
         $step1Start = microtime(true);
         $step1Input = [
             'standard_id' => $primaryStandardId ?: null,
@@ -364,11 +442,106 @@ class TeachLearnAgentPipelineService
             Log::error('Pipeline Step 1 Exception: ' . $e->getMessage(), ['trace' => $e->getTraceAsString()]);
             return $this->gateFailure(1, 'Course Catalogue Agent failed: ' . $e->getMessage());
         }
+        }
+
+        // Determine user requested resource types (shared between Step 2 handover reuse and full Step 2 execution)
+        $targetResourceTypes = $selectedResources;
+        if (empty($targetResourceTypes) || in_array('All content types', $targetResourceTypes, true) || in_array('All Content Types', $targetResourceTypes, true)) {
+            $targetResourceTypes = ['Presentation', 'Revision Notes', 'Classroom Activity', 'Remedial Class'];
+        }
+        $checkAssessment = $generateAssessment || in_array('Assessment', $selectedResources, true);
 
         // ====================================================================
         // STEP 2: Activity Timeline Reader (Agent 2)
         // Task: Check existing classroom resources, activities, and content only for the selected scope.
+        // When Step 3 receives a validated handover from Step 2 covering every requested
+        // tenant chapter, reuse it (filtered strictly to $targetChapterIds) instead of re-auditing.
         // ====================================================================
+        $auditedChapterIds = isset($handover['audited_chapter_ids']) && is_array($handover['audited_chapter_ids'])
+            ? array_values(array_unique(array_map('intval', $handover['audited_chapter_ids'])))
+            : [];
+        $canReuseStep2 = $requestedStep === 3
+            && !empty($targetChapterIds)
+            && !empty($auditedChapterIds)
+            && empty(array_diff($targetChapterIds, $auditedChapterIds))
+            && isset($handover['existing_content'], $handover['missing_content'])
+            && is_array($handover['existing_content'])
+            && is_array($handover['missing_content']);
+
+        if ($canReuseStep2) {
+            $validChapterMap = $targetChapterRecords->keyBy('id');
+            $formattedActivities = is_array($handover['activities'] ?? null) ? $handover['activities'] : [];
+            $existingContentAll = [];
+            foreach ($handover['existing_content'] as $item) {
+                $cid = (int) ($item['chapter_id'] ?? 0);
+                if (!isset($validChapterMap[$cid])) {
+                    continue;
+                }
+                $chap = $validChapterMap[$cid];
+                $existingContentAll[] = array_merge((array) $item, [
+                    'chapter_id' => $cid,
+                    'chapter_name' => $chap->chapter_name,
+                    'standard_id' => (int) ($chap->standard_id ?: $resolvedStandardId ?: 0),
+                    'subject_id' => (int) ($chap->subject_id ?: $primarySubjectId ?: 0),
+                ]);
+            }
+            $missingContentAll = [];
+            foreach ($handover['missing_content'] as $item) {
+                $cid = (int) ($item['chapter_id'] ?? 0);
+                if (!isset($validChapterMap[$cid])) {
+                    continue;
+                }
+                $chap = $validChapterMap[$cid];
+                $missingContentAll[] = array_merge((array) $item, [
+                    'chapter_id' => $cid,
+                    'chapter_name' => $chap->chapter_name,
+                    'standard_id' => (int) ($chap->standard_id ?: $resolvedStandardId ?: 0),
+                    'subject_id' => (int) ($chap->subject_id ?: $primarySubjectId ?: 0),
+                ]);
+            }
+            $chapterCoverageList = [];
+            $step2Input = [
+                'standard_id' => $resolvedStandardId,
+                'selected_scope' => [
+                    'standard_ids' => $standardIds,
+                    'subject_ids' => $subjectIds,
+                    'chapter_ids' => $chapterIds,
+                ],
+                'reused_from_handover' => true,
+            ];
+            $step2Summary = sprintf(
+                'Reused Step 2 audit for %d chapter(s): %d existing, %d missing resource(s).',
+                count($targetChapterIds),
+                count($existingContentAll),
+                count($missingContentAll)
+            );
+            $steps['step_2'] = [
+                'step' => 2,
+                'agent_name' => 'Activity timeline reader',
+                'agent_id' => 'agt_e39a5505022e',
+                'tool' => 'lms.activities',
+                'status' => 'success',
+                'duration_ms' => 0,
+                'input' => $step2Input,
+                'output_summary' => $step2Summary,
+                'existing_content_count' => count($existingContentAll),
+                'missing_content_count' => count($missingContentAll),
+            ];
+            $gates['gate_2'] = [
+                'gate' => 2,
+                'name' => 'Activity Timeline & Content Audit Validation',
+                'status' => 'passed',
+                'standard_id' => $resolvedStandardId,
+                'activities_count' => (int) ($handover['activities_count'] ?? count($formattedActivities)),
+                'existing_resources_count' => count($existingContentAll),
+                'missing_resources_count' => count($missingContentAll),
+                'existing_resources' => $existingContentAll,
+                'missing_resources' => $missingContentAll,
+                'verified_scope' => true,
+            ];
+            $gates['gate_b'] = $this->qualityGateEngine->evaluateGateB($existingContentAll, $missingContentAll);
+            $handoff2to3 = ['valid' => true];
+        } else {
         $step2Start = microtime(true);
         $step2Input = [
             'standard_id' => $resolvedStandardId,
@@ -406,13 +579,6 @@ class TeachLearnAgentPipelineService
                     'when' => $act['when'] ?? 'current',
                 ];
             }
-
-            // Determine user requested resource types
-            $targetResourceTypes = $selectedResources;
-            if (empty($targetResourceTypes) || in_array('All content types', $targetResourceTypes, true) || in_array('All Content Types', $targetResourceTypes, true)) {
-                $targetResourceTypes = ['Presentation', 'Revision Notes', 'Classroom Activity', 'Remedial Class'];
-            }
-            $checkAssessment = $generateAssessment || in_array('Assessment', $selectedResources, true);
 
             // Audit existing classroom resources in content_master for the selected scope only
             $existingContentAll = [];
@@ -668,6 +834,9 @@ class TeachLearnAgentPipelineService
                         'missing_content_count' => count($missingContentAll),
                         'existing_content' => $existingContentAll,
                         'missing_content' => $missingContentAll,
+                        'audited_chapter_ids' => $targetChapterIds,
+                        'activities_count' => count($formattedActivities),
+                        'activities' => array_slice($formattedActivities, 0, 20),
                     ],
                 ];
             }
@@ -677,6 +846,7 @@ class TeachLearnAgentPipelineService
                 'steps' => $steps,
                 'gates' => $gates,
             ]);
+        }
         }
 
         // ====================================================================
@@ -698,9 +868,12 @@ class TeachLearnAgentPipelineService
         }
 
         try {
+            $coverageLimit = $targetChapterRecords->isNotEmpty()
+                ? min($contentLimit, max(1, $targetChapterRecords->count()))
+                : $contentLimit;
             $step3Raw = $this->registry->execute('teach_learn.content_model_coverage', [
                 'standard_id' => $resolvedStandardId,
-                'limit' => $contentLimit,
+                'limit' => $coverageLimit,
             ], $context);
             $step3Duration = round((microtime(true) - $step3Start) * 1000);
 
@@ -887,7 +1060,9 @@ class TeachLearnAgentPipelineService
                             $job = new GenerateStudyDocumentJob($mChapterId, $subInstituteId, $docKind->value, $this->currentUserId(), (string) $this->contentAgentService->currentSyear($subInstituteId), session('user_profile_name'));
                             // The last attempt's failure reason is not this attempt's: forget it so the screen says "generating" until the new job really fails.
                             \Illuminate\Support\Facades\Cache::forget(GenerateStudyDocumentJob::failureKey($subInstituteId, $mChapterId, $docKind->value));
-                            config('queue.default') === 'sync' ? dispatch($job)->afterResponse() : dispatch($job);
+                            \App\Services\AI\Pipeline\BackgroundTick::usesAsyncAiQueue()
+                                ? \App\Services\AI\Pipeline\BackgroundTick::dispatchAiJob($job, GenerateStudyDocumentJob::CONNECTION, 3600)
+                                : dispatch($job)->afterResponse();
                             $pendingResources[] = [
                                 'kind' => 'document',
                                 'document_kind' => $docKind->value,

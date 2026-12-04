@@ -63,7 +63,7 @@ final class ChapterAssessmentRunner
 
         $job = new GenerateChapterAssessmentJob($tenant, $chapterId, $userId, $approach, $template);
 
-        if (config('queue.default') === 'sync') {
+        if (! \App\Services\AI\Pipeline\BackgroundTick::usesAsyncAiQueue()) {
             $runId = (string) $job->runId;
             app(GenerationRunTracker::class)->queued($this->context($runId, $tenant, $chapterId, 'request'));
             app()->terminating(fn () => $this->run($service, $runId, $tenant, $chapterId, $approach, $template, [], $userId));
@@ -71,7 +71,7 @@ final class ChapterAssessmentRunner
             return;
         }
 
-        dispatch($job);
+        \App\Services\AI\Pipeline\BackgroundTick::dispatchAiJob($job, GenerateStudyDocumentJob::CONNECTION, 3600);
     }
 
     // ---------------------------------------------------------------------

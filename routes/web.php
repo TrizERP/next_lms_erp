@@ -904,19 +904,29 @@ Route::get('storage/{path}', function (string $path) {
         $paper = \App\Models\lms\questionpaperModel::where('id', (int) $m[1])
             ->where('sub_institute_id', (int) $m[2])
             ->where('syear', (int) $m[3])
-            ->first(['id', 'sub_institute_id', 'syear']);
+            ->first(['id', 'sub_institute_id', 'syear', 'paper_name', 'paper_desc', 'question_ids']);
 
         if ($paper) {
-            try {
-                (new \App\Http\Controllers\lms\questionpaperController())->generatePDF([
-                    'sub_institute_id' => $paper->sub_institute_id,
-                    'syear' => $paper->syear,
-                ], $paper->id);
-            } catch (\Throwable $e) {
-                \Illuminate\Support\Facades\Log::warning('Question paper PDF could not be generated on request', [
-                    'paper_id' => $paper->id,
-                    'message' => $e->getMessage(),
-                ]);
+            $existingFile = null;
+            foreach ([public_path('storage/' . $path), storage_path('app/public/' . $path)] as $candidate) {
+                if (is_file($candidate)) {
+                    $existingFile = $candidate;
+                    break;
+                }
+            }
+
+            if ($existingFile === null || \App\Services\Lms\QuestionPaperPdfRenderer::needsRegeneration($paper, $existingFile)) {
+                try {
+                    (new \App\Http\Controllers\lms\questionpaperController())->generatePDF([
+                        'sub_institute_id' => $paper->sub_institute_id,
+                        'syear' => $paper->syear,
+                    ], $paper->id);
+                } catch (\Throwable $e) {
+                    \Illuminate\Support\Facades\Log::warning('Question paper PDF could not be generated on request', [
+                        'paper_id' => $paper->id,
+                        'message' => $e->getMessage(),
+                    ]);
+                }
             }
 
             foreach ([public_path('storage/' . $path), storage_path('app/public/' . $path)] as $file) {
