@@ -81,7 +81,8 @@ class ContentEmbeddingService
      */
     public function embedAndStore(int $contentMasterId): array
     {
-        $row = DB::table('content_master')->where('id', $contentMasterId)->first();
+        $row = DB::table('content_master')->where('id', $contentMasterId)
+            ->first(\App\Models\lms\contentModel::columnsWithoutVideoData());
 
         if ($row === null) {
             return ['ok' => false, 'error' => "content_master#{$contentMasterId} not found"];
@@ -152,7 +153,8 @@ class ContentEmbeddingService
      */
     public function suggestConcepts(int $contentMasterId, int $limit = 5): array
     {
-        $row = DB::table('content_master')->where('id', $contentMasterId)->first();
+        $row = DB::table('content_master')->where('id', $contentMasterId)
+            ->first(\App\Models\lms\contentModel::columnsWithoutVideoData());
 
         if ($row === null) {
             return ['ok' => false, 'error' => "content_master#{$contentMasterId} not found"];
@@ -165,7 +167,8 @@ class ContentEmbeddingService
                 return $stored;
             }
 
-            $row = DB::table('content_master')->where('id', $contentMasterId)->first();
+            $row = DB::table('content_master')->where('id', $contentMasterId)
+                ->first(\App\Models\lms\contentModel::columnsWithoutVideoData());
         }
 
         $chunks = json_decode((string) $row->embedding, true);

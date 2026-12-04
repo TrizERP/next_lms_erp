@@ -141,7 +141,7 @@ class chapterController extends Controller
             ->where('sub_std_map.standard_id', $standard_id)
             ->get()->toArray();
 
-        $content_data = contentModel::select('content_master.*')
+        $content_data = contentModel::select(contentModel::columnsWithoutVideoData())
             ->where(function ($query) use ($getIsLms, $sub_institute_id) {
                 if ($getIsLms == 'Y') {
                     $query->where('content_master.sub_institute_id', '1')
@@ -579,7 +579,7 @@ class chapterController extends Controller
             ->where('c.sub_institute_id', $sub_institute_id)
             ->where('c.topic_id', $topic_id)
             ->where('c.syear', $syear)
-            ->get()->toArray();
+            ->get(contentModel::columnsWithoutVideoData('c'))->toArray();
 
         $content_arr = json_decode(json_encode($contents), true);
 

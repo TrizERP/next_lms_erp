@@ -57,8 +57,9 @@ class contentController extends Controller
             : DB::raw('NULL as concept_name');
 
         $buildContentQuery = function (bool $joinConcept = false) use ($sub_institute_id, $conceptNameSelect, $hasConceptColumn, $hasConceptTable) {
-            $query = contentModel::select(
-                'content_master.*',
+            $query = contentModel::select(array_merge(
+                contentModel::columnsWithoutVideoData(),
+                [
                 'standard.name as standard_name',
                 'academic_section.title as grade_name',
                 'subject_name',
@@ -66,7 +67,8 @@ class contentController extends Controller
                 'tm.name as topic_name',
                 'stm.name as sub_topic_name',
                 $conceptNameSelect
-            )
+                ]
+            ))
             ->join('standard', 'standard.id', '=', 'content_master.standard_id')
             ->join('academic_section', 'academic_section.id', '=', 'content_master.grade_id')
             ->join('subject', 'subject.id', '=', 'content_master.subject_id')

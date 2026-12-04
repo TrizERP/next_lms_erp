@@ -58,7 +58,7 @@ class ContentAgentService
             $existing = DB::table('content_master')
                 ->where('sub_institute_id', $subInstituteId)
                 ->where('topic_id', $topicId)
-                ->first();
+                ->first(\App\Models\lms\contentModel::columnsWithoutVideoData());
 
             if ($existing) {
                 // Content exists! Record in ledger and return existing content ID without creating duplicate
@@ -791,7 +791,7 @@ HTML;
                 $q->where('title', $title)
                     ->orWhere('content_category', $contentCategory);
             })
-            ->first();
+            ->first(\App\Models\lms\contentModel::columnsWithoutVideoData());
 
         if ($existingRecord) {
             // If the existing record is a skeletal placeholder (< 4000 chars or contains boilerplate), upgrade it in place with rich content!
@@ -943,7 +943,7 @@ HTML;
                     ->orWhere('content_category', 'Assessment')
                     ->orWhere('meta_tags', 'like', '%Assessment%');
             })
-            ->first();
+            ->first(\App\Models\lms\contentModel::columnsWithoutVideoData());
 
         // A paper this agent wrote before chapter-specific questions existed was a generic template. Only such a row
         // (our own source, no current marker) is rewritten in place; anything a person made or uploaded is left alone.

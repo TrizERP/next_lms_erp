@@ -523,7 +523,7 @@ class CourseBuilderController extends Controller
             ->whereIn('chapter_id', $chapters->pluck('id'))
             ->where('show_hide', 1)
             ->orderBy('sort_order')
-            ->get()
+            ->get(\App\Models\lms\contentModel::columnsWithoutVideoData())
             ->groupBy('chapter_id');
 
         $chapters = $chapters->map(function ($chapter) use ($contentByChapter) {
@@ -673,7 +673,12 @@ class CourseBuilderController extends Controller
             'created_at' => now(),
         ]);
 
-        return $this->lmsOk(DB::table('content_master')->find($id), 'Content created', 201);
+        return $this->lmsOk(
+            DB::table('content_master')->where('id', $id)
+                ->first(\App\Models\lms\contentModel::columnsWithoutVideoData()),
+            'Content created',
+            201,
+        );
     }
 
     /** DELETE /api/g2g-lms/course-builder/content/{id} */
@@ -682,7 +687,7 @@ class CourseBuilderController extends Controller
         $context = $this->lmsContext($request);
 
         $content = DB::table('content_master')
-            ->where('id', $id)->where('sub_institute_id', $context['sub_institute_id'])->first();
+            ->where('id', $id)->where('sub_institute_id', $context['sub_institute_id'])->first(['id']);
 
         if (! $content) {
             return $this->lmsError('Content not found', 404);

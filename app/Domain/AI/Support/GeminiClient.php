@@ -92,6 +92,75 @@ class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisi
         }
     }
 
+    /**
+     * An opt-in, scoped model plan for ONE caller (see withModels()): the model to start on and the sibling models to fall back to when that
+     * model's DAILY quota is spent. Null outside that call, so every other module keeps the configured model and the shared catalogue.
+     *
+     * @var array{primary:?string,siblings:?array<int,string>}|null
+     */
+    private static ?array $modelPlan = null;
+
+    /** What the last chat() call actually did: the model that answered, its tokens, the requests made and the quota errors met. No credential. */
+    private static ?array $lastCall = null;
+
+    /**
+     * Runs $call starting on $primary (null = the configured model) and falling back through $siblings (null = the shared catalogue) when a
+     * model's daily quota is used up. Only requests made inside the call are affected; the API key is still the one the chain chose.
+     *
+     * @template T
+     * @param  array<int,string>|null  $siblings
+     * @param  callable(): T  $call
+     * @return T
+     */
+    public static function withModels(?string $primary, ?array $siblings, callable $call): mixed
+    {
+        $previous = self::$modelPlan;
+        self::$modelPlan = ['primary' => $primary, 'siblings' => $siblings];
+
+        try {
+            return $call();
+        } finally {
+            self::$modelPlan = $previous;
+        }
+    }
+
+    /** @return array{model:?string,input_tokens:int,output_tokens:int,requests:int,quota_errors:int}|null */
+    public static function lastCall(): ?array
+    {
+        return self::$lastCall;
+    }
+
+    /** Books one request against the current call: its quota error if it was one, and the model and tokens if it answered. */
+    private function noteAttempt(string $model, \Illuminate\Http\Client\Response $response): void
+    {
+        $call = self::$lastCall ?? ['model' => null, 'input_tokens' => 0, 'output_tokens' => 0, 'requests' => 0, 'quota_errors' => 0];
+        $call['requests']++;
+
+        if ($response->status() === 429) {
+            $call['quota_errors']++;
+        } elseif ($response->successful()) {
+            $usage = (array) $response->json('usageMetadata');
+            $call['model'] = $model;
+            $call['input_tokens'] = (int) ($usage['promptTokenCount'] ?? 0);
+            // Thinking tokens are billed against the output allowance, so they are counted as output.
+            $call['output_tokens'] = (int) ($usage['candidatesTokenCount'] ?? 0) + (int) ($usage['thoughtsTokenCount'] ?? 0);
+        }
+
+        self::$lastCall = $call;
+    }
+
+    /** Seconds Google says a spent quota stays spent (its retryDelay), so the mark lasts until the real reset and no longer. */
+    private function retryDelaySeconds(?\Illuminate\Http\Client\Response $response): ?int
+    {
+        foreach ((array) ($response?->json('error.details') ?? []) as $detail) {
+            if (is_array($detail) && isset($detail['retryDelay']) && preg_match('/^(\d+(?:\.\d+)?)s$/', (string) $detail['retryDelay'], $m) === 1) {
+                return max(60, min(86400, (int) ceil((float) $m[1])));
+            }
+        }
+
+        return null;
+    }
+
     private const DEFAULT_TIMEOUT = 45;
 
     /**
@@ -219,7 +288,8 @@ class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisi
             throw new RuntimeException('No usable AI API key is configured.');
         }
 
-        $model = $this->usableModel($model);
+        self::$lastCall = ['model' => null, 'input_tokens' => 0, 'output_tokens' => 0, 'requests' => 0, 'quota_errors' => 0];
+        $model = $this->usableModel($model ?? (self::$modelPlan['primary'] ?? null));
         [$system, $contents] = $this->split($messages);
 
         $generation = array_filter([
@@ -289,9 +359,11 @@ class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisi
         // `ai_models`, once each, instead of failing every button on the page until tomorrow. A
         // per-minute 429 is NOT retried (see the note above) — it applies to the key, not the model,
         // so a sibling would only add load.
+        $this->noteAttempt($model ?? $this->defaultModel(), $response);
+
         if ($response->status() === 429 && $this->isDailyQuota($response)) {
             $exhausted = $model ?? $this->defaultModel();
-            $this->markSpent($exhausted);
+            $this->markSpent($exhausted, $this->retryDelaySeconds($response));
 
             foreach ($this->alternateModels($exhausted) as $alternate) {
                 $retry = Http::withHeaders([
@@ -300,6 +372,7 @@ class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisi
                 ])
                     ->timeout($timeout ?? (int) config('ai.provider.gemini.timeout', self::DEFAULT_TIMEOUT))
                     ->post($this->endpoint($alternate), $body);
+                $this->noteAttempt($alternate, $retry);
 
                 if ($retry->successful()) {
                     \Illuminate\Support\Facades\Log::warning('Gemini daily quota exhausted; answered by another model.', [
@@ -412,10 +485,10 @@ class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisi
     }
 
     /** Remember that a model's daily quota is used up, so the next calls start on another model instead of failing first. */
-    private function markSpent(string $model): void
+    private function markSpent(string $model, ?int $seconds = null): void
     {
         try {
-            \Illuminate\Support\Facades\Cache::put($this->spentKey($model), 1, now()->addHours(4));
+            \Illuminate\Support\Facades\Cache::put($this->spentKey($model), 1, $seconds !== null ? now()->addSeconds($seconds) : now()->addHours(4));
         } catch (Throwable) {
         }
     }
@@ -480,9 +553,13 @@ class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisi
         // The catalogue first, then the configured last-resort models: a model can be live at the
         // provider without ever having been added to `ai_models`, and a catalogue entry can be dead
         // (retired or overloaded) while still ranked first.
+        // A module may name its own sibling order (withModels); the catalogue and GEMINI_FALLBACK_MODELS are then not consulted.
+        $candidates = self::$modelPlan['siblings'] ?? [...array_column($models, 'model_id'), ...(array) config('ai.provider.gemini.fallback_models', [])];
+        // Ids Google does not serve are never tried, whatever a catalogue row still says.
+        $unsupported = (array) config('ai.unsupported_gemini_models', []);
         $ids = array_values(array_unique(array_filter(
-            [...array_column($models, 'model_id'), ...(array) config('ai.provider.gemini.fallback_models', [])],
-            static fn ($id) => is_string($id) && $id !== '' && $id !== $exhausted
+            $candidates,
+            static fn ($id) => is_string($id) && $id !== '' && $id !== $exhausted && ! in_array($id, $unsupported, true)
         )));
 
         return array_slice($ids, 0, 4);
@@ -881,15 +958,12 @@ class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisi
 
     private function normalizeModel(string $model): string
     {
-        $map = [
-            'gemini-1.5-flash'    => 'gemini-2.5-flash',
-            'gemini-1.5-pro'      => 'gemini-2.5-flash',
-            'gemini-1.0-pro'      => 'gemini-2.5-flash',
-            'gemini-3.6-pro'      => 'gemini-2.5-flash',
-            'gemini-flash-latest' => 'gemini-2.5-flash',
-        ];
+        $model = trim($model);
+        if (str_starts_with($model, 'models/')) {
+            $model = substr($model, strlen('models/'));
+        }
 
-        return $map[$model] ?? $model;
+        return ((array) config('ai.retired_gemini_models', []))[$model] ?? $model;
     }
 
     private function endpoint(string $model, bool $stream = false): string

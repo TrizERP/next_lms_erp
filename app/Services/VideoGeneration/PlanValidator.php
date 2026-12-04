@@ -1,0 +1,343 @@
+<?php
+
+namespace App\Services\VideoGeneration;
+
+/**
+ * Checks a video plan against the chapter's own sources BEFORE a teacher sees it. Pure and deterministic: no model call, no database.
+ *
+ * Checks (issue code):
+ *   duplicate_scene / duplicate_concept   the same idea explained twice
+ *   missing_concept / missing_outcome     something the chapter or curriculum requires is taught nowhere
+ *   ungrounded_scene / ungrounded_quote   a teaching scene with no textbook sentence behind it
+ *   unsupported_number                    a number spoken that is in no source text
+ *   sequence                              concepts taught out of the textbook's order
+ *   reading_level                         sentences too long for the standard
+ *   bad_template / bad_params / no_animation / monotony   visual plan problems
+ *   unsupported_visual                    the template is valid but the video engine cannot draw it: rendering is blocked
+ *   timing                                a scene with no or far too much narration
+ *   long_question                         a question too long to follow when spoken (warning)
+ *
+ * severity: error = must be fixed before approval (the generator repairs these), warning = shown to the teacher, info = report only.
+ */
+class PlanValidator
+{
+    private const STOP = ['the', 'a', 'an', 'and', 'or', 'of', 'to', 'in', 'on', 'is', 'are', 'was', 'were', 'it', 'its', 'that', 'this', 'these', 'those', 'for', 'with', 'as', 'by', 'at', 'from', 'be', 'can', 'we', 'you', 'they', 'their', 'our', 'your', 'not', 'but', 'so', 'if', 'then', 'than', 'how', 'what', 'why', 'which', 'who', 'do', 'does', 'will', 'has', 'have', 'had', 'into', 'about', 'also', 'when', 'there', 'one', 'more', 'some', 'any', 'all', 'each', 'every', 'only', 'just', 'like', 'let', 'us', 'now', 'here', 'because'];
+
+    public function __construct(private readonly ChapterBrief $brief = new ChapterBrief())
+    {
+    }
+
+    /**
+     * @param array<string,mixed> $plan
+     * @param array<string,mixed> $brief ChapterBrief::build()
+     * @return array{issues:list<array<string,mixed>>,report:array<string,mixed>}
+     */
+    public function validate(array $plan, array $brief): array
+    {
+        $scenes = array_values((array) ($plan['scenes'] ?? []));
+        $templates = (array) config('video_visuals.templates');
+        $revisiting = (array) config('video_visuals.revisiting');
+        $issues = [];
+        $add = function (string $code, string $severity, ?string $scene, string $message, array $extra = []) use (&$issues) {
+            $issues[] = ['code' => $code, 'severity' => $severity, 'scene' => $scene, 'message' => $message] + $extra;
+        };
+
+        $conceptById = [];
+        foreach ($brief['concepts'] as $c) {
+            $conceptById[$c['id']] = $c;
+        }
+        $truth = $this->brief->key($brief['textbook'] . ' ' . $brief['evidence_text']);
+
+        // --- duplicates -----------------------------------------------------------------------------------------------------
+        $taughtIn = [];
+        foreach ($scenes as $i => $s) {
+            $isRevisit = in_array($s['visual']['template'] ?? '', $revisiting, true);
+            foreach ((array) ($s['concept_ids'] ?? []) as $cid) {
+                if (!$isRevisit) {
+                    $taughtIn[(int) $cid][] = $s['id'];
+                }
+            }
+        }
+        foreach ($taughtIn as $cid => $ids) {
+            if (count($ids) > 1) {
+                $add('duplicate_concept', 'error', $ids[1], 'The concept "' . ($conceptById[$cid]['name'] ?? $cid) . '" is taught in ' . count($ids) . ' scenes (' . implode(', ', $ids) . '). Teach it once.', ['concept_id' => $cid, 'scenes' => $ids]);
+            }
+        }
+        $dupPairs = [];
+        for ($i = 0; $i < count($scenes); $i++) {
+            for ($j = $i + 1; $j < count($scenes); $j++) {
+                if (in_array($scenes[$i]['visual']['template'] ?? '', $revisiting, true) || in_array($scenes[$j]['visual']['template'] ?? '', $revisiting, true)) {
+                    continue;
+                }
+                $sim = $this->jaccard($this->contentWords($scenes[$i]['narration'] ?? ''), $this->contentWords($scenes[$j]['narration'] ?? ''));
+                if ($sim >= 0.42) {
+                    $dupPairs[] = [$scenes[$i]['id'], $scenes[$j]['id'], round($sim, 2)];
+                    $add('duplicate_scene', 'error', $scenes[$j]['id'], 'Scenes ' . $scenes[$i]['id'] . ' and ' . $scenes[$j]['id'] . ' repeat the same explanation (' . round($sim * 100) . '% of the same words).', ['scenes' => [$scenes[$i]['id'], $scenes[$j]['id']]]);
+                }
+            }
+        }
+
+        // --- coverage -------------------------------------------------------------------------------------------------------
+        $covered = [];
+        $outcomesCovered = [];
+        foreach ($scenes as $s) {
+            foreach ((array) ($s['concept_ids'] ?? []) as $cid) {
+                $covered[(int) $cid] = true;
+            }
+            foreach ((array) ($s['outcome_codes'] ?? []) as $code) {
+                $outcomesCovered[(string) $code] = true;
+                // A code with a suffix ("C7.1-LO-7") counts for the outcome it extends ("C7.1").
+                if (str_contains((string) $code, '-')) {
+                    $outcomesCovered[explode('-', (string) $code, 2)[0]] = true;
+                }
+            }
+        }
+        $missingConcepts = [];
+        foreach ($brief['concepts'] as $c) {
+            if (!isset($covered[$c['id']])) {
+                $missingConcepts[] = $c['id'];
+                $add('missing_concept', 'error', null, 'The concept "' . $c['name'] . '" is not taught in any scene.', ['concept_id' => $c['id']]);
+            }
+        }
+        $missingOutcomes = [];
+        foreach ($brief['outcomes'] as $o) {
+            if (!isset($outcomesCovered[$o['code']])) {
+                $missingOutcomes[] = $o['code'];
+                $add('missing_outcome', 'warning', null, 'Learning outcome ' . $o['code'] . ' is not mapped to any scene.', ['outcome' => $o['code']]);
+            }
+        }
+        foreach ($scenes as $s) {
+            foreach ((array) ($s['concept_ids'] ?? []) as $cid) {
+                if (!isset($conceptById[(int) $cid])) {
+                    $add('unknown_concept', 'error', $s['id'], 'Scene ' . $s['id'] . ' names a concept id (' . $cid . ') that is not in this chapter.', ['concept_id' => $cid]);
+                }
+            }
+        }
+
+        // --- grounding and facts --------------------------------------------------------------------------------------------
+        $ungrounded = 0;
+        foreach ($scenes as $s) {
+            $needsSource = !in_array($s['visual']['template'] ?? '', $revisiting, true) && !empty($s['concept_ids']);
+            $good = 0;
+            foreach ((array) ($s['source_refs'] ?? []) as $ref) {
+                if ($this->quoteFound((string) ($ref['quote'] ?? ''), $truth)) {
+                    $good++;
+                } else {
+                    $add('ungrounded_quote', 'warning', $s['id'], 'Scene ' . $s['id'] . ' quotes text that is not in the textbook: "' . mb_substr((string) ($ref['quote'] ?? ''), 0, 70) . '".');
+                }
+            }
+            if ($needsSource && $good === 0) {
+                $ungrounded++;
+                $add('ungrounded_scene', 'error', $s['id'], 'Scene ' . $s['id'] . ' has no textbook sentence behind it.');
+            }
+            foreach ($this->numbers($s['narration'] ?? '') as $n) {
+                if (!preg_match('/(?<![0-9.])' . preg_quote($n, '/') . '(?![0-9])/', $brief['textbook'] . ' ' . $brief['evidence_text'])) {
+                    $add('unsupported_number', 'warning', $s['id'], 'Scene ' . $s['id'] . ' says the number ' . $n . ', which is not in the textbook text.', ['number' => $n]);
+                }
+            }
+        }
+
+        // --- sequence -------------------------------------------------------------------------------------------------------
+        $orderOf = [];
+        foreach ($brief['concepts'] as $idx => $c) {
+            $orderOf[$c['id']] = $idx;
+        }
+        $maxSeen = -1;
+        $outOfOrder = 0;
+        foreach ($scenes as $s) {
+            if (in_array($s['visual']['template'] ?? '', $revisiting, true)) {
+                continue;
+            }
+            $idxs = array_values(array_filter(array_map(fn ($cid) => $orderOf[(int) $cid] ?? null, (array) ($s['concept_ids'] ?? [])), fn ($x) => $x !== null));
+            if ($idxs === []) {
+                continue;
+            }
+            if (min($idxs) < $maxSeen - 3) {
+                $outOfOrder++;
+                $add('sequence', 'error', $s['id'], 'Scene ' . $s['id'] . ' teaches an earlier part of the chapter after a later one. Follow the textbook order.');
+            }
+            $maxSeen = max($maxSeen, max($idxs));
+        }
+
+        // --- reading level and timing ---------------------------------------------------------------------------------------
+        $limit = (int) $brief['level']['avg_sentence_words'];
+        $totalSeconds = 0.0;
+        foreach ($scenes as $s) {
+            $sentences = Narration::sentences($s['narration'] ?? '');
+            $words = Narration::wordCount($s['narration'] ?? '');
+            $totalSeconds += Narration::seconds($s['narration'] ?? '');
+            if ($sentences === [] || $words < 20) {
+                $add('timing', 'error', $s['id'], 'Scene ' . $s['id'] . ' has too little narration.');
+                continue;
+            }
+            if ($words > 190) {
+                $add('timing', 'warning', $s['id'], 'Scene ' . $s['id'] . ' is long (' . $words . ' words). Consider splitting it.');
+            }
+            foreach (NarrationSplitter::longQuestions((string) ($s['narration'] ?? '')) as $q) {
+                $add('long_question', 'warning', $s['id'], 'Scene ' . $s['id'] . ' has a long question that is hard to follow when spoken: "' . mb_substr($q, 0, 80) . '...". Split it into shorter questions.');
+            }
+            $avg = $words / count($sentences);
+            if ($avg > $limit + 2) {
+                $add('reading_level', 'warning', $s['id'], 'Scene ' . $s['id'] . ' averages ' . round($avg) . ' words a sentence; about ' . $limit . ' suits standard ' . $brief['grade'] . '.', ['average' => round($avg, 1)]);
+            }
+        }
+
+        // --- visual plan and renderer ---------------------------------------------------------------------------------------
+        $visual = $this->visuals($scenes);
+        $pending = $visual['unsupported'];
+        foreach ($visual['issues'] as $i) {
+            $issues[] = $i;
+        }
+
+        $errors = count(array_filter($issues, fn ($i) => $i['severity'] === 'error'));
+        $report = [
+            'scenes' => count($scenes),
+            'concepts_total' => count($brief['concepts']),
+            'concepts_covered' => count($brief['concepts']) - count($missingConcepts),
+            'missing_concepts' => $missingConcepts,
+            'outcomes_total' => count($brief['outcomes']),
+            'outcomes_covered' => count($brief['outcomes']) - count($missingOutcomes),
+            'missing_outcomes' => $missingOutcomes,
+            'duplicate_pairs' => $dupPairs,
+            'duplicate_concepts' => count(array_filter($taughtIn, fn ($ids) => count($ids) > 1)),
+            'ungrounded_scenes' => $ungrounded,
+            'out_of_order_scenes' => $outOfOrder,
+            'templates_used' => array_count_values(array_map(fn ($s) => (string) ($s['visual']['template'] ?? '?'), $scenes)),
+            'renderer_pending' => $pending,
+            'estimated_seconds' => (int) round($totalSeconds),
+            'errors' => $errors,
+            'warnings' => count(array_filter($issues, fn ($i) => $i['severity'] === 'warning')),
+        ];
+
+        return ['issues' => $issues, 'report' => $report];
+    }
+
+    /**
+     * The visual half of the plan: known template, valid params, an animation sequence tied to real sentences, and a renderer that can draw
+     * it. A template the engine cannot draw is an ERROR, never a quiet downgrade to a plain slide: this is also the gate before any render.
+     *
+     * @param list<array<string,mixed>> $scenes
+     * @return array{issues:list<array<string,mixed>>,unsupported:array<string,int>}
+     */
+    public function visuals(array $scenes): array
+    {
+        $templates = (array) config('video_visuals.templates');
+        $issues = [];
+        $unsupported = [];
+        $prev = null;
+        $run = 0;
+        $add = function (string $code, string $severity, ?string $scene, string $message, array $extra = []) use (&$issues) {
+            $issues[] = ['code' => $code, 'severity' => $severity, 'scene' => $scene, 'message' => $message] + $extra;
+        };
+        foreach ($scenes as $s) {
+            $t = (string) ($s['visual']['template'] ?? '');
+            if (!isset($templates[$t])) {
+                $add('bad_template', 'error', $s['id'], 'Scene ' . $s['id'] . ' uses the unknown visual "' . $t . '".');
+                continue;
+            }
+            foreach ($this->missingParams($templates[$t]['params'], (array) ($s['visual']['params'] ?? [])) as $p) {
+                $add('bad_params', 'error', $s['id'], 'Scene ' . $s['id'] . ' (' . $t . ') is missing or has an invalid "' . $p . '".', ['param' => $p]);
+            }
+            $count = count(Narration::sentences($s['narration'] ?? ''));
+            $beats = (array) ($s['visual']['animation_sequence'] ?? []);
+            if ($beats === []) {
+                $add('no_animation', 'error', $s['id'], 'Scene ' . $s['id'] . ' has no animation sequence.');
+            }
+            foreach ($beats as $b) {
+                if (!isset($b['at_sentence']) || (int) $b['at_sentence'] < 1 || (int) $b['at_sentence'] > max(1, $count)) {
+                    $add('no_animation', 'error', $s['id'], 'Scene ' . $s['id'] . ' has an animation step that is not tied to one of its sentences.');
+                    break;
+                }
+            }
+            if (trim((string) ($s['visual']['description'] ?? '')) === '') {
+                $add('no_animation', 'error', $s['id'], 'Scene ' . $s['id'] . ' has no visual description.');
+            }
+            if (!($templates[$t]['engine_ready'] ?? false)) {
+                $unsupported[$t] = ($unsupported[$t] ?? 0) + 1;
+                $add('unsupported_visual', 'error', $s['id'], 'Scene ' . $s['id'] . ' uses "' . $t . '", which the video engine cannot draw yet. Rendering is blocked until it is replaced or built.', ['template' => $t]);
+            }
+            $run = $t === $prev ? $run + 1 : 1;
+            if ($run === 3) {
+                $add('monotony', 'warning', $s['id'], 'Three scenes in a row use the same visual (' . $t . ').');
+            }
+            $prev = $t;
+        }
+
+        return ['issues' => $issues, 'unsupported' => $unsupported];
+    }
+
+    /** @return list<string> */
+    private function contentWords(string $text): array
+    {
+        $out = [];
+        foreach (preg_split('/[^a-z0-9]+/', mb_strtolower($text), -1, PREG_SPLIT_NO_EMPTY) ?: [] as $w) {
+            if (mb_strlen($w) > 3 && !in_array($w, self::STOP, true)) {
+                $out[$w] = true;
+            }
+        }
+
+        return array_keys($out);
+    }
+
+    /** @param list<string> $a @param list<string> $b */
+    private function jaccard(array $a, array $b): float
+    {
+        if ($a === [] || $b === []) {
+            return 0.0;
+        }
+
+        return count(array_intersect($a, $b)) / count(array_unique(array_merge($a, $b)));
+    }
+
+    /** A quote counts as found when most of its 4-word runs appear in the source text (spelling and punctuation ignored). */
+    private function quoteFound(string $quote, string $truthKey): bool
+    {
+        $words = preg_split('/\s+/', $this->brief->key($quote), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        if (count($words) < 5) {
+            return false;
+        }
+        $total = 0;
+        $hit = 0;
+        for ($i = 0; $i + 4 <= count($words); $i++) {
+            $total++;
+            if (str_contains($truthKey, implode(' ', array_slice($words, $i, 4)))) {
+                $hit++;
+            }
+        }
+
+        return $total > 0 && $hit / $total >= 0.7;
+    }
+
+    /** @return list<string> digits as written (e.g. "9.8", "100"); single digits are ignored: they are usually counting words. */
+    private function numbers(string $text): array
+    {
+        preg_match_all('/(?<![\w.])\d+(?:\.\d+)?(?![\w])/', $text, $m);
+
+        return array_values(array_unique(array_filter($m[0], fn ($n) => mb_strlen($n) > 1)));
+    }
+
+    /** @return list<string> the params that are absent or of the wrong shape */
+    private function missingParams(array $spec, array $params): array
+    {
+        $bad = [];
+        foreach ($spec as $name => $type) {
+            $optional = str_ends_with($type, '?');
+            $type = rtrim($type, '?');
+            $v = $params[$name] ?? null;
+            $ok = match ($type) {
+                'string' => is_string($v) && trim($v) !== '',
+                'int' => is_int($v) || (is_string($v) && ctype_digit($v)),
+                'bool' => is_bool($v),
+                'list' => is_array($v) && count($v) >= 2 && count(array_filter($v, 'is_string')) === count($v),
+                'pairs' => is_array($v) && count($v) >= 2 && count(array_filter($v, fn ($p) => is_array($p) && trim((string) ($p['label'] ?? '')) !== '')) === count($v),
+                'side' => is_array($v) && trim((string) ($v['heading'] ?? '')) !== '' && is_array($v['items'] ?? null) && count($v['items']) >= 1,
+                default => false,
+            };
+            if (!$ok && !($optional && ($v === null || $v === ''))) {
+                $bad[] = $name;
+            }
+        }
+
+        return $bad;
+    }
+}

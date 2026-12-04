@@ -427,7 +427,8 @@ class PedagogySuggestedContentService
             return [];
         }
 
-        $query = DB::table('content_master as cm')->select('cm.*');
+        $query = DB::table('content_master as cm')
+            ->select(\App\Models\lms\contentModel::columnsWithoutVideoData('cm'));
 
         if ($standardId > 0) {
             $query->where('cm.standard_id', $standardId);
@@ -618,7 +619,10 @@ class PedagogySuggestedContentService
         }
 
         $rows = $query
-            ->select('cm.*', 'sc.student_level as suggested_student_level')
+            ->select(array_merge(
+                \App\Models\lms\contentModel::columnsWithoutVideoData('cm'),
+                ['sc.student_level as suggested_student_level'],
+            ))
             ->orderByDesc('sc.id')
             ->limit(25)
             ->get()

@@ -404,7 +404,8 @@ class VariantRouterService
     /** Merge sidecar metadata with the live content_master row that carries the file/url. */
     protected function hydrate($meta): array
     {
-        $source = DB::table('content_master')->where('id', $meta->content_master_id)->first();
+        $source = DB::table('content_master')->where('id', $meta->content_master_id)
+            ->first(\App\Models\lms\contentModel::columnsWithoutVideoData());
 
         return [
             'content_master_id' => (int) $meta->content_master_id,

@@ -828,7 +828,8 @@ class MyLearningController extends Controller
         return response()->json([
             'status' => true,
             'message' => 'Content created',
-            'data' => DB::table('content_master')->find($id),
+            'data' => DB::table('content_master')->where('id', $id)
+                ->first(\App\Models\lms\contentModel::columnsWithoutVideoData()),
         ], 201);
     }
 
@@ -869,7 +870,7 @@ class MyLearningController extends Controller
         $content = DB::table('content_master')
             ->where('id', $id)
             ->where('sub_institute_id', $subInstituteId)
-            ->first();
+            ->first(['filename', 'url', 'file_type', 'content_category', 'sort_order']);
 
         if (!$content) {
             return response()->json(['status' => false, 'message' => 'Content not found'], 404);
@@ -890,7 +891,8 @@ class MyLearningController extends Controller
         return response()->json([
             'status' => true,
             'message' => 'Content updated',
-            'data' => DB::table('content_master')->find($id),
+            'data' => DB::table('content_master')->where('id', $id)
+                ->first(\App\Models\lms\contentModel::columnsWithoutVideoData()),
         ]);
     }
 
@@ -909,7 +911,7 @@ class MyLearningController extends Controller
         $content = DB::table('content_master')
             ->where('id', $id)
             ->where('sub_institute_id', $subInstituteId)
-            ->first();
+            ->first(['id']);
 
         if (!$content) {
             return response()->json(['status' => false, 'message' => 'Content not found'], 404);
