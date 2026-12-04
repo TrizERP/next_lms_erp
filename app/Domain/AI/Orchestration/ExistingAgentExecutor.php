@@ -79,6 +79,7 @@ final class ExistingAgentExecutor
             'code_agent' => $this->runCodeAgent($descriptor, $scope, $input),
             'module_pipeline' => $this->runModulePipeline($descriptor, $scope, $input),
             'brain_intelligence' => $this->runBrainIntelligence($descriptor, $scope, $input),
+            'state_pipeline' => $this->container->make(StatePipelineCatalog::class)->run($descriptor->key, $scope, $input),
             default => throw new RuntimeException("Unsupported agent source '{$descriptor->source}'."),
         };
     }

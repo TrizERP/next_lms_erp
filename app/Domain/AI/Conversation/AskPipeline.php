@@ -35,6 +35,8 @@ class AskPipeline
         // Optional so a pipeline built by hand keeps answering exactly as it did. The container
         // always supplies it.
         private readonly ?ResponseLanguage $language = null,
+        // Off by default (ai.orchestration.chat_bridge); adds a queued cross-module run to a turn, never changes its answer.
+        private readonly ?\App\Domain\AI\Orchestration\ChatOrchestrationBridge $bridge = null,
     ) {
     }
 
@@ -118,6 +120,10 @@ class AskPipeline
         }
 
         $result['pipeline'] = $this->name();
+
+        if ($this->bridge !== null) {
+            $result = $this->bridge->enhance($result, $question, $scope, $options);
+        }
 
         if ($language !== null) {
             $result = $this->inLanguage($result, $language, $asked, $question, $translatedInput, $inputFailed, $scope, $options);

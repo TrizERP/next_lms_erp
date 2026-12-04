@@ -146,6 +146,39 @@ abstract class ModuleAgentPipeline
         ];
     }
 
+    /**
+     * Why an automation that is switched on might not be getting ticked. Read-only; used by the orchestrator to
+     * diagnose a stalled pipeline before deciding what (if anything) to repair.
+     *
+     * @return array{active: bool, has_credentials: bool, indexed: bool}
+     */
+    public function autoDiagnosis(int $inst): array
+    {
+        $s = $this->autoRaw($inst);
+        $index = Cache::get(self::AUTO_INDEX, []);
+
+        return [
+            'active' => ! empty($s['active']),
+            'has_credentials' => ! empty($s['ctx']),
+            'indexed' => in_array($this->module() . ':' . $inst, is_array($index) ? $index : [], true),
+        ];
+    }
+
+    /**
+     * Put an automation that is ON back into the index the worker reads. Nothing else changes: not the interval, the
+     * options, the stored credentials or the schedule. Returns false when the automation is not on.
+     */
+    public function repairAutoIndex(int $inst): bool
+    {
+        $s = $this->autoRaw($inst);
+        if (empty($s['active'])) {
+            return false;
+        }
+        $this->autoSave($inst, $s);
+
+        return true;
+    }
+
     private function autoRaw(int $inst): array
     {
         $s = Cache::get($this->autoKey($inst));
