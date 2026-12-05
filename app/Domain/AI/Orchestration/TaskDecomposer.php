@@ -91,7 +91,8 @@ final class TaskDecomposer
                 'input' => $sharedInput,
                 'input_mapping' => [],
                 'required' => true,
-                'max_retries' => 0,
+                // null = the platform default (config ai.orchestration.retry.default_retries)
+                'max_retries' => null,
                 'score' => $item['score'],
                 'reasons' => $item['reasons'],
                 'descriptor_dependencies' => $item['graph_dependencies'] ?? $descriptor->dependencies,
@@ -138,16 +139,7 @@ final class TaskDecomposer
         // If the request specifically asks for conditional escalation (e.g., "if ... then ..."),
         // attach a safe conditional flag when downstream predictive/follow-up tasks depend on upstream detections.
         if (preg_match('/\b(if|when|whenever|only if)\b/i', $request) && count($tasks) >= 2) {
-            for ($i = 1; $i < count($tasks); $i++) {
-                if ($tasks[$i]['depends_on'] === []) {
-                    $prevId = $tasks[$i - 1]['task_id'];
-                    $tasks[$i]['depends_on'] = [$prevId];
-                    $tasks[$i]['execution_mode'] = 'conditional';
-                    $tasks[$i]['condition'] = [
-                        ['field' => "tasks.{$prevId}.status", 'operator' => 'eq', 'value' => 'completed'],
-                    ];
-                }
-            }
+            $tasks = $this->applyConditionalChain($tasks);
         }
 
         if ($tasks !== []) {
@@ -174,6 +166,46 @@ final class TaskDecomposer
             'rejected_candidates' => $selection['rejected'],
             'tasks' => $tasks,
         ];
+    }
+
+    /**
+     * Turn "if ... then ..." wording into a conditional chain between the independent (root) tasks only.
+     *
+     * Each root task after the first waits for the previous ROOT task and runs only if it completed. Tasks that already
+     * have dependencies (synthesizers, graph-declared dependants) are left alone: chaining them to their list
+     * neighbour used to point an upstream collector at a downstream synthesizer and create a cycle, which made every
+     * "if ..." request fail at planning. Roots never depend on each other, so the chain cannot loop. If the result is
+     * still not a valid DAG, the original plan is returned unchanged.
+     *
+     * @param  array<int, array<string, mixed>>  $tasks
+     * @return array<int, array<string, mixed>>
+     */
+    public function applyConditionalChain(array $tasks): array
+    {
+        $original = $tasks;
+        $prevRootId = null;
+
+        foreach ($tasks as $i => $task) {
+            if (($task['depends_on'] ?? []) !== []) {
+                continue;
+            }
+            if ($prevRootId !== null) {
+                $tasks[$i]['depends_on'] = [$prevRootId];
+                $tasks[$i]['execution_mode'] = 'conditional';
+                $tasks[$i]['condition'] = [
+                    ['field' => "tasks.{$prevRootId}.status", 'operator' => 'eq', 'value' => 'completed'],
+                ];
+            }
+            $prevRootId = $task['task_id'];
+        }
+
+        try {
+            $this->validateDag($tasks);
+        } catch (InvalidArgumentException) {
+            return $original;
+        }
+
+        return $tasks;
     }
 
     /**
@@ -237,7 +269,8 @@ final class TaskDecomposer
                 'input' => $mergedInput,
                 'input_mapping' => is_array($raw['input_mapping'] ?? null) ? $raw['input_mapping'] : [],
                 'required' => (bool) ($raw['required'] ?? true),
-                'max_retries' => max(0, min((int) ($raw['max_retries'] ?? 0), 3)),
+                'reason' => isset($raw['reason']) ? mb_substr((string) $raw['reason'], 0, 240) : null,
+                'max_retries' => isset($raw['max_retries']) ? max(0, min((int) $raw['max_retries'], 3)) : null,
             ];
         }
 

@@ -383,6 +383,10 @@ class AiServiceProvider extends ServiceProvider
             $app->make(ContextGraphResolver::class)
         ));
 
+        // ---- Autonomous Development pilot (sandboxed, off by default) -------
+        $this->app->singleton(\App\Domain\AI\DevPilot\DevPilotPolicy::class);
+        $this->app->bind(\App\Domain\AI\DevPilot\Model\DevModel::class, \App\Domain\AI\DevPilot\Model\AiModelDevModel::class);
+
         // ---- Centralized AI Orchestration Layer ----------------------------
 
         $this->app->singleton(\App\Domain\AI\Orchestration\CentralAgentRegistry::class, fn ($app) => new \App\Domain\AI\Orchestration\CentralAgentRegistry(

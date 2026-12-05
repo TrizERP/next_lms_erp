@@ -172,6 +172,30 @@ class AgentRunner
         } catch (Throwable $exception) {
             $durationMs = (int) round((microtime(true) - $startedAt) * 1000);
 
+            // Paused for a person's decision: not a failure, so it is recorded and reported as what it is.
+            if ($exception instanceof \App\Domain\AI\Orchestration\AwaitsApproval) {
+                $this->closeRun($runId, 'awaiting_approval', [], $context->toolCalls(), $context->counters(), $exception->getMessage(), $durationMs);
+
+                $this->audit->record(AiAuditLogger::AGENT_RUN_COMPLETED, $scope, [
+                    'actor_type' => 'agent',
+                    'actor_label' => $manifest->name,
+                    'related_type' => 'ai_agent_runs',
+                    'related_id' => $runId,
+                    'message' => $exception->getMessage(),
+                    'payload' => ['duration_ms' => $durationMs, 'status' => 'awaiting_approval'],
+                ]);
+
+                return [
+                    'run_id' => $runId,
+                    'status' => 'awaiting_approval',
+                    'summary' => 'Waiting for a person to approve before continuing.',
+                    'result' => [],
+                    'counters' => $context->counters(),
+                    'error' => $exception->getMessage(),
+                    'non_retryable' => true,
+                ];
+            }
+
             $this->closeRun(
                 $runId,
                 'failed',
@@ -199,7 +223,10 @@ class AgentRunner
                 'result' => [],
                 'counters' => $context->counters(),
                 // The cause (provider text, SQL, hosts) stays in the run record and audit log; the caller gets a reference.
-                'error' => 'The agent run failed (reference ' . $runId . '). An administrator can see the details in the AI run log.',
+                'error' => $exception instanceof \App\Domain\AI\Orchestration\NonRetryableFailure
+                    ? $exception->getMessage()
+                    : 'The agent run failed (reference ' . $runId . '). An administrator can see the details in the AI run log.',
+                'non_retryable' => $exception instanceof \App\Domain\AI\Orchestration\NonRetryableFailure,
             ];
         }
     }

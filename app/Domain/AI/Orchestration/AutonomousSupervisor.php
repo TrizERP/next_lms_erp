@@ -72,6 +72,7 @@ final class AutonomousSupervisor
         ?Closure $diagnose = null,
         ?Closure $repairIndex = null,
         ?Closure $workerAlive = null,
+        private readonly ?GoalOrchestrator $goal = null,
     ) {
         $this->diagnose = $diagnose ?? fn (int $inst, string $key): ?array => $this->fleet->diagnosePipeline($key, $inst);
         $this->repairIndex = $repairIndex ?? fn (int $inst, string $key): bool => $this->fleet->repairPipelineIndex($key, $inst);
@@ -82,7 +83,21 @@ final class AutonomousSupervisor
         };
         $this->mode = $mode ?? new AutonomousMode();
         $this->healthSource = $healthSource ?? fn (int $inst): array => $this->fleet->pipelineHealth($inst);
-        $this->runner = $runner ?? fn (string $request, McpRequestContext $scope, array $options): array => $this->orchestrator->orchestrate($request, $scope, $options);
+        $this->runner = $runner ?? function (string $request, McpRequestContext $scope, array $options): array {
+            $ticket = $options['adopt']['run_reference'] ?? null;
+            $checkpoint = $ticket !== null ? $this->orchestrator->checkpointOf((string) $ticket, $scope->selectedInstituteId) : null;
+
+            // A worker died part-way: continue from its last checkpoint instead of starting the run again.
+            if ($checkpoint !== null) {
+                return isset($checkpoint['goal']) && $this->goal !== null
+                    ? $this->goal->resume((string) $ticket, $scope)
+                    : $this->orchestrator->resume((string) $ticket, $scope);
+            }
+
+            return ! empty($options['goal']) && $this->goal !== null
+                ? $this->goal->run($request, $scope, $options)
+                : $this->orchestrator->orchestrate($request, $scope, $options);
+        };
         $this->ensureWorker = $ensureWorker ?? static fn (): bool => BackgroundTick::ensureWorker();
     }
 
@@ -142,7 +157,9 @@ final class AutonomousSupervisor
         $scope = $this->queue->scopeOf($e);
 
         try {
-            $run = ($this->runner)((string) $e['request'], $scope, (array) $e['options']);
+            // The run continues the queued row (same run_reference), so its checkpoints belong to this ticket.
+            $options = (array) $e['options'] + ['adopt' => ['run_reference' => $e['ticket']]];
+            $run = ($this->runner)((string) $e['request'], $scope, $options);
             $status = (string) ($run['status'] ?? 'completed');
             $failed = $status === 'failed';
             $this->queue->finish($e['ticket'], $failed ? 'failed' : 'completed', $run['run_reference'] ?? null, $failed ? (string) ($run['summary'] ?? 'Run failed.') : null);

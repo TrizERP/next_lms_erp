@@ -20,7 +20,7 @@ use Throwable;
  * Graceful degradation: if Neo4j is unreachable or credentials are unset, returns
  * `knowledge_graph_used: false` and lets callers fall back seamlessly to SQL/Registry.
  */
-final class OrchestrationGraphService
+class OrchestrationGraphService
 {
     public function __construct(private readonly ?Neo4jService $neo4j = null)
     {
