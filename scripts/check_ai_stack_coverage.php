@@ -27,11 +27,11 @@
  *
  * IT ONLY READS. No INSERT, UPDATE or DELETE.
  *
- *   php check_ai_stack_coverage.php
+ *   php scripts/check_ai_stack_coverage.php
  */
 
-require __DIR__.'/vendor/autoload.php';
-$app = require_once __DIR__.'/bootstrap/app.php';
+require dirname(__DIR__) . '/vendor/autoload.php';
+$app = require_once dirname(__DIR__) . '/bootstrap/app.php';
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 
 use App\Domain\AI\Lifecycle\Modules\ModuleResolver;

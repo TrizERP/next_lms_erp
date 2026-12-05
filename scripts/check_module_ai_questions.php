@@ -27,15 +27,15 @@
  * IT ONLY READS. No INSERT, UPDATE or DELETE. It resolves modules and lists tool
  * bindings; it does not call a model and does not execute a tool.
  *
- *   php check_module_ai_questions.php
+ *   php scripts/check_module_ai_questions.php
  *
  * Cross-institute isolation is a separate question, answered by
  * `check_module_ai_isolation.php`. Binding-level isolation is asserted without a database
  * by `tests/Feature/AI/ModuleAiStackIsolationTest.php`.
  */
 
-require __DIR__.'/vendor/autoload.php';
-$app = require_once __DIR__.'/bootstrap/app.php';
+require dirname(__DIR__) . '/vendor/autoload.php';
+$app = require_once dirname(__DIR__) . '/bootstrap/app.php';
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 
 use App\Domain\AI\Lifecycle\Modules\ModuleRegistry;
