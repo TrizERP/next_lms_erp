@@ -81,6 +81,9 @@ Route::middleware('lms.auth')->group(function () {
     // needs `lms.staff`, a stricter gate than the rest of this file.
     Route::post('/workflow', [WorkflowController::class, 'store'])
         ->middleware('perm:platform.workflow,create');
+    // Every chain of this school to active (chains with no steps are left alone).
+    Route::post('/workflow/activate-all', [WorkflowController::class, 'activateAll'])
+        ->middleware('perm:platform.workflow,update');
     Route::put('/workflow/{id}', [WorkflowController::class, 'update'])
         ->where('id', '[0-9]+')
         ->middleware('perm:platform.workflow,update');
