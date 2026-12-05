@@ -20,7 +20,7 @@
  * against production is safe; running it is how you find out whether the scoping holds
  * there.
  *
- *   php check_module_ai_isolation.php
+ *   php scripts/check_module_ai_isolation.php
  *
  * WHAT COUNTS AS A PASS
  *
@@ -31,9 +31,9 @@
  * first institute's rows.
  */
 
-require __DIR__.'/vendor/autoload.php';
+require dirname(__DIR__) . '/vendor/autoload.php';
 
-$app = require_once __DIR__.'/bootstrap/app.php';
+$app = require_once dirname(__DIR__) . '/bootstrap/app.php';
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 
 use App\Services\Mcp\CircularService;

@@ -33,14 +33,14 @@
  * IT ONLY READS. No INSERT, UPDATE or DELETE anywhere. Safe against production; running it
  * there is how you find out whether an estate is actually configured.
  *
- *   php verify_ai_stack_modules.php
+ *   php scripts/verify_ai_stack_modules.php
  *
  * Cross-institute and cross-module isolation is a separate question, answered by
  * `check_module_ai_isolation.php`.
  */
 
-require __DIR__.'/vendor/autoload.php';
-$app = require_once __DIR__.'/bootstrap/app.php';
+require dirname(__DIR__) . '/vendor/autoload.php';
+$app = require_once dirname(__DIR__) . '/bootstrap/app.php';
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 
 use App\Domain\AI\Lifecycle\Modules\ModuleRegistry;

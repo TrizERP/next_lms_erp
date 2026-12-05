@@ -13,12 +13,12 @@
  * uploads each referenced figure there and rewrites the row to the CDN URL, so
  * the bank shows the same image regardless of where it is opened from.
  *
- *   php qbank_assets_to_live.php --dry    # report, upload nothing
- *   php qbank_assets_to_live.php          # upload and rewrite
+ *   php scripts/qbank_assets_to_live.php --dry    # report, upload nothing
+ *   php scripts/qbank_assets_to_live.php          # upload and rewrite
  */
 
-require __DIR__ . '/vendor/autoload.php';
-$app = require __DIR__ . '/bootstrap/app.php';
+require dirname(__DIR__) . '/vendor/autoload.php';
+$app = require dirname(__DIR__) . '/bootstrap/app.php';
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 
 use Illuminate\Support\Facades\DB;
