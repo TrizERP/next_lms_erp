@@ -68,7 +68,17 @@ class WorkflowController extends PlatformController
             return $this->fail("\"{$flowKey}\" is not a known workflow point.", 404);
         }
 
-        $chains = $this->chainsFromGraph($neo4j, $tenantId, $module, $component, $flowKey);
+        // Graph first (the requested read path), but only while it is current for
+        // this school. The graph is fed by `neo4j:drain` and can fall far behind
+        // (measured 2026-12-05: 52k rows pending, one active chain missing from
+        // the graph for two days) — and a screen that says "no active approval"
+        // for a chain that IS intercepting records is the one wrong answer this
+        // page must not give. While any of this school's chain rows still waits
+        // to be drained, the list comes from SQL, which every write goes to.
+        $chains = $this->graphIsBehind($tenantId)
+            ? PlatformWorkflow::forTenant($tenantId)->forModule($module)->forComponent($component)->forFlow($flowKey)
+                ->orderBy('flow_key')->orderBy('id')->get()
+            : $this->chainsFromGraph($neo4j, $tenantId, $module, $component, $flowKey);
 
         $byFlow = $chains->groupBy('flow_key');
 
@@ -76,6 +86,8 @@ class WorkflowController extends PlatformController
         if ($flowKey !== null) {
             $definitions = array_intersect_key($definitions, [$flowKey => true]);
         }
+
+        $lastRuns = $this->lastRuns($tenantId);
 
         $points = [];
         foreach ($definitions as $key => $definition) {
@@ -91,7 +103,9 @@ class WorkflowController extends PlatformController
                 'description' => $definition['description'] ?? '',
                 'subject' => $definition['subject'] ?? '',
                 'suggested_steps' => $this->hydrateSteps((array) ($definition['suggested_steps'] ?? [])),
-                'workflows' => $flowChains->map(fn (PlatformWorkflow $row) => $this->chainRow($row))->values()->all(),
+                'workflows' => $flowChains
+                    ->map(fn (PlatformWorkflow $row) => $this->chainRow($row) + ['last_run' => $lastRuns[(string) $row->id] ?? null])
+                    ->values()->all(),
             ];
         }
 
@@ -99,6 +113,204 @@ class WorkflowController extends PlatformController
             'points' => $points,
             'summary' => $this->summarise($points),
         ]);
+    }
+
+    /**
+     * POST /api/platform/workflow/activate-all
+     *
+     * Makes every approval point of THIS school run: existing chains are set
+     * active, and points with no chain get one from their suggested steps.
+     * A chain with no steps is left as it is and named in the answer: active
+     * with no steps would approve everything without asking anybody — the same
+     * combination update() refuses.
+     *
+     * ONE TRANSACTION, NO INLINE GRAPH PUSH. Every write is SQL only and commits
+     * together, so the button either does all of it or none of it. An earlier
+     * version pushed each row to Neo4j inline (GraphSync::flushRecord); at ~3.5s
+     * per bolt round-trip that was ~75s a row and hit max_execution_time after
+     * two rows. The DB trigger still queues every row for `neo4j:drain`, and
+     * index() reads SQL while the graph is behind, so the screen is right at once.
+     */
+    public function activateAll(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenantId($request);
+        if ($tenantId === null) {
+            return $this->unauthenticated($request);
+        }
+
+        $actor = $this->actorLabel($request);
+
+        [$activated, $alreadyActive, $skipped, $created, $notCreated] = DB::transaction(function () use ($tenantId, $actor): array {
+            $activated = [];
+            $alreadyActive = 0;
+            $skipped = [];
+
+            foreach (PlatformWorkflow::forTenant($tenantId)->orderBy('id')->lockForUpdate()->get() as $row) {
+                if ($row->status === 'active') {
+                    $alreadyActive++;
+                    continue;
+                }
+                if (count((array) $row->steps) === 0) {
+                    $skipped[] = $row->name;
+                    continue;
+                }
+                $row->status = 'active';
+                $row->updated_by = $actor;
+                $row->save();
+                $activated[] = $row->name;
+            }
+
+            // Points with no chain at all get one, built from the registry's
+            // suggested steps exactly as Add workflow would — validated by the same
+            // validateSteps() — and created ACTIVE, because that is what this
+            // button was asked to do. A point whose suggestion does not validate
+            // (or has none) is left without a chain and named in the answer.
+            $created = [];
+            $notCreated = [];
+            $hasChain = PlatformWorkflow::forTenant($tenantId)->pluck('flow_key')->flip();
+            foreach ($this->registry->workflowPoints() as $flowKey => $definition) {
+                if (isset($hasChain[$flowKey])) {
+                    continue;
+                }
+                $label = (string) ($definition['label'] ?? $flowKey);
+                // hydrateSteps() gives the same defaults Add workflow shows on screen
+                // (remind on breach, delegation allowed); a step with no SLA cannot
+                // have a breach action, so it gets `none` rather than failing validation.
+                $suggested = array_map(
+                    fn (array $step) => (int) $step['sla_hours'] === 0 ? ['on_breach' => 'none'] + $step : $step,
+                    $this->hydrateSteps((array) ($definition['suggested_steps'] ?? []))
+                );
+                $validated = $this->validateSteps($suggested);
+                if (is_string($validated) || $validated === []) {
+                    $notCreated[] = $label;
+                    continue;
+                }
+                PlatformWorkflow::create([
+                    'sub_institute_id' => $tenantId,
+                    'flow_key' => $flowKey,
+                    'module' => PlatformRegistry::moduleOf($flowKey),
+                    'component' => PlatformRegistry::componentOf($flowKey),
+                    'name' => mb_substr($label, 0, 150),
+                    'description' => 'Created by Activate all from the suggested steps.',
+                    'status' => 'active',
+                    'condition' => '',
+                    'steps' => $validated,
+                    'on_reject' => 'return_to_requester',
+                    'notify_requester' => true,
+                    'created_by' => $actor,
+                    'updated_by' => $actor,
+                ]);
+                $created[] = $label;
+            }
+
+            return [$activated, $alreadyActive, $skipped, $created, $notCreated];
+        });
+
+        $plural = fn (int $n, string $word) => $n.' '.$word.($n === 1 ? '' : 's');
+        $parts = [];
+        if ($created !== []) {
+            $parts[] = $plural(count($created), 'workflow').' created from the suggested steps and set to active.';
+        }
+        if ($activated !== []) {
+            $parts[] = $plural(count($activated), 'existing workflow').' activated.';
+        }
+        if ($alreadyActive > 0) {
+            $parts[] = $alreadyActive.' already active.';
+        }
+        if ($skipped !== []) {
+            $parts[] = count($skipped).' left as '.(count($skipped) === 1 ? 'it was' : 'they were').' because '
+                .(count($skipped) === 1 ? 'it has' : 'they have').' no steps: '.implode(', ', array_slice($skipped, 0, 5))
+                .(count($skipped) > 5 ? ' …' : '').'.';
+        }
+        if ($notCreated !== []) {
+            $parts[] = count($notCreated).' approval point'.(count($notCreated) === 1 ? '' : 's').' still '
+                .(count($notCreated) === 1 ? 'has' : 'have').' no workflow because the suggested steps are missing or invalid: '
+                .implode(', ', array_slice($notCreated, 0, 5)).(count($notCreated) > 5 ? ' …' : '').' Use Add workflow on '
+                .(count($notCreated) === 1 ? 'it' : 'them').'.';
+        }
+        if ($created === [] && $activated === [] && $skipped === [] && $notCreated === []) {
+            $parts[] = 'Nothing to change: every approval point already has an active workflow.';
+        }
+
+        \App\Services\Platform\AuditTrail::record($tenantId, 'platform', 'workflow', 'activate_all', [
+            'entity_type' => 'workflow', 'entity_id' => 'all',
+            'after' => [
+                'created' => $created, 'activated' => $activated, 'already_active' => $alreadyActive,
+                'skipped_no_steps' => $skipped, 'not_created' => $notCreated,
+            ],
+        ], $request);
+
+        return $this->ok([
+            'created' => count($created),
+            'activated' => count($activated),
+            'already_active' => $alreadyActive,
+            'skipped' => $skipped,
+            'not_created' => $notCreated,
+            'message' => implode(' ', $parts),
+        ]);
+    }
+
+    /**
+     * Whether any of this school's chain rows has a change Neo4j has not received
+     * yet. Uses sync_log's (table_name, record_id, status) index; on any error it
+     * answers "behind", so the screen falls back to SQL rather than to a guess.
+     */
+    private function graphIsBehind(int $tenantId): bool
+    {
+        if (! config('neo4j.sync_enabled')) {
+            return true;
+        }
+
+        try {
+            $ids = PlatformWorkflow::forTenant($tenantId)->pluck('id');
+            if ($ids->isEmpty()) {
+                return false;
+            }
+
+            return DB::table('sync_log')
+                ->where('table_name', 'platform_workflows')
+                ->whereIn('record_id', $ids)
+                ->where('status', 'PENDING')
+                ->exists();
+        } catch (\Throwable $e) {
+            return true;
+        }
+    }
+
+    /**
+     * Each chain's latest Run now outcome, read from the audit trail where
+     * EngineController::runWorkflowNow writes it — one query for the school.
+     *
+     * @return array<string, array{at:?string,status:string,message:string,by:?string}> chain id => last run
+     */
+    private function lastRuns(int $tenantId): array
+    {
+        try {
+            $out = [];
+            $rows = DB::table('platform_audit_log')
+                ->where('sub_institute_id', $tenantId)->where('entity_type', 'workflow')->where('action', 'workflow_run_now')
+                ->orderByDesc('id')->limit(400)->get(['entity_id', 'after_json', 'actor_name', 'created_at']);
+            foreach ($rows as $r) {
+                if (isset($out[$r->entity_id])) {
+                    continue;
+                }
+                $after = json_decode((string) $r->after_json, true);
+                if (! is_array($after)) {
+                    continue;
+                }
+                $out[(string) $r->entity_id] = [
+                    'at' => $r->created_at ? \Carbon\Carbon::parse($r->created_at)->toIso8601String() : null,
+                    'status' => in_array($after['status'] ?? null, ['ok', 'failed'], true) ? $after['status'] : 'failed',
+                    'message' => mb_substr((string) ($after['message'] ?? ''), 0, 1200),
+                    'by' => $r->actor_name,
+                ];
+            }
+
+            return $out;
+        } catch (\Throwable $e) {
+            // The last-run line is a convenience; the chain list must load without it.
+            return [];
+        }
     }
 
     /**

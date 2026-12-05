@@ -58,3 +58,6 @@ public
 .env.bak*
 .env.*.bak
 !.env.example
+
+# VS Code workspace files
+*.code-workspace
