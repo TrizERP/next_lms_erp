@@ -1142,6 +1142,15 @@ class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisi
      */
     private function textFrom(?array $payload): ?string
     {
+        // The provider's own token counts, handed to the usage recorder. Reported as returned, never estimated.
+        $usage = $payload['usageMetadata'] ?? null;
+        if (is_array($usage) && isset($usage['promptTokenCount'])) {
+            \App\Domain\AI\Orchestration\OrchestrationUsageContext::reportTokens(
+                (int) $usage['promptTokenCount'],
+                (int) ($usage['candidatesTokenCount'] ?? 0) + (int) ($usage['thoughtsTokenCount'] ?? 0)
+            );
+        }
+
         $parts = $payload['candidates'][0]['content']['parts'] ?? null;
 
         if (! is_array($parts)) {

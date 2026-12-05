@@ -186,6 +186,7 @@ class OrchestrationController extends AiController
 
             return $this->success('Orchestration run loaded.', [
                 'run' => $run,
+                'usage' => \App\Domain\AI\Orchestration\OrchestrationMetrics::usageForRun((int) ($run['workflow_run_id'] ?? 0), $scope->selectedInstituteId),
                 'neo4j_graph' => $graph,
             ]);
         } catch (Throwable $exception) {

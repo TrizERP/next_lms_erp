@@ -2244,6 +2244,82 @@ return [
         'chat_bridge' => (bool) env('AI_ORCHESTRATION_CHAT_BRIDGE', false),
         // The every-minute scheduler entry (ai:orchestrator-tick). Off by default; the command itself always works.
         'tick_enabled' => (bool) env('AI_ORCHESTRATOR_TICK_ENABLED', false),
+
+        // Where queued requests live: 'database' (workflow_runs rows: durable, shared by every worker) or 'cache' (the
+        // previous behaviour, kept as a fallback when workflow_runs is unavailable).
+        'queue_store' => env('AI_ORCHESTRATION_QUEUE_STORE', 'database'),
+
+        // Retries for a task whose agent failed or timed out. A task can set its own max_retries (0..max_retries_cap).
+        // Delay before retry n is min(max_delay, base_delay * factor^(n-1)) seconds, plus up to jitter_pct percent.
+        'retry' => [
+            'default_retries' => (int) env('AI_ORCHESTRATION_RETRIES', 1),
+            'max_retries_cap' => (int) env('AI_ORCHESTRATION_RETRIES_CAP', 3),
+            'base_delay' => (float) env('AI_ORCHESTRATION_RETRY_BASE_DELAY', 2),
+            'factor' => (float) env('AI_ORCHESTRATION_RETRY_FACTOR', 2),
+            'max_delay' => (float) env('AI_ORCHESTRATION_RETRY_MAX_DELAY', 60),
+            'jitter_pct' => (int) env('AI_ORCHESTRATION_RETRY_JITTER', 20),
+        ],
+
+        // task_timeout: seconds one agent attempt may take before it counts as timed_out (checked after the attempt in
+        // process, enforced as a hard deadline for parallel tasks). run_timeout: seconds a whole run may take.
+        'timeouts' => [
+            'task_timeout' => (int) env('AI_ORCHESTRATION_TASK_TIMEOUT', 300),
+            'run_timeout' => (int) env('AI_ORCHESTRATION_RUN_TIMEOUT', 900),
+        ],
+
+        // Parallel waves: independent tasks of a wave are dispatched as jobs on the existing database queue. If no
+        // worker claims a task within claim_wait seconds the orchestrator runs it itself, so a missing worker slows a
+        // run down but never stalls it.
+        'parallel' => [
+            'enabled' => (bool) env('AI_ORCHESTRATION_PARALLEL', false),
+            'queue' => env('AI_ORCHESTRATION_QUEUE', 'orchestration'),
+            'claim_wait' => (int) env('AI_ORCHESTRATION_CLAIM_WAIT', 15),
+            'poll_ms' => (int) env('AI_ORCHESTRATION_POLL_MS', 500),
+        ],
+
+        // A queued/running run holds a lease that the worker renews at every checkpoint. A lease that has expired means
+        // the worker died; the run is resumed from its last checkpoint, up to max_attempts times.
+        'lease' => [
+            'seconds' => (int) env('AI_ORCHESTRATION_LEASE', 900),
+            'max_attempts' => (int) env('AI_ORCHESTRATION_MAX_ATTEMPTS', 3),
+        ],
+
+        // Goal mode (LLM planning + observe/decide/replan). Off by default: nothing autonomous starts until this is on.
+        'goal' => [
+            'enabled' => (bool) env('AI_ORCHESTRATION_GOAL_ENABLED', false),
+            'max_iterations' => (int) env('AI_ORCHESTRATION_GOAL_MAX_ITERATIONS', 3),
+            'max_tasks' => (int) env('AI_ORCHESTRATION_GOAL_MAX_TASKS', 12),
+            // Cap on extra work agents may ask for through the orchestrator in one run.
+            'max_delegations' => (int) env('AI_ORCHESTRATION_MAX_DELEGATIONS', 4),
+            'ai_module' => env('AI_ORCHESTRATION_GOAL_MODULE', 'agent_reasoning'),
+        ],
+
+        // Chat integration. 'off' = chat untouched; 'ticket' = previous bridge (queue + one line); 'run' = chat runs
+        // the orchestration itself and streams its progress. The legacy chat_bridge flag still means 'ticket'.
+        'chat_mode' => env('AI_ORCHESTRATION_CHAT_MODE', 'off'),
+        // Seconds a chat turn may orchestrate before it stops (the run stays resumable from its checkpoint).
+        'chat_timeout' => (int) env('AI_ORCHESTRATION_CHAT_TIMEOUT', 90),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Autonomous Development pilot
+    |--------------------------------------------------------------------------
+    | Seven agents that analyse, plan, code, test, fix, review and open a (recorded, never real) pull request inside an
+    | isolated sandbox copy of a sample repository. OFF by default: nothing runs, and the agents refuse to start, until
+    | AI_DEV_PILOT_ENABLED is set. Sensitive file changes, commits and pull requests always wait for an administrator.
+    */
+    'dev_pilot' => [
+        'enabled' => (bool) env('AI_DEV_PILOT_ENABLED', false),
+        'sandbox_root' => env('AI_DEV_PILOT_SANDBOX_ROOT'),
+        'seed_path' => env('AI_DEV_PILOT_SEED_PATH'),
+        'ai_module' => env('AI_DEV_PILOT_MODULE', 'agent_reasoning'),
+        'base_branch' => env('AI_DEV_PILOT_BASE_BRANCH', 'main'),
+        'max_file_bytes' => (int) env('AI_DEV_PILOT_MAX_FILE_BYTES', 200000),
+        'max_files' => (int) env('AI_DEV_PILOT_MAX_FILES', 300),
+        'command_timeout' => (int) env('AI_DEV_PILOT_COMMAND_TIMEOUT', 60),
+        'fix_attempts' => (int) env('AI_DEV_PILOT_FIX_ATTEMPTS', 2),
+        'test_command' => ['php', 'tests/run.php'],
     ],
 
 ];

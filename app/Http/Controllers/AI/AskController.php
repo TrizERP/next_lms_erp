@@ -170,6 +170,8 @@ class AskController extends AiController
                 'route' => 'nullable|string|max:512',
                 'language' => 'nullable|string|max:16',
                 'input_mode' => 'nullable|string|in:voice,text',
+                // The person marks this question as a task to orchestrate (only acts when chat_mode is 'run').
+                'orchestrate' => 'nullable|boolean',
             ]);
         } catch (Throwable $exception) {
             // Validation and scope failures happen before a byte is streamed, so they
@@ -186,10 +188,19 @@ class AskController extends AiController
             'route' => $validated['route'] ?? null,
             'language' => $validated['language'] ?? null,
             'input_mode' => $validated['input_mode'] ?? null,
+            'orchestrate' => (bool) ($validated['orchestrate'] ?? false),
         ];
 
         $response = new StreamedResponse(function () use ($validated, $scope, $options): void {
             $emit = $this->emitter();
+
+            // Orchestration progress for this turn only: the bridge reports to it, and each event goes down the same stream.
+            app()->instance(
+                \App\Domain\AI\Orchestration\OrchestrationEventSink::class,
+                new \App\Domain\AI\Orchestration\OrchestrationEventSink(static function (string $event, array $payload) use ($emit): void {
+                    $emit('orchestration', ['event' => $event] + $payload);
+                })
+            );
 
             try {
                 $policy = $this->policyResolver->resolve($scope->selectedInstituteId, $this->policyContext($validated, $options));

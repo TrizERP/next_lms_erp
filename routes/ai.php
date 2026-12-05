@@ -353,6 +353,22 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
                 Route::get('/agent-detail/{agentKey}', [\App\Http\Controllers\AI\OrchestrationController::class, 'agentDetail'])->where('agentKey', '[A-Za-z0-9_:\-]+');
                 Route::post('/autonomous/start', [\App\Http\Controllers\AI\OrchestrationController::class, 'startAutonomous']);
                 Route::post('/autonomous/stop', [\App\Http\Controllers\AI\OrchestrationController::class, 'stopAutonomous']);
+                // Goal mode (off unless ai.orchestration.goal.enabled), checkpoint resume and monitoring.
+                Route::post('/goal', [\App\Http\Controllers\AI\OrchestrationGoalController::class, 'goal']);
+                Route::post('/goal/stream', [\App\Http\Controllers\AI\OrchestrationGoalController::class, 'goalStream']);
+                Route::post('/runs/{runReference}/resume', [\App\Http\Controllers\AI\OrchestrationGoalController::class, 'resume'])->where('runReference', '[A-Za-z0-9_\-]+');
+                Route::get('/runs/{runReference}/usage', [\App\Http\Controllers\AI\OrchestrationGoalController::class, 'usage'])->where('runReference', '[A-Za-z0-9_\-]+');
+                Route::get('/metrics', [\App\Http\Controllers\AI\OrchestrationGoalController::class, 'metrics']);
+            });
+
+            /*
+            | Autonomous Development pilot (sandboxed, approval-gated; off unless ai.dev_pilot.enabled).
+            */
+            Route::prefix('dev-pilot')->group(function () {
+                Route::post('/start', [\App\Http\Controllers\AI\DevPilotController::class, 'start']);
+                Route::get('/{workspace}', [\App\Http\Controllers\AI\DevPilotController::class, 'show'])->where('workspace', '[a-z0-9_\-]+');
+                Route::post('/{workspace}/approvals/{approvalId}', [\App\Http\Controllers\AI\DevPilotController::class, 'decide'])
+                    ->where(['workspace' => '[a-z0-9_\-]+', 'approvalId' => '[a-z_]+-[a-f0-9]{16}']);
             });
 
             /*

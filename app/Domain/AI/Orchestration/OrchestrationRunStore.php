@@ -16,7 +16,7 @@ use Throwable;
  * Uses existing `workflow_runs`, `workflow_steps`, `ai_audit_logs`, and `Cache`
  * with zero unnecessary migrations, strictly pinned to `$scope->selectedInstituteId`.
  */
-final class OrchestrationRunStore
+final class OrchestrationRunStore implements StepBoard
 {
     private const CACHE_TTL_SECONDS = 7200;
 
@@ -34,11 +34,13 @@ final class OrchestrationRunStore
         string $requestText,
         McpRequestContext $scope,
         array $plan,
-        string $product = 'shared'
+        string $product = 'shared',
+        ?array $adopt = null
     ): array {
         $this->registry->ensureOrchestratorRegistered();
 
-        $runRef = 'ORCH-' . strtoupper(Str::random(8)) . '-' . time();
+        // A queued request already owns a workflow_runs row (its ticket is the run reference); the run adopts it.
+        $runRef = (string) ($adopt['run_reference'] ?? ('ORCH-' . strtoupper(Str::random(8)) . '-' . time()));
         $now = now()->toIso8601String();
 
         $tasks = [];
@@ -53,6 +55,13 @@ final class OrchestrationRunStore
                 'execution_mode' => $task['execution_mode'] ?? 'sequential',
                 'depends_on' => $task['depends_on'] ?? [],
                 'condition' => $task['condition'] ?? [],
+                // These three used to be dropped here, so caller input and input_mapping never reached an agent and
+                // max_retries was never honoured.
+                'input' => $task['input'] ?? [],
+                'input_mapping' => $task['input_mapping'] ?? [],
+                'max_retries' => $task['max_retries'] ?? null,
+                'origin' => 'plan',
+                'reason' => $task['reason'] ?? null,
                 'wave' => null,
                 'status' => 'pending',
                 'summary' => null,
@@ -67,7 +76,7 @@ final class OrchestrationRunStore
             ];
         }
 
-        $workflowRunId = $this->insertWorkflowRun($runRef, $requestText, $scope, $plan, $product);
+        $workflowRunId = $this->insertWorkflowRun($runRef, $requestText, $scope, $plan, $product, $adopt);
         $stepIds = $this->insertWorkflowSteps($workflowRunId, $tasks);
 
         foreach ($stepIds as $tid => $sid) {
@@ -146,11 +155,13 @@ final class OrchestrationRunStore
                     ->where('id', (int) $task['workflow_step_id'])
                     ->update(array_filter([
                         'status' => $this->mapStepStatus((string) $task['status']),
-                        'output' => $task['result'] !== [] ? json_encode([
+                        'output' => ($task['result'] !== [] || ! empty($task['attempt_history'])) ? json_encode([
+                            'task_status' => $task['status'],
                             'summary' => $task['summary'],
                             'result' => $task['result'],
                             'counters' => $task['counters'],
                             'agent_run_id' => $task['agent_run_id'],
+                            'attempt_history' => $task['attempt_history'] ?? [],
                         ]) : null,
                         'error_message' => $task['error'],
                         'attempt' => (int) ($task['attempts'] ?? 0),
@@ -164,6 +175,250 @@ final class OrchestrationRunStore
         }
 
         $this->cacheState($state);
+
+        // A finished task is a checkpoint: the whole run state is saved and the worker's lease renewed, so a crash after
+        // this point resumes from here instead of restarting the run.
+        if (in_array((string) $task['status'], self::TERMINAL, true)) {
+            $this->checkpoint($state, $scope);
+        }
+    }
+
+    /** Task statuses that are final for a pass over the DAG. */
+    public const TERMINAL = ['completed', 'skipped', 'failed', 'rejected', 'timed_out', 'blocked_by_dependency', 'awaiting_approval'];
+
+    /**
+     * Save the full run state to workflow_runs.state and renew the worker's lease (timeout_at). This is what makes a
+     * run resumable and a dead worker detectable, with no schema change.
+     */
+    public function checkpoint(array &$state, McpRequestContext $scope): void
+    {
+        if (empty($state['workflow_run_id']) || ! Schema::hasTable('workflow_runs')) {
+            return;
+        }
+
+        $state['checkpointed_at'] = now()->toIso8601String();
+
+        try {
+            $patch = [
+                'state' => json_encode($state),
+                'current_step_key' => 'wave_' . (int) ($state['current_wave'] ?? 0),
+                'updated_at' => now(),
+            ];
+            // Only a run that is still running holds a lease; a finished one must not be given a new one.
+            DB::table('workflow_runs')
+                ->where('id', (int) $state['workflow_run_id'])
+                ->where('sub_institute_id', $scope->selectedInstituteId)
+                ->where('status', 'running')
+                ->update($patch + ['timeout_at' => now()->addSeconds(OrchestrationPolicy::fromConfig()->leaseSeconds())]);
+        } catch (Throwable) {
+        }
+    }
+
+    /** The last checkpoint of a run, from the database (never the cache: the cache can belong to a dead process). */
+    public function loadCheckpoint(string $runReference, int $subInstituteId): ?array
+    {
+        if (! Schema::hasTable('workflow_runs')) {
+            return null;
+        }
+
+        $row = DB::table('workflow_runs')
+            ->where('run_reference', $runReference)
+            ->where('sub_institute_id', $subInstituteId)
+            ->where('workflow_key', CentralAgentRegistry::MASTER_AGENT_KEY)
+            ->first();
+        $state = $row ? json_decode((string) $row->state, true) : null;
+
+        if (! is_array($state) || ! isset($state['run_reference'], $state['tasks'])) {
+            return null;
+        }
+        $state['workflow_run_id'] = (int) $row->id;
+
+        return $state;
+    }
+
+    /**
+     * Make a checkpointed run runnable again: everything that did not finish successfully goes back to pending, what
+     * succeeded (or was legitimately skipped) is kept and is NOT executed again. Returns the ids that will re-run.
+     *
+     * @return array{0: array<string, mixed>, 1: array<int, string>}
+     */
+    public function prepareResume(array $state, McpRequestContext $scope): array
+    {
+        $rerun = [];
+        foreach ($state['tasks'] as $tid => $task) {
+            $status = (string) ($task['status'] ?? 'pending');
+            if (in_array($status, ['completed', 'skipped'], true)) {
+                continue;
+            }
+            // pending, running (the worker died mid-task), failed, timed_out, rejected, blocked_by_dependency
+            $rerun[] = $tid;
+            $state['tasks'][$tid] = array_merge($task, [
+                'status' => 'pending',
+                'error' => null,
+                'finished_at' => null,
+                'wave' => null,
+                'previous_status' => $status,
+            ]);
+        }
+
+        $state['status'] = 'running';
+        $state['finished_at'] = null;
+        $state['resumes'] = (int) ($state['resumes'] ?? 0) + 1;
+        $state['logs'][] = [
+            'at' => now()->toIso8601String(),
+            'level' => 'info',
+            'event' => 'orchestration.run.resumed',
+            'message' => sprintf('Resumed from checkpoint: %d task(s) re-run, %d kept.', count($rerun), count($state['tasks']) - count($rerun)),
+            'meta' => ['rerun' => $rerun],
+        ];
+
+        if (! empty($state['workflow_run_id']) && Schema::hasTable('workflow_runs')) {
+            try {
+                DB::table('workflow_runs')->where('id', (int) $state['workflow_run_id'])->where('sub_institute_id', $scope->selectedInstituteId)
+                    ->update(['status' => 'running', 'finished_at' => null, 'error_message' => null, 'updated_at' => now()]);
+                foreach ($rerun as $tid) {
+                    if (! empty($state['tasks'][$tid]['workflow_step_id'])) {
+                        DB::table('workflow_steps')->where('id', (int) $state['tasks'][$tid]['workflow_step_id'])
+                            ->update(['status' => 'pending', 'error_message' => null, 'finished_at' => null, 'updated_at' => now()]);
+                    }
+                }
+            } catch (Throwable) {
+            }
+        }
+        $this->cacheState($state);
+
+        return [$state, $rerun];
+    }
+
+    /**
+     * Append tasks to a live run (replanning, delegation). Each gets a workflow_steps row and a sequence number.
+     *
+     * @param  array<int, array<string, mixed>>  $tasks  validated task definitions (as TaskDecomposer produces)
+     */
+    public function addTasks(array &$state, array $tasks, McpRequestContext $scope): void
+    {
+        $seq = count($state['tasks']);
+        $fresh = [];
+        foreach ($tasks as $task) {
+            $seq++;
+            $fresh[$task['task_id']] = [
+                'task_id' => $task['task_id'],
+                'sequence' => $seq,
+                'agent_key' => $task['agent_key'],
+                'agent_name' => $task['agent_name'] ?? $task['agent_key'],
+                'product' => $task['product'] ?? 'k12',
+                'module' => $task['module'] ?? '',
+                'execution_mode' => $task['execution_mode'] ?? 'sequential',
+                'depends_on' => $task['depends_on'] ?? [],
+                'condition' => $task['condition'] ?? [],
+                'input' => $task['input'] ?? [],
+                'input_mapping' => $task['input_mapping'] ?? [],
+                'max_retries' => $task['max_retries'] ?? null,
+                'origin' => $task['origin'] ?? 'replan',
+                'requested_by' => $task['requested_by'] ?? null,
+                'reason' => $task['reason'] ?? null,
+                'wave' => null,
+                'status' => 'pending',
+                'summary' => null,
+                'result' => [],
+                'agent_run_id' => null,
+                'counters' => [],
+                'error' => null,
+                'attempts' => 0,
+                'started_at' => null,
+                'finished_at' => null,
+                'duration_ms' => null,
+            ];
+        }
+
+        $ids = $this->insertWorkflowSteps($state['workflow_run_id'] ?? null, $fresh);
+        foreach ($ids as $tid => $sid) {
+            $fresh[$tid]['workflow_step_id'] = $sid;
+        }
+        $state['tasks'] = $state['tasks'] + $fresh;
+        $this->cacheState($state);
+    }
+
+    // --- step rows: the unit parallel workers coordinate on -------------------------------------------------------
+
+    /** Atomically take a pending step. True for exactly one caller, however many race for it. */
+    public function claimStep(int $stepId): bool
+    {
+        return DB::table('workflow_steps')->where('id', $stepId)->where('status', 'pending')
+            ->update(['status' => 'running', 'started_at' => now(), 'updated_at' => now()]) === 1;
+    }
+
+    /** Save the resolved input a worker needs to run the task (kept off the queue payload, which stays tiny). */
+    public function setStepInput(int $stepId, array $resolvedInput): void
+    {
+        $row = DB::table('workflow_steps')->where('id', $stepId)->first();
+        $input = $row ? json_decode((string) $row->input, true) : [];
+        $input = is_array($input) ? $input : [];
+        $input['resolved_input'] = $resolvedInput;
+        DB::table('workflow_steps')->where('id', $stepId)->update(['input' => json_encode($input), 'updated_at' => now()]);
+    }
+
+    /** @return array<string, mixed> */
+    public function stepInput(int $stepId): array
+    {
+        $row = DB::table('workflow_steps')->where('id', $stepId)->first();
+        $input = $row ? json_decode((string) $row->input, true) : [];
+
+        return is_array($input['resolved_input'] ?? null) ? $input['resolved_input'] : [];
+    }
+
+    /**
+     * Write a worker's outcome, but ONLY while the step is still running: if the dispatcher already timed it out, the
+     * late result is discarded rather than overwriting the decision. True when the outcome was recorded.
+     *
+     * @param  array<string, mixed>  $outcome
+     */
+    public function finishStep(int $stepId, array $outcome, int $durationMs): bool
+    {
+        $status = (string) ($outcome['status'] ?? 'failed');
+
+        return DB::table('workflow_steps')->where('id', $stepId)->where('status', 'running')->update([
+            'status' => $this->mapStepStatus($status),
+            'output' => json_encode([
+                'task_status' => $status === 'completed_no_action' ? 'completed' : $status,
+                'summary' => $outcome['summary'] ?? '',
+                'result' => $outcome['result'] ?? [],
+                'counters' => $outcome['counters'] ?? [],
+                'agent_run_id' => $outcome['agent_run_id'] ?? null,
+                'attempt_history' => $outcome['attempt_history'] ?? [],
+                'attempts' => $outcome['attempts'] ?? 1,
+            ]),
+            'error_message' => $outcome['error'] ?? null,
+            'attempt' => (int) ($outcome['attempts'] ?? 1),
+            'finished_at' => now(),
+            'duration_ms' => $durationMs,
+            'updated_at' => now(),
+        ]) === 1;
+    }
+
+    /** Mark steps that never finished (no worker took them, or one ran past the deadline) as timed out. */
+    public function timeOutSteps(array $stepIds, string $reason): void
+    {
+        if ($stepIds === []) {
+            return;
+        }
+        DB::table('workflow_steps')->whereIn('id', $stepIds)->whereIn('status', ['pending', 'running'])->update([
+            'status' => 'failed',
+            'output' => json_encode(['task_status' => 'timed_out', 'summary' => $reason, 'result' => [], 'counters' => [], 'agent_run_id' => null, 'attempt_history' => []]),
+            'error_message' => $reason,
+            'finished_at' => now(),
+            'updated_at' => now(),
+        ]);
+    }
+
+    /** @return array<int, object> keyed by step id */
+    public function readSteps(array $stepIds): array
+    {
+        if ($stepIds === []) {
+            return [];
+        }
+
+        return DB::table('workflow_steps')->whereIn('id', $stepIds)->get(['id', 'status', 'output', 'error_message', 'started_at', 'duration_ms'])->keyBy('id')->all();
     }
 
     public function recordHandoff(array &$state, array $handoff, McpRequestContext $scope): void
@@ -233,6 +488,7 @@ final class OrchestrationRunStore
                         'state' => json_encode($state),
                         'error_message' => $state['errors'] === [] ? null : implode('; ', array_column($state['errors'], 'message')),
                         'finished_at' => now(),
+                        'timeout_at' => null, // the lease ends with the run
                         'updated_at' => now(),
                     ]);
             } catch (Throwable) {
@@ -397,7 +653,8 @@ final class OrchestrationRunStore
         string $requestText,
         McpRequestContext $scope,
         array $plan,
-        string $product
+        string $product,
+        ?array $adopt = null
     ): ?int {
         if (! Schema::hasTable('workflow_runs') || ! Schema::hasTable('workflow_definitions')) {
             return null;
@@ -410,6 +667,26 @@ final class OrchestrationRunStore
 
             if (! $def) {
                 return null;
+            }
+
+            if ($adopt !== null) {
+                $row = DB::table('workflow_runs')->where('run_reference', $runRef)->where('sub_institute_id', $scope->selectedInstituteId)->first();
+                if ($row) {
+                    $input = json_decode((string) $row->input, true);
+                    $input = is_array($input) ? $input : [];
+                    $input['plan'] = $plan;
+                    $input['product'] = $product;
+                    DB::table('workflow_runs')->where('id', $row->id)->update([
+                        'input' => json_encode($input),
+                        'state' => json_encode(['status' => 'running']),
+                        'current_step_key' => 'orchestrate',
+                        'status' => 'running',
+                        'started_at' => $row->started_at ?: now(),
+                        'updated_at' => now(),
+                    ]);
+
+                    return (int) $row->id;
+                }
             }
 
             return (int) DB::table('workflow_runs')->insertGetId([
@@ -482,6 +759,7 @@ final class OrchestrationRunStore
             'completed', 'completed_no_action' => 'completed',
             'running' => 'running',
             'skipped', 'blocked_by_dependency' => 'skipped',
+            'awaiting_approval' => 'awaiting_approval',
             'failed', 'rejected', 'timed_out' => 'failed',
             default => 'pending',
         };
@@ -492,6 +770,7 @@ final class OrchestrationRunStore
         return match ($status) {
             'completed', 'completed_with_warnings', 'partial' => 'completed',
             'failed' => 'failed',
+            'awaiting_approval' => 'awaiting_approval',
             'cancelled' => 'cancelled',
             default => 'running',
         };

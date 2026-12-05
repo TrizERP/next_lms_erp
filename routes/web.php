@@ -535,10 +535,6 @@ Route::get('/questionReport', [questionWiseReportController::class, 'index'])->n
 Route::post('/show_question_wise_report',
     [questionWiseReportController::class, 'show_question_wise_report'])->name('show_question_wise_report');
 
-// Admin Authorization (Show Result)
-Route::GET('result_admin_permission', 'result\result_admin_permission\ResultAdminPermissionController@index')->name('result_admin_permission');
-Route::POST('show_result_admin_permission', 'result\result_admin_permission\ResultAdminPermissionController@show_result_admin_permission')->name('show_result_admin_permission');
-Route::POST('allow_admin_permission', 'result\result_admin_permission\ResultAdminPermissionController@allow_admin_permission')->name('allow_admin_permission');
 
 
 // create result excel

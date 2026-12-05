@@ -30,7 +30,7 @@ use Throwable;
  * Executes any real existing agent discovered by CentralAgentRegistry without
  * duplicating its business logic or bypassing its governance/tenant rules.
  */
-final class ExistingAgentExecutor
+class ExistingAgentExecutor
 {
     public function __construct(
         private readonly AgentRunner $agentRunner,
@@ -105,6 +105,7 @@ final class ExistingAgentExecutor
             'agent_run_id' => isset($run['run_id']) ? (int) $run['run_id'] : null,
             'counters' => (array) ($run['counters'] ?? []),
             'error' => $run['error'] ?? null,
+            'non_retryable' => (bool) ($run['non_retryable'] ?? false),
         ];
     }
 

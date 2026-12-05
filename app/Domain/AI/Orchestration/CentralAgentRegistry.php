@@ -33,7 +33,7 @@ use Throwable;
  *
  * Never fabricates dummy agents: every entry points to a real PHP class or pipeline service.
  */
-final class CentralAgentRegistry
+class CentralAgentRegistry
 {
     public const MASTER_AGENT_KEY = 'ai_master_orchestrator';
 
@@ -41,6 +41,14 @@ final class CentralAgentRegistry
     private const AGENT_METADATA = [
         // Two manifest rows whose runner classes were never written. They are Fees agents (they ran under Fees),
         // so they are listed under the Fees module, as unavailable, instead of the generic domain bucket.
+        // Autonomous Development pilot: sandboxed, human-started, approval-gated (see App\Domain\AI\DevPilot).
+        'dev_requirement_analysis' => ['product' => 'autonomous_dev', 'module' => 'autonomous_development', 'capabilities' => ['requirement_analysis'], 'keywords' => ['autonomous development', 'dev pilot'], 'produces' => ['analysis']],
+        'dev_planning' => ['product' => 'autonomous_dev', 'module' => 'autonomous_development', 'capabilities' => ['implementation_planning'], 'keywords' => ['autonomous development', 'dev pilot'], 'dependencies' => ['dev_requirement_analysis'], 'produces' => ['plan']],
+        'dev_code_development' => ['product' => 'autonomous_dev', 'module' => 'autonomous_development', 'capabilities' => ['code_generation'], 'keywords' => ['autonomous development', 'dev pilot'], 'dependencies' => ['dev_planning'], 'produces' => ['code_changes']],
+        'dev_testing' => ['product' => 'autonomous_dev', 'module' => 'autonomous_development', 'capabilities' => ['test_execution'], 'keywords' => ['autonomous development', 'dev pilot'], 'dependencies' => ['dev_code_development'], 'produces' => ['test_result']],
+        'dev_error_fixing' => ['product' => 'autonomous_dev', 'module' => 'autonomous_development', 'capabilities' => ['test_failure_repair'], 'keywords' => ['autonomous development', 'dev pilot'], 'dependencies' => ['dev_testing'], 'produces' => ['fix_result']],
+        'dev_code_review' => ['product' => 'autonomous_dev', 'module' => 'autonomous_development', 'capabilities' => ['code_review'], 'keywords' => ['autonomous development', 'dev pilot'], 'dependencies' => ['dev_error_fixing'], 'produces' => ['review']],
+        'dev_github_integration' => ['product' => 'autonomous_dev', 'module' => 'autonomous_development', 'capabilities' => ['pull_request_preparation'], 'keywords' => ['autonomous development', 'dev pilot'], 'dependencies' => ['dev_code_review'], 'produces' => ['pull_request']],
         'fees_next_best_action' => ['product' => 'k12', 'module' => 'fees'],
         'fees_agentic_insight' => ['product' => 'k12', 'module' => 'fees'],
         'k12_academic_risk' => [
