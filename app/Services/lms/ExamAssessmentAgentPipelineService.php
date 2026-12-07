@@ -1514,6 +1514,53 @@ class ExamAssessmentAgentPipelineService
     }
 
     /**
+     * Run the due cycle for every institute whose continuous monitoring is on.
+     *
+     * Called by ai:pipeline-worker and the scheduler, like the other module pipelines. It is what moves
+     * `next_run_at` forward: until now nothing did, so the pipeline showed as stalled as soon as a manual or an
+     * orchestrated run was over, and an institute started long ago (195, 27 Nov) never ran again.
+     *
+     * @return int how many institutes are active (the worker keeps going while this is above zero)
+     */
+    public function tickActive(int $graceSeconds = 0): int
+    {
+        if (!Schema::hasTable('lms_exam_assessment_agent_state')) {
+            return 0;
+        }
+
+        $rows = DB::table('lms_exam_assessment_agent_state')->where('is_active', true)->get(['sub_institute_id', 'next_run_at']);
+        $now = Carbon::now();
+
+        foreach ($rows as $row) {
+            if ($row->next_run_at !== null && Carbon::parse($row->next_run_at)->gt($now)) {
+                continue;
+            }
+
+            $inst = (int) $row->sub_institute_id;
+            $lock = \Illuminate\Support\Facades\Cache::lock('lms_exam_assessment_tick:' . $inst, 900);
+            if (!$lock->get()) {
+                continue; // another runner has this institute's cycle
+            }
+
+            try {
+                $this->runPipeline($inst, ['standard_name' => 'all']);
+                $after = DB::table('lms_exam_assessment_agent_state')->where('sub_institute_id', $inst)->value('next_run_at');
+                if ($after === null || Carbon::parse($after)->lte(Carbon::now())) {
+                    // The cycle ended without recording itself: schedule the next one so it is not retried every round.
+                    $this->updateAgentStateRecord($inst, 'completed');
+                }
+            } catch (Throwable $e) {
+                Log::warning('LMS exam assessment tick failed for institute ' . $inst . ': ' . $e->getMessage());
+                // Retry on the interval, not in a tight loop.
+                $this->updateAgentStateRecord($inst, 'failed');
+            } finally {
+                $lock->release();
+            }
+        }
+
+        return $rows->count();
+    }
+    /**
      * Activate continuous monitoring.
      */
     public function activateContinuousMonitoring(int $subInstituteId, int $intervalSeconds = 60): bool

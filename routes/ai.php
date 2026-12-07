@@ -348,6 +348,7 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
                 Route::post('/submit', [\App\Http\Controllers\AI\OrchestrationController::class, 'submit']);
                 Route::get('/queue', [\App\Http\Controllers\AI\OrchestrationController::class, 'queue']);
                 Route::post('/queue/{ticket}/cancel', [\App\Http\Controllers\AI\OrchestrationController::class, 'cancel'])->where('ticket', '[A-Za-z0-9_\-]+');
+                Route::post('/queue/run', [\App\Http\Controllers\AI\OrchestrationController::class, 'runNow']);
                 Route::get('/autonomous', [\App\Http\Controllers\AI\OrchestrationController::class, 'autonomous']);
                 Route::get('/module-workflow/{module}', [\App\Http\Controllers\AI\OrchestrationController::class, 'moduleWorkflow'])->where('module', '[A-Za-z0-9_\-]+');
                 Route::get('/agent-detail/{agentKey}', [\App\Http\Controllers\AI\OrchestrationController::class, 'agentDetail'])->where('agentKey', '[A-Za-z0-9_:\-]+');
