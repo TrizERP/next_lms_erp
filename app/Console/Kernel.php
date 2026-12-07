@@ -73,6 +73,7 @@ class Kernel extends ConsoleKernel
             app(\App\Services\AI\Attendance\AttendanceAgentPipelineService::class)->tickActive();
             app(\App\Services\AI\Fees\FeesSequencePipeline::class)->tickActive();
             app(\App\Services\AI\Exam\ExamSequencePipeline::class)->tickActive();
+            app(\App\Services\lms\ExamAssessmentAgentPipelineService::class)->tickActive();
             app(\App\Services\AI\ExamAssessment\ExamAssessmentSequencePipeline::class)->tickActive();
             app(\App\Services\AI\Timetable\TimetableSequencePipeline::class)->tickActive();
             app(\App\Services\AI\Admission\AdmissionSequencePipeline::class)->tickActive();

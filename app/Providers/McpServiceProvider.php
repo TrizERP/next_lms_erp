@@ -15,6 +15,11 @@ use App\Mcp\Tools\AdmissionsUpdateEnquiryTool;
 use App\Mcp\Tools\AdmissionsValidateConfirmationTool;
 use App\Mcp\Tools\AiTemplatesGenerateTool;
 use App\Mcp\Tools\AiTemplatesListTool;
+use App\Mcp\Tools\OrchestrationAgentsTool;
+use App\Mcp\Tools\OrchestrationRunStatusTool;
+use App\Mcp\Tools\OrchestrationRecordRequirementTool;
+use App\Mcp\Tools\OrchestrationRequirementsTool;
+use App\Mcp\Tools\OrchestrationSubmitTool;
 use App\Mcp\Tools\AiTemplatesRenderTool;
 use App\Mcp\Tools\AssignmentStatusTool;
 use App\Mcp\Tools\ExamAssessmentChapterQuestionPoolTool;
@@ -156,6 +161,13 @@ class McpServiceProvider extends ServiceProvider
         // Generation
         AiTemplatesGenerateTool::class,
         AiTemplatesListTool::class,
+
+        // Central orchestration: the agent registry, a run's status, and queueing a request (previewed, then confirmed)
+        OrchestrationAgentsTool::class,
+        OrchestrationRunStatusTool::class,
+        OrchestrationSubmitTool::class,
+        OrchestrationRecordRequirementTool::class,
+        OrchestrationRequirementsTool::class,
         AiTemplatesRenderTool::class,
 
         // People

@@ -286,6 +286,37 @@ class OrchestrationController extends AiController
             return $this->handle($exception);
         }
     }
+    /**
+     * Start the supervisor tick now, in the background, instead of waiting for the scheduler. Administrators only: the
+     * tick runs every institute's queued requests, and an agent run can open real cases. Returns at once.
+     */
+    public function runNow(Request $request)
+    {
+        try {
+            $scope = $this->scope($request);
+            if (! $this->adminCheck->isAdministrator($scope)) {
+                return $this->failure('Running the queue now requires administrator privileges.', 403);
+            }
+
+            // Two clicks together must not start two ticks (the tick also guards itself with a lock).
+            if (! \Illuminate\Support\Facades\Cache::add('orch_tick:launch', 1, 20)) {
+                return $this->success('A run was just started; give it a moment.', ['started' => false], 202);
+            }
+
+            $php = preg_match('/php(\.exe)?$/i', PHP_BINARY) ? PHP_BINARY : 'php';
+            $artisan = base_path('artisan');
+            if (stripos(PHP_OS_FAMILY, 'Windows') !== false) {
+                pclose(popen('start /B "" "' . $php . '" "' . $artisan . '" ai:orchestrator-tick > NUL 2>&1', 'r'));
+            } else {
+                exec('"' . $php . '" "' . $artisan . '" ai:orchestrator-tick > /dev/null 2>&1 &');
+            }
+
+            return $this->success('Queue run started. Queued requests start within seconds.', ['started' => true], 202);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+
     /** State and recent cycle summaries of the autonomous mode for the caller's institute. */
     public function autonomous(Request $request)
     {

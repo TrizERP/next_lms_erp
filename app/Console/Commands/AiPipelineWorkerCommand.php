@@ -56,6 +56,7 @@ class AiPipelineWorkerCommand extends Command
                     $active += app(AttendanceAgentPipelineService::class)->tickActive(BackgroundTick::GRACE_SECONDS);
                     $active += app(\App\Services\AI\Fees\FeesSequencePipeline::class)->tickActive(BackgroundTick::GRACE_SECONDS);
                     $active += app(\App\Services\AI\Exam\ExamSequencePipeline::class)->tickActive(BackgroundTick::GRACE_SECONDS);
+                    $active += app(\App\Services\lms\ExamAssessmentAgentPipelineService::class)->tickActive(BackgroundTick::GRACE_SECONDS);
                     $active += app(\App\Services\AI\ExamAssessment\ExamAssessmentSequencePipeline::class)->tickActive(BackgroundTick::GRACE_SECONDS);
                     $active += app(\App\Services\AI\Timetable\TimetableSequencePipeline::class)->tickActive(BackgroundTick::GRACE_SECONDS);
                     $active += app(\App\Services\AI\Admission\AdmissionSequencePipeline::class)->tickActive(BackgroundTick::GRACE_SECONDS);
