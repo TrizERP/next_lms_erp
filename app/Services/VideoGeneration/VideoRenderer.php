@@ -26,7 +26,14 @@ class VideoRenderer
         private readonly SubtitleWriter $subtitles,
         private readonly PlanValidator $validator = new PlanValidator(),
         private readonly EngineReadiness $readiness = new EngineReadiness(),
+        private readonly CinematicDirector $director = new CinematicDirector(),
     ) {
+    }
+
+    /** The experimental Cinematic 3D style, and only while its flag is on (the API refuses the style otherwise; this is a second guard). */
+    public static function isCinematic3d(array $config): bool
+    {
+        return ($config['visualStyle'] ?? '') === 'cinematic_3d_experimental' && (bool) config('video_generation.cinematic_3d.enabled', false);
     }
 
     public function workDir(VideoProject $p): string
@@ -58,6 +65,8 @@ class VideoRenderer
                 array_values((array) ($plan['scenes'] ?? [])), $config,
                 ['title' => (string) ($plan['title'] ?? $project->title)] + $meta,
                 $this->workDir($project), $progress, $subs, $temporaryVideo,
+                // Frames are kept per tenant + chapter + video version, so a retry resumes and nothing is shared between videos.
+                ['sub_institute_id' => (int) $project->sub_institute_id, 'chapter_id' => (int) $project->chapter_id, 'project_id' => (int) $project->id, 'version' => (int) $project->version_number],
             );
 
             $project->forceFill([
@@ -76,6 +85,44 @@ class VideoRenderer
 
             throw $e;
         }
+    }
+
+    /** The teacher-facing words for the engine's progress: its own step when it gave one, with the engine percent for the long frame step. */
+    public static function engineStage(int $percent, ?string $step): string
+    {
+        $step = trim((string) $step);
+        if ($step === '' || $step === 'Rendering frames') {
+            return 'Rendering frames (' . $percent . '%)';
+        }
+
+        return $step;
+    }
+
+    /** Absolute folder that holds this project's kept frames (one subfolder per plan/engine key). */
+    public function framesDir(VideoProject $p): string
+    {
+        $disk = Storage::disk((string) config('video_generation.work_disk'));
+
+        return rtrim(str_replace('\\', '/',$disk->path($this->workDir($p))), '/') . '/frames';
+    }
+
+    /** Deletes the kept frames; called only after the MP4 is safely stored (or by the retention sweep). */
+    public function purgeFrames(VideoProject $p): bool
+    {
+        $dir = $this->framesDir($p);
+        if (!is_dir($dir)) {
+            return true;
+        }
+        $ok = true;
+        foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS), \RecursiveIteratorIterator::CHILD_FIRST) as $f) {
+            $ok = ($f->isDir() ? @rmdir($f->getPathname()) : @unlink($f->getPathname())) && $ok;
+        }
+        $ok = @rmdir($dir) && $ok;
+        if (!$ok) {
+            Log::warning('Could not remove all kept video frames', ['project_id' => $p->id]);
+        }
+
+        return $ok;
     }
 
     /**
@@ -103,9 +150,10 @@ class VideoRenderer
      * @param array<string,mixed> $config   the project's video configuration (voice, subtitles)
      * @param array<string,mixed> $meta     title, chapter, subject, standard, source
      * @param null|callable(int,string):void $progress
+     * @param null|array<string,int> $frameScope tenant/chapter/project/version of a PROJECT render: frames are then kept for resuming (samples pass null and keep nothing)
      * @return array{video:string,vtt:string,srt:string,poster:?string,seconds:float,scenes:list<array<string,mixed>>}
      */
-    public function renderScenes(array $scenes, array $config, array $meta, string $rel, ?callable $progress, bool $burnCaptions, ?string $videoOutputPath = null): array
+    public function renderScenes(array $scenes, array $config, array $meta, string $rel, ?callable $progress, bool $burnCaptions, ?string $videoOutputPath = null, ?array $frameScope = null): array
     {
         $progress ??= static fn (int $p, string $s) => null;
         if ($scenes === []) {
@@ -136,6 +184,7 @@ class VideoRenderer
         $audio = $this->voice->synthesize((array) ($meta['context_scenes'] ?? $scenes), (array) ($meta['source'] ?? []), (string) ($config['voice'] ?? 'en-IN-female'), $rel,
             fn (int $p, string $s) => $progress((int) round(2 + 46 * $p / 100), $s), array_map(fn ($s) => (string) $s['id'], $scenes));
 
+        $cinematic3d = self::isCinematic3d($config);
         $manifestScenes = [];
         $report = [];
         $cursor = 0.0;
@@ -145,7 +194,9 @@ class VideoRenderer
             $frames = (int) ceil($a['seconds'] * $fps);
             $sentenceFrames = [];
             foreach ($a['timings'] as $t) {
-                $sentenceFrames[] = ['text' => $t['text'], 'startFrame' => (int) round($t['start'] * $fps), 'endFrame' => (int) round($t['end'] * $fps)];
+                $sentenceFrames[] = ['text' => $t['text'], 'startFrame' => (int) round($t['start'] * $fps), 'endFrame' => (int) round($t['end'] * $fps)]
+                    // Cinematic 3D places every visual on the spoken word that names it, so it needs the word timings (scene seconds).
+                    + ($cinematic3d ? ['words' => array_map(fn ($w) => ['word' => (string) $w['word'], 'start' => (float) $w['start'], 'end' => (float) $w['end']], $t['words'] ?? [])] : []);
                 $subCues[] = [
                     'text' => $t['text'], 'start' => $cursor + $t['start'], 'end' => $cursor + $t['end'],
                     'words' => array_map(fn ($w) => ['word' => $w['word'], 'start' => $cursor + $w['start'], 'end' => $cursor + $w['end']], $t['words'] ?? []),
@@ -161,7 +212,7 @@ class VideoRenderer
                 'params' => (object) ($scene['visual']['params'] ?? []), 'onScreenText' => array_values((array) ($scene['on_screen_text'] ?? [])),
                 'beats' => $beats, 'sentences' => $sentenceFrames, 'durationInFrames' => $frames, 'audio' => "audio/{$scene['id']}.wav",
                 'concepts' => array_map('strval', (array) ($scene['concept_ids'] ?? [])),
-            ];
+            ] + ($cinematic3d ? ['plan3d' => $scene] : []);
             $report[] = ['id' => $scene['id'], 'template' => $scene['visual']['template'], 'seconds' => round($a['seconds'], 2), 'sentences' => count($sentenceFrames), 'voice' => $a['cached'] ? 'cached' : 'spoken'];
             $cursor += $frames / $fps;
         }
@@ -176,9 +227,16 @@ class VideoRenderer
             'cues' => array_map(fn ($c) => ['startFrame' => (int) round($c['start'] * $fps), 'endFrame' => (int) round($c['end'] * $fps), 'text' => $c['text']], $cues),
             'scenes' => $manifestScenes,
         ];
+        if ($cinematic3d) {
+            $progress(49, 'Directing 3D scenes');
+            $manifest += $this->direct3d($scenes, $meta, $abs);
+        }
         $progress(50, 'Rendering animations');
         $mp4 = $videoOutputPath ?? "{$abs}/video.mp4";
-        $this->engine->render($manifest, $abs, $abs, $mp4, fn (int $p) => $progress((int) round(50 + $p * 0.44), 'Rendering animations (' . $p . '%)'));
+        $resume = $frameScope === null ? null : ['dir' => "{$abs}/frames", 'scope' => $frameScope];
+        // The engine names its step ("Resuming from saved frames (1200 of 29489)", "Retrying a temporary error", "Encoding video"); its percent
+        // already counts reused frames, so a resumed render starts where the last one stopped instead of at 0.
+        $this->engine->render($manifest, $abs, $abs, $mp4, fn (int $p, ?string $step = null) => $progress((int) round(50 + $p * 0.44), self::engineStage($p, $step)), $resume);
 
         // 4. SUBTITLES and poster
         $progress(96, 'Writing subtitles');
@@ -187,5 +245,28 @@ class VideoRenderer
         $poster = $this->engine->poster($mp4, "{$abs}/poster.png") ? $rel . '/poster.png' : null;
 
         return ['video' => $videoOutputPath ?? $rel . '/video.mp4', 'vtt' => $rel . '/subtitles.vtt', 'srt' => $rel . '/subtitles.srt', 'poster' => $poster, 'seconds' => $cursor, 'scenes' => $report];
+    }
+
+    /**
+     * Cinematic 3D: the chapter's concepts for the engine's compiler, plus the director's picture choices (one batched model call, cached in the
+     * work folder). The director never blocks a render: without a model, or on any failure, the compiler's own choices are used.
+     *
+     * @param array<string,mixed> $meta `brief` (ChapterBrief::build) and `sub_institute_id`, given by RenderVideoJob for this style
+     * @return array{concepts3d:list<mixed>,hints3d:object}
+     */
+    private function direct3d(array $scenes, array $meta, string $abs): array
+    {
+        $brief = (array) ($meta['brief'] ?? []);
+        $hints = [];
+        try {
+            if ($brief !== [] && PlanCompleter::configured($meta['sub_institute_id'] ?? null)) {
+                $out = $this->director->direct($scenes, $brief + ['standard' => (string) ($meta['standard'] ?? '')], $abs, PlanCompleter::make($meta['sub_institute_id'] ?? null));
+                $hints = (array) ($out['hints'] ?? []);
+            }
+        } catch (Throwable $e) {
+            Log::warning('Cinematic 3D director skipped', ['error' => mb_substr($e->getMessage(), 0, 200)]);
+        }
+
+        return ['concepts3d' => array_values((array) ($brief['concepts'] ?? [])), 'hints3d' => (object) $hints];
     }
 }

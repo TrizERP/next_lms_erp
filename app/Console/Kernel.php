@@ -43,6 +43,9 @@ class Kernel extends ConsoleKernel
         // AI generation queues (ai-docs / ai-decks): re-run or fail jobs whose worker died. Never touches a job whose worker is alive.
         $schedule->command('ai:queue-recover')->everyMinute()->withoutOverlapping(5);
 
+        // Frames kept to resume video renders: removes the ones that are stored, orphaned, 7 days idle or over the disk cap.
+        $schedule->command('video:sweep-frames')->dailyAt('03:30')->withoutOverlapping(60);
+
         // Course Catalogue Reader Agent: Continuous 5-tier content hierarchy validation
         // Validates: Standard -> Subject -> Chapter -> Topic -> Intelligence
         $schedule->command('lms:validate-catalogue-hierarchy --institute=1')

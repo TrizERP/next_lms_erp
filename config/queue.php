@@ -111,6 +111,18 @@ return [
         // to it any more, but jobs already waiting in it keep their rows. The ai-decks worker also listens on it (second queue
         // name) until it is empty, so no waiting job is lost or has to be moved by hand. Remove this entry, and that queue name
         // from the worker command, once `select count(*) from jobs where queue = 'course-presentation'` is 0.
+        // Video rendering has its own connection because its time limits differ from the study-document pool. The three limits must nest:
+        //   engine process (VIDEO_ENGINE_TIMEOUT) < job timeout (+900 s: encode and storage) < retry_after (+300 s: the worker's stop time),
+        // so a render a worker is still running is never handed to a second worker. Start the worker with
+        //   php artisan queue:work ai_video --queue=ai-video --sleep=3 --tries=1 --timeout=<VIDEO_ENGINE_TIMEOUT + 900>
+        'ai_video' => [
+            'driver' => 'database',
+            'table' => 'jobs',
+            'queue' => 'ai-video',
+            'retry_after' => (int) env('VIDEO_QUEUE_RETRY_AFTER', ((int) env('VIDEO_ENGINE_TIMEOUT', 7200)) + 1200),
+            'after_commit' => false,
+        ],
+
         'course_presentation' => [
             'driver' => 'database',
             'table' => 'jobs',
