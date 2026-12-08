@@ -47,6 +47,42 @@ class DevPilotPolicy
         return (string) ($set ?? base_path('resources/dev-pilot/sample-repo'));
     }
 
+    /**
+     * Folders a registered repository's seed path must resolve inside. A repository row can name any folder, so without
+     * this an administrator could point a sandbox at the application's own source or at system files.
+     *
+     * @return array<int, string>
+     */
+    public function seedRoots(): array
+    {
+        $set = array_values(array_filter(array_map('strval', (array) $this->c('seed_roots', [])), static fn (string $p) => trim($p) !== ''));
+
+        return $set !== [] ? $set : [dirname($this->seedPath())];
+    }
+
+    /** Most top-level tasks one requirement may be broken into. Bounds model output and the work one run can start. */
+    public function maxTasksPerRequirement(): int
+    {
+        return max(1, min(100, (int) $this->c('max_tasks_per_requirement', 25)));
+    }
+
+    public function maxSubtasksPerTask(): int
+    {
+        return max(0, min(50, (int) $this->c('max_subtasks_per_task', 10)));
+    }
+
+    /** The most seconds one call of the requirement-to-task workflow keeps running agents before it stops (resumably). */
+    public function runTimeout(): int
+    {
+        return max(60, min(7200, (int) $this->c('run_timeout', 1800)));
+    }
+
+    /** Whether a person must approve an analysed task plan before the Development Manager delegates any of it. */
+    public function requiresPlanApproval(): bool
+    {
+        return (bool) $this->c('require_plan_approval', true);
+    }
+
     public function maxFileBytes(): int
     {
         return max(1024, (int) $this->c('max_file_bytes', 200000));

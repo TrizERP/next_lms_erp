@@ -252,17 +252,20 @@ final class DevPilotWorkflowTest extends TestCase
 
     // ------------------------------------------------------------------------------------ registration
 
-    public function test_the_seven_agents_register_idempotently_and_are_discovered_from_the_database(): void
+    public function test_the_agents_register_idempotently_and_are_discovered_from_the_database(): void
     {
+        // The seven pilot agents plus the Development Manager and Requirement Analyst.
+        $count = count(DevPilotCatalog::definitions());
+        $this->assertSame(9, $count);
         $registrar = new DevPilotRegistrar();
-        $this->assertSame(array_fill(0, 7, 'create'), array_column($registrar->plan(259), 'action'), 'dry run reports; writes nothing');
+        $this->assertSame(array_fill(0, $count, 'create'), array_column($registrar->plan(259), 'action'), 'dry run reports; writes nothing');
         $this->assertSame(0, DB::table('ai_agents')->count());
 
         $registrar->apply(259);
-        $this->assertSame(7, DB::table('ai_agents')->count());
-        $this->assertSame(array_fill(0, 7, 'unchanged'), array_column($registrar->plan(259), 'action'));
+        $this->assertSame($count, DB::table('ai_agents')->count());
+        $this->assertSame(array_fill(0, $count, 'unchanged'), array_column($registrar->plan(259), 'action'));
         $registrar->apply(259);
-        $this->assertSame(7, DB::table('ai_agents')->count(), 'running it again adds nothing');
+        $this->assertSame($count, DB::table('ai_agents')->count(), 'running it again adds nothing');
 
         $found = [];
         foreach ($this->registry->all(259) as $d) {
@@ -271,7 +274,9 @@ final class DevPilotWorkflowTest extends TestCase
             }
         }
         $this->assertSame(DevPilotCatalog::ORDER, array_keys(array_intersect_key(array_flip(DevPilotCatalog::ORDER), $found)));
-        $this->assertCount(7, $found);
+        $this->assertCount($count, $found);
+        $this->assertArrayHasKey('dev_manager', $found);
+        $this->assertArrayHasKey('dev_requirement_analyst', $found);
         foreach ($found as $d) {
             $this->assertTrue($d->available, $d->key . ': ' . $d->unavailableReason);
             $this->assertSame(['admin'], $d->allowedRoles);

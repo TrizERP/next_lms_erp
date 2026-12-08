@@ -373,6 +373,58 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
             });
 
             /*
+            | Autonomous Development: projects, repositories, requirements, tasks, agent assignments, execution history,
+            | approvals and the requirement-to-task workflow. Administrators only; off unless ai.dev_pilot.enabled.
+            | `start` and `advance` are the only calls that run agents.
+            */
+            Route::prefix('autonomous-dev')
+                ->where(['project' => '[0-9]+', 'repository' => '[0-9]+', 'requirement' => '[0-9]+', 'task' => '[0-9]+', 'dependsOn' => '[0-9]+', 'approval' => '[0-9]+'])
+                ->group(function () {
+                    $projects = \App\Http\Controllers\AI\AutonomousDevProjectController::class;
+                    $requirements = \App\Http\Controllers\AI\AutonomousDevRequirementController::class;
+                    $tasks = \App\Http\Controllers\AI\AutonomousDevTaskController::class;
+                    $approvals = \App\Http\Controllers\AI\AutonomousDevApprovalController::class;
+                    $contract = \App\Http\Controllers\AI\AutonomousDevContractController::class;
+
+                    Route::get('/workflow', [$contract, 'workflow']);
+                    Route::get('/agents', [$contract, 'agents']);
+
+                    Route::get('/projects', [$projects, 'index']);
+                    Route::post('/projects', [$projects, 'store']);
+                    Route::get('/projects/{project}', [$projects, 'show']);
+                    Route::patch('/projects/{project}', [$projects, 'update']);
+                    Route::delete('/projects/{project}', [$projects, 'destroy']);
+                    Route::get('/projects/{project}/repositories', [$projects, 'repositories']);
+                    Route::post('/projects/{project}/repositories', [$projects, 'storeRepository']);
+                    Route::post('/projects/{project}/requirements', [$requirements, 'store']);
+                    Route::get('/repositories/{repository}', [$projects, 'showRepository']);
+                    Route::patch('/repositories/{repository}', [$projects, 'updateRepository']);
+
+                    Route::get('/requirements', [$requirements, 'index']);
+                    Route::get('/requirements/{requirement}', [$requirements, 'show']);
+                    Route::post('/requirements/{requirement}/clarifications', [$requirements, 'clarifications']);
+                    Route::post('/requirements/{requirement}/start', [$requirements, 'start']);
+                    Route::post('/requirements/{requirement}/advance', [$requirements, 'advance']);
+                    Route::get('/requirements/{requirement}/progress', [$requirements, 'progress']);
+                    Route::post('/requirements/{requirement}/cancel', [$requirements, 'cancel']);
+                    Route::get('/requirements/{requirement}/tasks', [$requirements, 'tasks']);
+                    Route::post('/requirements/{requirement}/tasks', [$tasks, 'store']);
+
+                    Route::get('/tasks/{task}', [$tasks, 'show']);
+                    Route::patch('/tasks/{task}', [$tasks, 'update']);
+                    Route::post('/tasks/{task}/status', [$tasks, 'status']);
+                    Route::post('/tasks/{task}/dependencies', [$tasks, 'addDependency']);
+                    Route::delete('/tasks/{task}/dependencies/{dependsOn}', [$tasks, 'removeDependency']);
+                    Route::post('/tasks/{task}/assignment', [$tasks, 'assign']);
+                    Route::delete('/tasks/{task}/assignment', [$tasks, 'release']);
+                    Route::get('/tasks/{task}/executions', [$tasks, 'executions']);
+
+                    Route::get('/approvals', [$approvals, 'index']);
+                    Route::get('/approvals/{approval}', [$approvals, 'show']);
+                    Route::post('/approvals/{approval}/decision', [$approvals, 'decide']);
+                });
+
+            /*
             | Teach/Learn Course Catalogue Reader Agent - Web Interface Management
             | Start, stop, interval configuration, and continuous loop state without CLI.
             */

@@ -42,7 +42,7 @@ abstract class AbstractDevAgent implements Agent
         }
 
         $instituteId = (int) $context->scope->selectedInstituteId;
-        $workspace = SandboxWorkspace::open($this->policy, $instituteId, (string) ($context->input['workspace'] ?? ''), $this->mirror($context));
+        $workspace = $this->workspace($context, $instituteId, $this->mirror($context));
         $workspace->audit()->record('dev_pilot.agent.started', ['agent' => static::key(), 'user_id' => $context->scope->userId]);
 
         try {
@@ -60,6 +60,17 @@ abstract class AbstractDevAgent implements Agent
     public function summarize(array $result): string
     {
         return (string) ($result['summary'] ?? '');
+    }
+
+    /**
+     * The workspace this run acts in, always under the CALLER's institute. Opens an existing one; an agent that is
+     * allowed to prepare a workspace (the Development Manager's intake) overrides this.
+     *
+     * @param  (Closure(string, array<string, mixed>): void)|null  $mirror
+     */
+    protected function workspace(AgentContext $context, int $instituteId, ?Closure $mirror): SandboxWorkspace
+    {
+        return SandboxWorkspace::open($this->policy, $instituteId, (string) ($context->input['workspace'] ?? ''), $mirror);
     }
 
     /** Mirror the pilot's audit lines into the platform's audit table. */

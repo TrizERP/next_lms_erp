@@ -9,7 +9,7 @@ class RegisterDevPilotAgents extends Command
 {
     protected $signature = 'ai:dev-pilot:register {--institute= : Register for this institute only} {--global : Register as a platform-wide baseline row} {--apply : Actually write the rows (default: dry run)}';
 
-    protected $description = 'Register the seven Autonomous Development pilot agents in ai_agents (dry run unless --apply).';
+    protected $description = 'Register the Autonomous Development agents in ai_agents (dry run unless --apply).';
 
     public function handle(DevPilotRegistrar $registrar): int
     {
