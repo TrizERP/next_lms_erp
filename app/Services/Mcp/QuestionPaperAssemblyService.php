@@ -6,6 +6,7 @@ use App\Http\Controllers\lms\questionpaperController;
 use App\Models\lms\questionpaperModel;
 use App\Services\Lms\ChapterQuestionBankFiller;
 use App\Services\Lms\ContentAgentService;
+use App\Services\QuestionPapers\PaperChapterResolver;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -127,7 +128,7 @@ final class QuestionPaperAssemblyService
                 return ToolResult::success(self::TOOL_CREATE, sprintf('An identical question paper already exists ("%s", #%d); no second copy was made.', $existing->paper_name, $existing->id), $this->result($r, (int) $existing->id, true));
             }
 
-            $paper = questionpaperModel::create([
+            $paper = questionpaperModel::create(($r['paper_chapter_id'] && PaperChapterResolver::columnExists() ? ['chapter_id' => $r['paper_chapter_id']] : []) + [
                 'grade_id' => $r['grade_id'],
                 'standard_id' => (int) $r['chapter']->standard_id,
                 'subject_id' => (int) $r['chapter']->subject_id,
@@ -269,6 +270,12 @@ final class QuestionPaperAssemblyService
             return ['ok' => false, 'failure' => ToolResult::failure($tool, 'Paper type "' . $type . '" is not one this school uses (' . implode(', ', $types) . ').', 'invalid_exam_type')];
         }
 
+        // Homework and assignment ('offline') papers are stored against their chapter; checked again here against standard, subject and school.
+        $paperChapter = PaperChapterResolver::resolve($type, (int) $chapter->id, $ids, $chapter->standard_id, $chapter->subject_id, $tenant);
+        if (! $paperChapter['ok']) {
+            return ['ok' => false, 'failure' => ToolResult::failure($tool, $paperChapter['message'], $paperChapter['code'])];
+        }
+
         $marks = (int) array_sum(array_column($selected, 'marks'));
         $minutes = isset($arguments['time_allowed']) && is_numeric($arguments['time_allowed']) && (int) $arguments['time_allowed'] > 0
             ? (int) $arguments['time_allowed']
@@ -283,6 +290,7 @@ final class QuestionPaperAssemblyService
 
         return [
             'ok' => true, 'chapter' => $chapter, 'ids' => $ids, 'selected' => $selected, 'marks' => $marks, 'minutes' => $minutes,
+            'paper_chapter_id' => $paperChapter['chapter_id'],
             'name' => $name, 'desc' => $desc, 'type' => $type, 'syear' => $syear, 'grade_id' => $grade, 'tenant' => $tenant,
             'fingerprint' => sha1(json_encode([$tenant, (int) $chapter->id, $sorted, $name, $type, $minutes, $syear])),
         ];
