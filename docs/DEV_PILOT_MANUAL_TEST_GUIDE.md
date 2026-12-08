@@ -2,6 +2,8 @@
 
 Written for: the person who will click through the LMS K12 implementation by hand before G2G / Enterprise Brain work starts.
 
+For the requirement-to-task backend (projects, tasks, the Development Manager and Requirement Analyst agents, the API), see `AUTONOMOUS_DEVELOPMENT_REQUIREMENT_TO_TASK.md`.
+
 ## 0. Why there are approvals
 
 The agents do the whole job unattended: analyse, plan, write code, run tests, fix failures, review, create a branch. They stop at **three** points on purpose, because the requirement for this pilot was human approval before sensitive file changes, commits and pull requests, and no automatic merge:

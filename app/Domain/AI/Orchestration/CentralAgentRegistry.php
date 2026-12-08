@@ -49,6 +49,8 @@ class CentralAgentRegistry
         'dev_error_fixing' => ['product' => 'autonomous_dev', 'module' => 'autonomous_development', 'capabilities' => ['test_failure_repair'], 'keywords' => ['autonomous development', 'dev pilot'], 'dependencies' => ['dev_testing'], 'produces' => ['fix_result']],
         'dev_code_review' => ['product' => 'autonomous_dev', 'module' => 'autonomous_development', 'capabilities' => ['code_review'], 'keywords' => ['autonomous development', 'dev pilot'], 'dependencies' => ['dev_error_fixing'], 'produces' => ['review']],
         'dev_github_integration' => ['product' => 'autonomous_dev', 'module' => 'autonomous_development', 'capabilities' => ['pull_request_preparation'], 'keywords' => ['autonomous development', 'dev pilot'], 'dependencies' => ['dev_code_review'], 'produces' => ['pull_request']],
+        'dev_manager' => ['product' => 'autonomous_dev', 'module' => 'autonomous_development', 'capabilities' => ['development_coordination', 'task_prioritisation', 'task_delegation'], 'keywords' => ['autonomous development', 'development manager'], 'dependencies' => [], 'produces' => ['task_plan', 'assignments']],
+        'dev_requirement_analyst' => ['product' => 'autonomous_dev', 'module' => 'autonomous_development', 'capabilities' => ['requirement_analysis', 'user_story_generation', 'acceptance_criteria'], 'keywords' => ['autonomous development', 'requirement analyst'], 'dependencies' => ['dev_manager'], 'produces' => ['user_stories', 'task_plan']],
         'fees_next_best_action' => ['product' => 'k12', 'module' => 'fees'],
         'fees_agentic_insight' => ['product' => 'k12', 'module' => 'fees'],
         'k12_academic_risk' => [
@@ -720,6 +722,7 @@ class CentralAgentRegistry
         return match ($domain) {
             'people_competency', 'hr', 'talent', 'capability' => 'people_competency',
             'enterprise_brain', 'brain' => 'enterprise_brain',
+            'autonomous_dev' => 'autonomous_dev',
             default => 'k12',
         };
     }

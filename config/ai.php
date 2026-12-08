@@ -2320,6 +2320,14 @@ return [
         'command_timeout' => (int) env('AI_DEV_PILOT_COMMAND_TIMEOUT', 60),
         'fix_attempts' => (int) env('AI_DEV_PILOT_FIX_ATTEMPTS', 2),
         'test_command' => ['php', 'tests/run.php'],
+        // Comma-separated folders a registered repository's seed path must sit inside. Empty: the folder holding seed_path.
+        'seed_roots' => array_values(array_filter(explode(',', (string) env('AI_DEV_PILOT_SEED_ROOTS', '')))),
+        'max_tasks_per_requirement' => (int) env('AI_DEV_PILOT_MAX_TASKS', 25),
+        'max_subtasks_per_task' => (int) env('AI_DEV_PILOT_MAX_SUBTASKS', 10),
+        // An analysed plan waits for an administrator before the Development Manager delegates it. Keep this on.
+        'require_plan_approval' => (bool) env('AI_DEV_PILOT_REQUIRE_PLAN_APPROVAL', true),
+        // Seconds one start/advance call of the requirement-to-task workflow may run agents for; it stops resumably.
+        'run_timeout' => (int) env('AI_DEV_PILOT_RUN_TIMEOUT', 1800),
     ],
 
 ];

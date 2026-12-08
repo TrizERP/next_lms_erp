@@ -7,12 +7,12 @@ use Illuminate\Support\Facades\Schema;
 use RuntimeException;
 
 /**
- * Registers the seven pilot agents in the existing `ai_agents` table. Idempotent. `plan()` only reads; `apply()` is the only
+ * Registers the Autonomous Development agents (DevPilotCatalog) in the existing `ai_agents` table. Idempotent. `plan()` only reads; `apply()` is the only
  * write, and it is reached only from the artisan command with an explicit `--apply`.
  */
 class DevPilotRegistrar
 {
-    private const JSON = ['allowed_tools', 'allowed_entities', 'allowed_signal_keys', 'allowed_roles', 'config'];
+    private const JSON = ['allowed_tools', 'allowed_entities', 'allowed_signal_keys', 'allowed_roles', 'config', 'input_schema', 'output_schema'];
 
     /**
      * @return array<int, array{agent_key: string, action: string}>  action: create | update | unchanged

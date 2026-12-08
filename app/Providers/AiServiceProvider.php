@@ -386,6 +386,8 @@ class AiServiceProvider extends ServiceProvider
         // ---- Autonomous Development pilot (sandboxed, off by default) -------
         $this->app->singleton(\App\Domain\AI\DevPilot\DevPilotPolicy::class);
         $this->app->bind(\App\Domain\AI\DevPilot\Model\DevModel::class, \App\Domain\AI\DevPilot\Model\AiModelDevModel::class);
+        // The work model (projects, requirements, tasks) reads agents from the one shared registry.
+        $this->app->bind(\App\Domain\AI\DevPilot\Work\AgentDirectory::class, \App\Domain\AI\DevPilot\Work\RegistryAgentDirectory::class);
 
         // ---- Centralized AI Orchestration Layer ----------------------------
 
