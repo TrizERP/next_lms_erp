@@ -48,7 +48,7 @@ class VideoGenerationController extends Controller
         $projects = VideoProject::where('sub_institute_id', $tenant)->where('chapter_id', (int) $data['chapter_id'])
             ->orderByDesc('version_number')->limit(30)->get()->map->toSummary()->all();
 
-        return response()->json(['status_code' => 1, 'data' => $projects, 'render_available' => app(EngineReadiness::class)->ok(), 'render_problems' => app(EngineReadiness::class)->check()['problems'], 'key_configured' => PlanCompleter::configured($tenant), 'plan_key_name' => PlanCompleter::keyName(), 'voices' => array_map(fn ($v) => $v['label'], (array) config('video_generation.voice.voices')), 'voice_engine_ready' => (bool) (app(EngineReadiness::class)->check()['voice']['ok'] ?? false)]);
+        return response()->json(['status_code' => 1, 'data' => $projects, 'render_available' => app(EngineReadiness::class)->ok() && app(\App\Services\VideoGeneration\StorageReadiness::class)->ok(), 'storage_problems' => app(\App\Services\VideoGeneration\StorageReadiness::class)->check()['problems'], 'cinematic_3d_enabled' => (bool) config('video_generation.cinematic_3d.enabled'),'render_problems' => array_values(array_merge(app(\App\Services\VideoGeneration\StorageReadiness::class)->check()['problems'], app(EngineReadiness::class)->check()['problems'])), 'key_configured' => PlanCompleter::configured($tenant), 'plan_key_name' => PlanCompleter::keyName(), 'voices' => array_map(fn ($v) => $v['label'], (array) config('video_generation.voice.voices')), 'voice_engine_ready' => (bool) (app(EngineReadiness::class)->check()['voice']['ok'] ?? false)]);
     }
 
     /** GET lms/video-generation/projects/{id} - the project with its plan (and, when a video exists, signed links to play it). */
@@ -189,16 +189,25 @@ class VideoGenerationController extends Controller
         if (!$project) {
             return $this->fail('Video project not found.', 404);
         }
-        $retry = $project->status === 'failed' && in_array($project->failed_stage, ['voice', 'render'], true);
+        $retry = $project->status === 'failed' && in_array($project->failed_stage, ['voice', 'render', 'store'], true);
         if ($project->status !== 'plan_approved' && !$retry) {
             return $this->fail('Approve the plan before generating the video.', 409);
         }
         if ($blocked = $this->visualBlock($project)) {
             return $blocked;
         }
-        $ready = app(EngineReadiness::class)->check();
-        if (!$ready['ok']) {
-            return $this->fail('Video rendering is not set up on this server yet: ' . ($ready['problems'][0] ?? 'the video engine is not ready.'), 503);
+        // A failed save step keeps the finished MP4 on the server: its retry only saves it, so it needs the database, not the render engine.
+        $storeOnly = $project->status === 'failed' && $project->failed_stage === 'store'
+            && app(\App\Services\VideoGeneration\DurableVideo::class)->verified($project) !== null;
+        if (!$storeOnly) {
+            $ready = app(EngineReadiness::class)->check();
+            if (!$ready['ok']) {
+                return $this->fail('Video rendering is not set up on this server yet: ' . ($ready['problems'][0] ?? 'the video engine is not ready.'), 503);
+            }
+        }
+        $storage = app(\App\Services\VideoGeneration\StorageReadiness::class)->check(true);
+        if (!$storage['ok']) {
+            return $this->fail($storage['problems'][0], 503);
         }
         $project->forceFill(['status' => 'render_queued', 'progress_percent' => 1, 'progress_stage' => 'Queued', 'error_message' => null, 'failed_stage' => null])->save();
         RenderVideoJob::dispatch($project->id);
@@ -217,13 +226,15 @@ class VideoGenerationController extends Controller
         if (!$project) {
             return $this->fail('Video project not found.', 404);
         }
-        $failedLater = $project->status === 'failed' && in_array($project->failed_stage, ['voice', 'render'], true);
+        $failedLater = $project->status === 'failed' && in_array($project->failed_stage, ['voice', 'render', 'store'], true);
         if (!in_array($project->status, ['plan_approved', 'ready', 'unpublished'], true) && !$failedLater) {
             return $this->fail($project->status === 'published' ? 'Unpublish the video before editing its narration.' : 'This project cannot be reopened now.', 409);
         }
         if ($project->content_master_id) {
             app(\App\Services\VideoGeneration\VideoStore::class)->setVisible($project, false);
         }
+        // Reopening drops the video, so a kept copy of it goes too.
+        app(\App\Services\VideoGeneration\DurableVideo::class)->discard($project);
         $project->forceFill([
             'status' => 'plan_ready', 'video_path' => null, 'vtt_path' => null, 'srt_path' => null, 'poster_path' => null, 'duration_seconds' => null,
             'content_master_id' => null, 'error_message' => null, 'failed_stage' => null, 'progress_percent' => 100, 'progress_stage' => 'Plan ready for review',
@@ -463,6 +474,17 @@ class VideoGenerationController extends Controller
         return response()->json(['status_code' => 0, 'message' => $message], $status);
     }
 
+    /** @return list<string> the experimental 3D style is accepted only while its feature flag is on */
+    private function visualStyles(): array
+    {
+        $styles = ['animated_visual_explanation', 'diagram_whiteboard', 'hybrid_2d_3d', 'cinematic_video_explanation'];
+        if (config('video_generation.cinematic_3d.enabled')) {
+            $styles[] = 'cinematic_3d_experimental';
+        }
+
+        return $styles;
+    }
+
     /** @return array<string,mixed> */
     private function configRules(): array
     {
@@ -471,7 +493,7 @@ class VideoGenerationController extends Controller
             'config.videoType' => ['required', Rule::in(['full_chapter', 'concept_deep_dive', 'quick_revision'])],
             'config.language' => ['required', Rule::in(['en-IN'])],
             'config.durationMode' => ['required', Rule::in(['auto', 'concise', 'standard', 'detailed'])],
-            'config.visualStyle' => ['required', Rule::in(['animated_visual_explanation', 'diagram_whiteboard', 'hybrid_2d_3d', 'cinematic_video_explanation'])],
+            'config.visualStyle' => ['required', Rule::in($this->visualStyles())],
             'config.voice' => ['required', Rule::in(['en-IN-female', 'en-IN-male'])],
             'config.narrationTone' => ['required', Rule::in(['dynamic', 'calm_clear', 'storytelling'])],
             'config.subtitlesEnabled' => 'required|boolean',

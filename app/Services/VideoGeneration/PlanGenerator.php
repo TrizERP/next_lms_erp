@@ -195,10 +195,16 @@ class PlanGenerator
 
     // ------------------------------------------------------------------------------------------------------------------------------
 
+    /** The experimental 3D style plans exactly like the cinematic style; only its renderer differs (config video_generation.cinematic_3d). */
+    private static function isCinematicStyle(array $config): bool
+    {
+        return in_array($config['visualStyle'] ?? '', ['cinematic_video_explanation', 'cinematic_3d_experimental'], true);
+    }
+
     private function system(array $brief, array $config): string
     {
         $tone = ['dynamic' => 'warm, lively, encouraging Indian classroom teacher who explains things like a mentor talking to one curious student', 'calm_clear' => 'calm, clear, patient and unhurried Indian teacher', 'storytelling' => 'warm storyteller connecting every idea to everyday Indian life'][$config['narrationTone'] ?? 'dynamic'] ?? 'natural, warm teacher';
-        $cinematic = ($config['visualStyle'] ?? '') === 'cinematic_video_explanation';
+        $cinematic = self::isCinematicStyle($config);
         $examples = $cinematic
             ? 'Use only examples found in the selected chapter sources; do not add outside examples as facts.'
             : (($config['realLifeExamplesEnabled'] ?? true)
@@ -208,6 +214,7 @@ class PlanGenerator
             'animated_visual_explanation' => 'Think visually like a 2D + 3D science explainer: show objects moving, zooming, splitting, comparing sizes, step-by-step numbers, and cause-and-effect arrows.',
             'diagram_whiteboard' => 'Prefer clean diagram and whiteboard visuals: labelled parts, sorting keep/ignore details, step-by-step worked derivations.',
             'hybrid_2d_3d' => 'Mix crisp 2D labels with vivid 3D visual metaphors, layered depth models, rotating objects, and trajectories in your visual descriptions.',
+            'cinematic_3d_experimental' => 'Direct an immersive 3D educational film with a cartoon-style guide teacher: every scene needs a concrete action tied to its narration (objects moving, splitting, combining, being measured or compared), cause-and-effect arrows, analogies for abstract ideas, and sentence-timed animation cues. Use only chapter-supported facts and examples.',
             'cinematic_video_explanation' => 'Direct an immersive educational film, not a slide deck: use realistic chapter-specific environments, smooth camera moves, dynamic motivated lighting, layered depth, and meaningful transitions that connect ideas. Use concept-specific 2D/3D animation and accurate scientific simulations when supported by the chapter. Each scene must visibly explain its narration; put drawable objects and actions in the selected template params and sentence-timed animation cues.',
         ][$config['visualStyle'] ?? 'animated_visual_explanation'] ?? '';
         $cinematicGrounding = $cinematic
@@ -258,7 +265,7 @@ class PlanGenerator
     {
         $range = $this->sceneRange($brief, $config);
         $kind = ['full_chapter' => 'a full chapter explanation', 'concept_deep_dive' => 'a deep-dive that explains each concept slowly with a worked example', 'quick_revision' => 'a quick revision of definitions, key points and common mistakes'][$config['videoType'] ?? 'full_chapter'] ?? 'a chapter explanation';
-        $cinematicDirection = ($config['visualStyle'] ?? '') === 'cinematic_video_explanation'
+        $cinematicDirection = self::isCinematicStyle($config)
             ? "Cinematic scene design: build a connected visual story from the chapter’s real examples. Avoid title-card, bullet-slide, or generic stock-scene thinking. Prefer experiment, real-life example, animated illustration, process, cycle, or model-simplification templates when they directly teach the concept. Use meaningful transitions, such as a purposeful camera move or reveal, to connect each scene to the next; every visual must directly support its narration, and no visual fact may be absent from the supplied sources.\n"
             : '';
         $notes = trim((string) ($config['teacherNotes'] ?? ''));
@@ -307,7 +314,7 @@ class PlanGenerator
 
     private function sceneSpec(array $config): string
     {
-        $cinematicSpec = ($config['visualStyle'] ?? '') === 'cinematic_video_explanation'
+        $cinematicSpec = self::isCinematicStyle($config)
             ? ' For this style, every visual description must specify a source-supported environment, camera movement, lighting/depth, and meaningful transitions; encode visible details in the template params and animation actions the renderer can draw.'
             : '';
 

@@ -48,7 +48,9 @@ final class AiProviderCompleter implements Completer
         // Long JSON plans need the output allowance for the document, not Gemini's reasoning tokens.
         // The model plan applies to Gemini legs only; it never changes which API key the chain tries next.
         $plan = $this->modelPlan();
-        $run = fn () => GeminiClient::withModels($plan['primary'], $plan['siblings'], fn () => GeminiClient::withThinkingBudget(0, $call));
+        // Check stages run on Flash-Lite, which answers HTTP 400 to an explicit thinkingBudget; its replies are short, so no limit is needed there.
+        $limited = in_array($this->stage, self::CHECK_STAGES, true) ? $call : fn () => GeminiClient::withThinkingBudget(0, $call);
+        $run = fn () => GeminiClient::withModels($plan['primary'], $plan['siblings'], $limited);
 
         $failed = true;
         try {

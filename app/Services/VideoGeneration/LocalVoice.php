@@ -87,6 +87,33 @@ class LocalVoice
         return $json + $base;
     }
 
+    /** A RIFF/WAVE file whose data chunk is all there (a file cut short by a killed copy or a disk error is not). */
+    public static function wavLooksWhole(string $file): bool
+    {
+        $size = @filesize($file);
+        $fh = $size !== false && $size > 44 ? @fopen($file, 'rb') : false;
+        if ($fh === false) {
+            return false;
+        }
+        try {
+            $head = (string) fread($fh, (int) min($size, 65536));
+        } finally {
+            fclose($fh);
+        }
+        if (substr($head, 0, 4) !== 'RIFF' || substr($head, 8, 4) !== 'WAVE') {
+            return false;
+        }
+        for ($i = 12; $i + 8 <= strlen($head);) {
+            $len = unpack('V', substr($head, $i + 4, 4))[1];
+            if (substr($head, $i, 4) === 'data') {
+                return $len > 0 && $i + 8 + $len <= $size;
+            }
+            $i += 8 + $len + ($len % 2);
+        }
+
+        return false;
+    }
+
     /** Changes whenever the engine's own code or delivery rules change, so cached audio from an older engine is never reused. */
     public function engineVersion(): string
     {
@@ -154,7 +181,8 @@ class LocalVoice
                 continue;
             }
             $keys[$id] = sha1($version . '|' . $voice['engine'] . '|' . $voice['base_speed'] . '|' . json_encode($byScene[$id] ?? []));
-            if (!$disk->exists("{$cacheDir}/{$keys[$id]}.wav") || !$disk->exists("{$cacheDir}/{$keys[$id]}.json")) {
+            // a cached WAV that is cut short or not a WAV at all (disk error, killed copy) is spoken again instead of failing the render later
+            if (!$disk->exists("{$cacheDir}/{$keys[$id]}.wav") || !$disk->exists("{$cacheDir}/{$keys[$id]}.json") || !self::wavLooksWhole($disk->path("{$cacheDir}/{$keys[$id]}.wav"))) {
                 $missing[] = $id;
             }
         }

@@ -7,6 +7,7 @@ use App\Services\StudyDeck\Contracts\Completer;
 use App\Domain\AI\Support\ModelClient;
 use App\Services\VideoGeneration\AiProviderCompleter;
 use App\Services\VideoGeneration\ChapterBrief;
+use App\Services\VideoGeneration\CinematicDirector;
 use App\Services\VideoGeneration\FactVerifier;
 use App\Services\VideoGeneration\Narration;
 use App\Services\VideoGeneration\PlanGenerator;
@@ -412,6 +413,53 @@ class VideoGenerationTest extends TestCase
         $this->assertStringContainsString('meaningful transitions', $completer->prompt);
     }
 
+    public function test_experimental_3d_style_plans_as_grounded_cinematic_with_its_own_visual_direction(): void
+    {
+        $loader = $this->createMock(SourceLoader::class);
+        $loader->method('load')->willReturn($this->source());
+        $completer = new class implements Completer {
+            public string $system = '';
+            public string $prompt = '';
+
+            public function complete(string $system, string $prompt, int $maxTokens = 16000): string
+            {
+                $this->system = $system;
+                $this->prompt = $prompt;
+
+                return '{"title":"Plants","summary":"A chapter video","scenes":[]}';
+            }
+        };
+
+        try {
+            (new PlanGenerator($completer, $loader))->generate($this->chapter(), [
+                'durationMode' => 'auto', 'videoType' => 'full_chapter', 'narrationTone' => 'dynamic',
+                'realLifeExamplesEnabled' => true, 'visualStyle' => 'cinematic_3d_experimental',
+            ]);
+            $this->fail('The incomplete scripted outline should be rejected.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('The model did not return a usable outline.', $exception->getMessage());
+        }
+
+        $this->assertStringContainsString('immersive 3D educational film', $completer->system);
+        $this->assertStringContainsString('only this selected chapter’s Curriculum, Textbook, Concept Intelligence evidence, and Learning Objectives', $completer->system);
+        $this->assertStringContainsString('meaningful transitions', $completer->prompt);
+    }
+
+    public function test_the_experimental_3d_style_is_accepted_only_while_its_flag_is_on(): void
+    {
+        $controller = (new \ReflectionClass(\App\Http\Controllers\api\lms\VideoGenerationController::class))->newInstanceWithoutConstructor();
+        $styles = new \ReflectionMethod($controller, 'visualStyles');
+        $styles->setAccessible(true);
+
+        config(['video_generation.cinematic_3d.enabled' => false]);
+        $off = $styles->invoke($controller);
+        $this->assertSame(['animated_visual_explanation', 'diagram_whiteboard', 'hybrid_2d_3d', 'cinematic_video_explanation'], $off);
+
+        config(['video_generation.cinematic_3d.enabled' => true]);
+        $on = $styles->invoke($controller);
+        $this->assertSame([...$off, 'cinematic_3d_experimental'], $on);
+    }
+
     // ---- validator ----------------------------------------------------------------------------------------------------------------
 
     public function test_validator_flags_ungrounded_wrong_visual_and_hard_reading(): void
@@ -721,7 +769,9 @@ class VideoGenerationTest extends TestCase
             @mkdir($outDir, 0777, true);
             $scenes = [];
             foreach ($ids as $id) {
-                file_put_contents("$outDir/$id.wav", 'RIFF-fake-' . $voice);
+                // a small but whole WAV (the cache re-speaks files that are not); the voice name is the PCM payload, so voices still differ
+                $pcm = str_pad($voice, 64, "\0");
+                file_put_contents("$outDir/$id.wav", 'RIFF' . pack('V', 36 + strlen($pcm)) . 'WAVE' . 'fmt ' . pack('VvvVVvv', 16, 1, 1, 16000, 32000, 2, 16) . 'data' . pack('V', strlen($pcm)) . $pcm);
                 $t = 0.2;
                 $sents = [];
                 foreach (array_filter($plan, fn ($s) => $s['sceneId'] === $id) as $s) {
@@ -840,5 +890,112 @@ class VideoGenerationTest extends TestCase
         $this->assertEqualsWithDelta($words[count($words) - 1]['end'], $cues[count($cues) - 1]['end'], 0.001);
         // No gap between the pieces of one sentence.
         $this->assertEqualsWithDelta($cues[1]['start'], $cues[0]['end'], 0.001);
+    }
+
+    // ---- Cinematic 3D director stage (scripted model; the real engine compiler runs; no database, no network) -----------------------------
+
+    private function directorScenes(): array
+    {
+        $sentences = ['First we mix the colours in a bowl.', 'Then we stir slowly for a minute.', 'Next we wait for it to settle.', 'Finally we note the result.'];
+
+        return [[
+            'id' => 's1', 'title' => 'Making a mixture', 'narration' => implode(' ', $sentences), 'sentences' => $sentences, 'concept_ids' => [101],
+            'visual' => ['template' => 'process_flow', 'params' => ['steps' => ['Mix the colours', 'Stir slowly', 'Wait to settle', 'Note the result']]],
+        ]];
+    }
+
+    private function directorBrief(): array
+    {
+        return ['standard' => 'Class 7', 'concepts' => [['id' => 101, 'name' => 'Mixture', 'definition' => 'A mixture is made by mixing substances.', 'evidence' => [], 'examples' => []]]];
+    }
+
+    /** @param list<string|\Throwable> $replies */
+    private function scriptedCompleter(array $replies): Completer
+    {
+        return new class($replies) implements Completer {
+            public array $stages = [];
+
+            public function __construct(private array $replies)
+            {
+            }
+
+            public function stage(string $s): void
+            {
+                $this->stages[] = $s;
+            }
+
+            public function complete(string $system, string $prompt, int $maxTokens = 16000): string
+            {
+                $r = array_shift($this->replies) ?? throw new \RuntimeException('no more scripted replies');
+                if ($r instanceof \Throwable) {
+                    throw $r;
+                }
+
+                return $r;
+            }
+        };
+    }
+
+    private function directorWorkDir(): string
+    {
+        $d = sys_get_temp_dir() . '/c3d-test-' . bin2hex(random_bytes(4));
+        mkdir($d);
+
+        return $d;
+    }
+
+    private function skipWithoutEngine(): void
+    {
+        if (!is_file(config('video_generation.engine.dir') . '/scripts/direct.mjs')) {
+            $this->markTestSkipped('The video engine is not deployed on this machine.');
+        }
+    }
+
+    public function test_director_accepts_only_engine_names_repairs_once_and_drops_misleading_pictures(): void
+    {
+        $this->skipWithoutEngine();
+        $completer = $this->scriptedCompleter([
+            // "tre" is a near miss of "tree" (snapped); "flying_saucer" is not a prop, so one repair call is made for this scene
+            '{"scenes":[{"id":"s1","env":"lab","props":[{"u":2,"prop":"tre"},{"u":1,"prop":"flying_saucer"}],"why":"apparatus"}]}',
+            '{"scenes":[{"id":"s1","props":[{"u":1,"prop":"flask:liquid"},{"u":2,"prop":"clock"}],"why":"mixing in a flask"}]}',
+            '{"items":[{"k":1,"verdict":"faithful","note":""},{"k":2,"verdict":"misleading","note":"stirring is not time"}]}',
+        ]);
+        $work = $this->directorWorkDir();
+        $out = (new CinematicDirector())->direct($this->directorScenes(), $this->directorBrief(), $work, $completer);
+
+        $this->assertSame(['direct', 'direct_repair', 'fact_check'], $completer->stages);
+        $this->assertSame([1, 1, 1], [$out['report']['calls'], $out['report']['repair_calls'], $out['report']['check_calls']]);
+        $this->assertSame(['flask:liquid'], array_values($out['hints']['s1']['props']), 'only the faithful picture survives');
+        $this->assertSame(1, $out['report']['picture_check']['misleading']);
+        $this->assertStringContainsString('flying_saucer', implode(' ', $out['report']['issues']));
+        $this->assertLessThan($out['report']['units']['plain_shapes_before'], $out['report']['units']['plain_shapes_after']);
+
+        // An unchanged plan re-uses the stored answer: a completer that would fail is never called.
+        $again = (new CinematicDirector())->direct($this->directorScenes(), $this->directorBrief(), $work, $this->scriptedCompleter([]));
+        $this->assertTrue($again['report']['cached']);
+        $this->assertSame($out['hints'], $again['hints']);
+    }
+
+    public function test_director_uses_no_choice_when_the_picture_check_cannot_run(): void
+    {
+        $this->skipWithoutEngine();
+        $completer = $this->scriptedCompleter([
+            '{"scenes":[{"id":"s1","props":[{"u":1,"prop":"flask:liquid"}],"why":"x"}]}',
+            new \RuntimeException('quota'),
+        ]);
+        $out = (new CinematicDirector())->direct($this->directorScenes(), $this->directorBrief(), $this->directorWorkDir(), $completer);
+
+        $this->assertSame([], $out['hints']);
+        $this->assertSame('*', $out['report']['dropped'][0]['scene']);
+        $this->assertSame($out['report']['units']['plain_shapes_before'], $out['report']['units']['plain_shapes_after']);
+    }
+
+    public function test_director_failure_never_blocks_the_render(): void
+    {
+        $this->skipWithoutEngine();
+        $out = (new CinematicDirector())->direct($this->directorScenes(), $this->directorBrief(), $this->directorWorkDir(), $this->scriptedCompleter(['not json at all']));
+
+        $this->assertSame([], $out['hints']);
+        $this->assertNotEmpty($out['report']['issues']);
     }
 }

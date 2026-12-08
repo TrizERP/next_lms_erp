@@ -31,7 +31,16 @@ class VideoStore
         if ($fileSize === false || $fileSize <= 0) {
             throw new RuntimeException('The rendered video file is empty or unreadable.');
         }
-        $this->ensureDatabaseCanStore($fileSize);
+        try {
+            $this->ensureDatabaseCanStore($fileSize);
+        } catch (Throwable $e) {
+            Log::error('Video store pre-check failed', ['project_id' => $project->id, 'error' => $e->getMessage()]);
+            throw new StoreException(StoreException::messageFor($e), previous: $e);
+        }
+
+        // PDO sends the bound video as one string: a 272 MB video needed more than the 512 MB default (the first ch 5 save died with
+        // "Allowed memory size exhausted" and no row). Raise the limit for this process before anything is written; refuse clearly if we cannot.
+        self::ensureMemoryFor($fileSize);
 
         $chapter = $this->loader->chapter((int) $project->chapter_id, (int) $project->sub_institute_id);
         if ($chapter === null) {
@@ -52,16 +61,34 @@ class VideoStore
             $subtitleUrl = $disk->url($subtitlePath);
         }
 
+        // The MP4 itself goes to the same public folder as every other library video, and the row's url points at its CDN address, never at
+        // this server's own /media route (which was http://127.0.0.1:8000/... on a local install and unreachable for everyone else).
+        try {
+            $publishedVideo = $this->publishVideo($videoFile, $fileName, $fileSize);
+        } catch (Throwable $e) {
+            if ($storedSubtitle !== null) {
+                $disk->delete($storedSubtitle);
+            }
+            Log::error('Video upload to the publish disk failed', ['project_id' => $project->id, 'error' => $e->getMessage()]);
+
+            throw new StoreException('The video could not be uploaded to the content storage. The finished video is kept; Retry uploads it again without rendering.', previous: $e);
+        }
+        $videoUrl = $this->publicUrl($publishedVideo);
+        // A re-saved video gets a new file name: the previous upload of this row is removed once the new one is in place.
+        $previousFile = $project->content_master_id ? DB::table('content_master')->where('id', (int) $project->content_master_id)
+            ->where('sub_institute_id', $project->sub_institute_id)->where('source', 'AI Video')->value('filename') : null;
+
         $videoStream = fopen($videoFile, 'rb');
         if ($videoStream === false) {
             if ($storedSubtitle !== null) {
                 $disk->delete($storedSubtitle);
             }
+            $disk->delete($publishedVideo);
             throw new RuntimeException('The rendered video could not be opened.');
         }
 
         try {
-            return DB::transaction(function () use ($project, $chapter, $fileName, $fileSize, $subtitleUrl, $videoStream): int {
+            $id = DB::transaction(function () use ($project, $chapter, $fileName, $fileSize, $subtitleUrl, $videoStream, $videoUrl): int {
                 $payload = [
                     'grade_id' => (int) DB::table('standard')->where('id', $chapter['standard_id'])->value('grade_id'),
                     'standard_id' => $chapter['standard_id'],
@@ -101,22 +128,105 @@ class VideoStore
                     ]);
                 }
 
-                DB::table('content_master')->where('id', $id)->update([
-                    'url' => route('content-master.media', ['id' => $id]),
-                ]);
+                DB::table('content_master')->where('id', $id)->update(['url' => $videoUrl]);
                 $project->forceFill(['content_master_id' => $id, 'video_path' => null])->save();
 
                 return $id;
             });
+            if (is_string($previousFile) && $previousFile !== '' && $previousFile !== $fileName && str_starts_with($previousFile, 'chapter_video_')) {
+                $disk->delete('public/lms_content_file/' . $previousFile);
+            }
+
+            return $id;
         } catch (Throwable $e) {
             if ($storedSubtitle !== null) {
                 $disk->delete($storedSubtitle);
             }
+            $disk->delete($publishedVideo);
             Log::error('Video store failed', ['project_id' => $project->id, 'error' => $e->getMessage()]);
 
-            throw new RuntimeException('The video was made but could not be saved to the content library. Check the database video-size limit and try again.', previous: $e);
+            // The message comes from the real database error (missing column, packet limit, dropped connection...), never a guess about size.
+            throw new StoreException(StoreException::messageFor($e), previous: $e);
         } finally {
             fclose($videoStream);
+        }
+    }
+
+    /**
+     * Uploads the MP4 to the publish disk at public/lms_content_file/<fileName> (public, video/mp4) and checks the stored size.
+     * Returns the disk path. Throws when the upload fails or is incomplete (a partial object is removed).
+     */
+    public function publishVideo(string $videoFile, string $fileName, int $fileSize): string
+    {
+        $disk = Storage::disk((string) config('video_generation.publish_disk'));
+        $path = 'public/lms_content_file/' . $fileName;
+        $in = fopen($videoFile, 'rb');
+        if ($in === false) {
+            throw new RuntimeException('The rendered video could not be opened for upload.');
+        }
+        try {
+            $ok = $disk->writeStream($path, $in, ['visibility' => 'public', 'ContentType' => 'video/mp4', 'CacheControl' => 'public, max-age=31536000']);
+        } finally {
+            if (is_resource($in)) {
+                fclose($in);
+            }
+        }
+        if ($ok === false || (int) $disk->size($path) !== $fileSize) {
+            $disk->delete($path);
+
+            throw new RuntimeException('The uploaded video is incomplete on the publish disk.');
+        }
+
+        return $path;
+    }
+
+    /** Public address of a publish-disk path: the CDN base (video_generation.publish_url) when set, else the disk's own URL. */
+    public function publicUrl(string $path): string
+    {
+        $base = rtrim((string) config('video_generation.publish_url', ''), '/');
+        if ($base === '') {
+            return Storage::disk((string) config('video_generation.publish_disk'))->url($path);
+        }
+
+        return $base . '/' . implode('/', array_map('rawurlencode', explode('/', ltrim($path, '/'))));
+    }
+
+    /** Bytes in a php.ini size ("512M", "2G", "-1" = unlimited -> PHP_INT_MAX). */
+    public static function iniBytes(string $value): int
+    {
+        $v = trim($value);
+        if ($v === '' || $v === '-1') {
+            return PHP_INT_MAX;
+        }
+        $n = (int) $v;
+        $unit = strtoupper(substr($v, -1));
+
+        return match ($unit) {
+            'G' => $n * 1073741824,
+            'M' => $n * 1048576,
+            'K' => $n * 1024,
+            default => $n,
+        };
+    }
+
+    /** Memory one save needs: the video up to three times (stream read, bound string, driver buffer) plus room for the framework. */
+    public static function memoryNeededFor(int $videoBytes): int
+    {
+        return 3 * $videoBytes + 268435456;
+    }
+
+    /** Raises memory_limit for this process when it is too low for this video; a StoreException (Retry-able) when PHP refuses. */
+    public static function ensureMemoryFor(int $videoBytes): void
+    {
+        $need = self::memoryNeededFor($videoBytes);
+        if (self::iniBytes((string) ini_get('memory_limit')) >= $need) {
+            return;
+        }
+        $mb = (int) ceil($need / 1048576);
+        if (ini_set('memory_limit', $mb . 'M') === false || self::iniBytes((string) ini_get('memory_limit')) < $need) {
+            Log::error('Video store: memory_limit too low and cannot be raised', ['need_mb' => $mb, 'limit' => ini_get('memory_limit')]);
+
+            throw new StoreException('The server does not allow enough memory to save a video of this size (about ' . $mb . ' MB needed). Ask an administrator to raise PHP memory_limit for the queue worker. The finished video is kept; Retry saves it without rendering.');
         }
     }
 
@@ -144,9 +254,13 @@ class VideoStore
         if (!$project->content_master_id) {
             return;
         }
-        DB::table('content_master')->where('id', $project->content_master_id)
-            ->where('sub_institute_id', $project->sub_institute_id)->where('source', 'AI Video')
-            ->where('show_hide', 0)->delete();
+        $row = DB::table('content_master')->where('id', $project->content_master_id)
+            ->where('sub_institute_id', $project->sub_institute_id)->where('source', 'AI Video')->where('show_hide', 0);
+        $file = (clone $row)->value('filename');
+        if ($row->delete() > 0 && is_string($file) && str_starts_with($file, 'chapter_video_')) {
+            // its uploaded MP4 goes with it (published copies are only ever this row's own file)
+            Storage::disk((string) config('video_generation.publish_disk'))->delete('public/lms_content_file/' . $file);
+        }
     }
 
     private function ensureDatabaseCanStore(int $fileSize): void

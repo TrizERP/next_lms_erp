@@ -113,9 +113,30 @@ class EngineReadiness
     public function env(): array
     {
         $env = [];
+        // Windows: PHP's built-in server hands child processes a stripped environment, and Node aborts at start-up ("Assertion failed:
+        // CSPRNG") without SystemRoot. The CLI has it, the web request did not, so the engine looked "not ready" only in the browser.
+        foreach (['SystemRoot', 'windir', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'ProgramData', 'ComSpec'] as $name) {
+            $value = getenv($name);
+            if ($value !== false && $value !== '') {
+                $env[$name] = $value;
+            }
+        }
+        if (DIRECTORY_SEPARATOR === '\\' && !isset($env['SystemRoot'])) {
+            $env['SystemRoot'] = 'C:\\Windows';
+        }
         $browser = trim((string) config('video_generation.engine.browser'));
         if ($browser !== '') {
             $env['VIDEO_ENGINE_BROWSER'] = $browser;
+        }
+        // The engine's own port range and retry count (render-guard.mjs reads them).
+        $env['VIDEO_ENGINE_PORT'] = (string) max(1024, (int) config('video_generation.engine.port', 3410));
+        $env['VIDEO_ENGINE_PORT_SPAN'] = (string) max(1, (int) config('video_generation.engine.port_span', 40));
+        $env['VIDEO_ENGINE_ATTEMPTS'] = (string) max(1, (int) config('video_generation.engine.attempts', 3));
+        // Optional Blender for Cinematic 3D scene backgrounds (render.mjs ignores it for every other style).
+        $blender = trim((string) config('video_generation.cinematic_3d.blender_path', ''));
+        if ($blender !== '' && (bool) config('video_generation.cinematic_3d.enabled', false)) {
+            $env['VIDEO_BLENDER_PATH'] = $blender;
+            $env['VIDEO_BLENDER_MAX_SECONDS'] = (string) max(0, (int) config('video_generation.cinematic_3d.blender_max_seconds', 90));
         }
         // The engine may start helper processes by name: keep Node's own folder on PATH.
         $node = $this->node();

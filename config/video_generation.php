@@ -14,6 +14,9 @@ return [
     'work_dir' => 'video-generation',
     // Subtitles are still published as files; video bytes are stored in the database.
     'publish_disk' => env('VIDEO_GENERATION_PUBLISH_DISK', 'digitalocean'),
+    // Public base address of the publish disk, written into content_master.url for every stored video (the same CDN host as the rest of the
+    // library). Empty = the disk's own URL.
+    'publish_url' => env('VIDEO_GENERATION_PUBLISH_URL', 'https://s3-triz.fra1.cdn.digitaloceanspaces.com'),
 
     // The Remotion package lives in lms_k12/video-engine; point this at its deployed path on the queue worker.
     // ffmpeg and ffprobe are the ones Remotion installs with it, so nothing else has to be installed for them.
@@ -24,6 +27,36 @@ return [
         'browser' => env('VIDEO_ENGINE_BROWSER', ''),
         'concurrency' => (int) env('VIDEO_ENGINE_CONCURRENCY', 2),
         'timeout_seconds' => (int) env('VIDEO_ENGINE_TIMEOUT', 7200),
+        // The engine's local file server takes a port from this range (reserved with a lock file per render, checked free on IPv4 and IPv6),
+        // never Remotion's 3000 default: a Next.js dev server on 3000 once answered a render's audio requests and failed it at 80%.
+        'port' => (int) env('VIDEO_ENGINE_PORT', 3410),
+        'port_span' => (int) env('VIDEO_ENGINE_PORT_SPAN', 40),
+        // Temporary errors (browser crash, dropped local connection, hijacked port) are retried per chunk this many times before the render fails.
+        'attempts' => (int) env('VIDEO_ENGINE_ATTEMPTS', 3),
+    ],
+
+    // Resumable rendering: every rendered frame is kept as a JPEG under the project's work folder (…/{institute}/{project}/frames/{key}/) so a retry
+    // renders only the missing frames. Frames are deleted once the MP4 is stored; abandoned folders after retention_days (php artisan video:sweep-frames).
+    'frames' => [
+        'retention_days' => (int) env('VIDEO_FRAMES_RETENTION_DAYS', 7),
+        'chunk' => (int) env('VIDEO_FRAMES_CHUNK', 600),
+        // Conservative size of one 1080p JPEG frame, for the free-space check before a render (measured 200-350 KB).
+        'estimated_bytes_per_frame' => (int) env('VIDEO_FRAME_BYTES_ESTIMATE', 400000),
+        'min_free_gb' => (float) env('VIDEO_FRAMES_MIN_FREE_GB', 10),
+        // Cap on all kept frame folders together; the sweep removes the oldest abandoned ones first when it is exceeded.
+        'max_total_gb' => (float) env('VIDEO_FRAMES_MAX_TOTAL_GB', 60),
+        // Renders running at once on this host (each uses all the CPU it is given); the others wait for a slot.
+        'max_concurrent_renders' => (int) env('VIDEO_MAX_CONCURRENT_RENDERS', 1),
+        'slot_wait_seconds' => (int) env('VIDEO_RENDER_SLOT_WAIT', 1800),
+    ],
+
+    // Experimental "Cinematic 3D" visual style. Off by default: while false the API rejects the style and the UI hides it; nothing else changes.
+    'cinematic_3d' => [
+        'enabled' => (bool) env('VIDEO_CINEMATIC_3D_ENABLED', false),
+        // Optional Blender 4.5 LTS (EEVEE, lean 1280x720, 12 pictures/s) for the backgrounds of the few scenes of real objects where it looks
+        // better. Empty = off: Three.js draws every scene (always the fallback). Started once per video; max_seconds caps its scene time.
+        'blender_path' => env('VIDEO_BLENDER_PATH', ''),
+        'blender_max_seconds' => (int) env('VIDEO_BLENDER_MAX_SECONDS', 90),
     ],
 
     'frame' => ['width' => 1920, 'height' => 1080, 'fps' => 30],
@@ -65,8 +98,8 @@ return [
         'check_models' => array_values(array_filter(array_map('trim', explode(',', (string) env('VIDEO_CHECK_MODELS', 'gemini-3.5-flash-lite,gemini-3.1-flash-lite'))))),
     ],
 
-    // Own queue name on the existing ai_docs connection: a video worker (queue:work ai_docs --queue=ai-video) never picks up the study-document jobs that wait on ai-docs.
-    'queue_connection' => 'ai_docs',
+    // Own queue name on its own ai_video connection (see config/queue.php): a video worker (queue:work ai_video --queue=ai-video) never picks up the study-document jobs that wait on ai-docs.
+    'queue_connection' => env('VIDEO_GENERATION_QUEUE_CONNECTION', 'ai_video'),
     'queue' => env('VIDEO_GENERATION_QUEUE', 'ai-video'),
     'content_category' => 'Video',
 ];
