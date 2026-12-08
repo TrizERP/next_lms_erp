@@ -5,6 +5,7 @@ namespace App\Http\Controllers\G2gLms;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\G2gLms\Concerns\ResolvesLmsIdentity;
 use App\Services\G2gLms\DeepSeekAssessmentService;
+use App\Services\QuestionPapers\PaperChapterResolver;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -761,7 +762,14 @@ class CourseBuilderController extends Controller
 
         $questionIds = (array) $request->input('question_ids', []);
 
-        $id = DB::table('question_paper')->insertGetId([
+        // Defaults to 'quiz', which is untouched; only a homework/assignment paper needs a chapter.
+        $examType = $request->input('exam_type', 'quiz');
+        $chapter = PaperChapterResolver::resolve($examType, $request->input('chapter_id'), $questionIds, $course->standard_id, $request->course_id, $context['sub_institute_id']);
+        if (! $chapter['ok']) {
+            return $this->lmsError($chapter['message'], 422);
+        }
+
+        $id = DB::table('question_paper')->insertGetId(($chapter['chapter_id'] && PaperChapterResolver::columnExists() ? ['chapter_id' => $chapter['chapter_id']] : []) + [
             'standard_id' => $course->standard_id,
             'subject_id' => $request->course_id,
             'paper_name' => $request->paper_name,
