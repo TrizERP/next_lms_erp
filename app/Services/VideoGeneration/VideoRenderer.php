@@ -205,14 +205,21 @@ class VideoRenderer
             $beats = [];
             foreach ((array) ($scene['visual']['animation_sequence'] ?? []) as $b) {
                 $k = max(1, min(count($sentenceFrames), (int) $b['at_sentence']));
-                $beats[] = ['frame' => $sentenceFrames[$k - 1]['startFrame'], 'action' => (string) $b['action']];
+                // items / reveal are optional plan fields; a beat without them is exactly what it was before.
+                $beats[] = ['frame' => $sentenceFrames[$k - 1]['startFrame'], 'action' => (string) $b['action']]
+                    + (!empty($b['items']) ? ['items' => array_values(array_map('intval', (array) $b['items']))] : [])
+                    + (($b['reveal'] ?? false) === true ? ['reveal' => true] : []);
             }
             $manifestScenes[] = [
                 'id' => (string) $scene['id'], 'title' => (string) $scene['title'], 'template' => (string) $scene['visual']['template'],
                 'params' => (object) ($scene['visual']['params'] ?? []), 'onScreenText' => array_values((array) ($scene['on_screen_text'] ?? [])),
                 'beats' => $beats, 'sentences' => $sentenceFrames, 'durationInFrames' => $frames, 'audio' => "audio/{$scene['id']}.wav",
                 'concepts' => array_map('strval', (array) ($scene['concept_ids'] ?? [])),
-            ] + ($cinematic3d ? ['plan3d' => $scene] : []);
+            ]
+                // A scene written with its own on-screen labels (a plan that carries narration_budget) and none to show has no callout ribbon;
+                // an older plan keeps the ribbon it always had.
+                + (isset($scene['narration_budget']) && array_filter((array) ($scene['on_screen_text'] ?? [])) === [] ? ['ribbon' => false] : [])
+                + ($cinematic3d ? ['plan3d' => $scene] : []);
             $report[] = ['id' => $scene['id'], 'template' => $scene['visual']['template'], 'seconds' => round($a['seconds'], 2), 'sentences' => count($sentenceFrames), 'voice' => $a['cached'] ? 'cached' : 'spoken'];
             $cursor += $frames / $fps;
         }

@@ -151,6 +151,12 @@ class VideoGenerationController extends Controller
         } else {
             $plan['revision'] = ['scenes' => $revised, 'at' => now()->toIso8601String()];
         }
+        // A wrong calculation the teacher has now corrected stops blocking approval; every other blocking error stays until the plan is regenerated.
+        if (!empty($plan['validation']['blocking'])) {
+            $kept = array_values(array_filter($plan['validation']['blocking'], fn ($i) => ($i['code'] ?? '') !== 'math_error'));
+            $plan['validation']['blocking'] = array_merge($kept, app(PlanValidator::class)->mathIssues($scenes));
+            $plan['validation']['can_approve'] = $plan['validation']['blocking'] === [];
+        }
         $project->forceFill(['plan' => $plan, 'title' => mb_substr($plan['title'], 0, 255), 'scene_count' => count($scenes)])->save();
 
         return response()->json(['status_code' => 1, 'data' => $project->toSummary() + ['plan' => $project->plan]]);
@@ -167,6 +173,9 @@ class VideoGenerationController extends Controller
             return $this->fail('Only a plan that is waiting for review can be approved.', 409);
         }
         if ($blocked = $this->visualBlock($project)) {
+            return $blocked;
+        }
+        if ($blocked = $this->criticalBlock($project)) {
             return $blocked;
         }
         $plan = (array) $project->plan;
@@ -194,6 +203,10 @@ class VideoGenerationController extends Controller
             return $this->fail('Approve the plan before generating the video.', 409);
         }
         if ($blocked = $this->visualBlock($project)) {
+            return $blocked;
+        }
+        // Same gate as approval: a plan that still carries unresolved critical errors is never rendered, whatever its status says.
+        if ($blocked = $this->criticalBlock($project)) {
             return $blocked;
         }
         // A failed save step keeps the finished MP4 on the server: its retry only saves it, so it needs the database, not the render engine.
@@ -445,6 +458,21 @@ class VideoGenerationController extends Controller
         $tenant = $this->tenant($request);
 
         return $tenant > 0 && config('video_generation.enabled') ? VideoProject::where('id', $id)->where('sub_institute_id', $tenant)->first() : null;
+    }
+
+    /**
+     * A plan the generator finished with critical errors still unresolved (a concept taught nowhere, a claim the textbook does not support,
+     * a wrong calculation, ...) is shown for review but never approved: the teacher regenerates it. Plans written before this check
+     * existed carry no "blocking" list and are not affected.
+     */
+    private function criticalBlock(VideoProject $project): ?JsonResponse
+    {
+        $blocking = array_values((array) ($project->plan['validation']['blocking'] ?? []));
+        if ($blocking === []) {
+            return null;
+        }
+
+        return response()->json(['status_code' => 0, 'message' => 'This plan still has ' . count($blocking) . ' problem(s) that must be fixed before approval: ' . ($blocking[0]['message'] ?? 'see the validation report') . ' Edit the narration to fix it, or discard this plan and generate it again.', 'issues' => $blocking], 422);
     }
 
     /** A plan with a visual the engine cannot draw (or with invalid params) is never approved or rendered; the teacher gets the list. */

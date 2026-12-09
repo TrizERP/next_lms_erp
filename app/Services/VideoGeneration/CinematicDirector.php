@@ -26,7 +26,7 @@ class CinematicDirector
     use ExtractsJson;
 
     /** Raise when the prompt or the hint format changes: cached answers from older versions are then ignored. */
-    private const VERSION = 1;
+    private const VERSION = 2;
 
     public function __construct(private readonly EngineReadiness $readiness = new EngineReadiness())
     {
@@ -119,7 +119,8 @@ class CinematicDirector
         }
         $plan = array_map(fn ($s) => [$s['id'] ?? '', $s['narration'] ?? '', $s['sentences'] ?? [], $s['visual']['template'] ?? '', $s['visual']['params'] ?? [], $s['concept_ids'] ?? []], $scenes);
 
-        return sha1(json_encode([self::VERSION, $plan, array_column($concepts, 'name', 'id'), md5($engine)], JSON_UNESCAPED_UNICODE));
+        // This file's own hash: any change to the prompts above also invalidates answers cached under the old ones.
+        return sha1(json_encode([self::VERSION, (string) @md5_file(__FILE__), $plan, array_column($concepts, 'name', 'id'), md5($engine)], JSON_UNESCAPED_UNICODE));
     }
 
     /** @param list<string> $args */
