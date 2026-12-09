@@ -2,6 +2,8 @@
 
 namespace App\Services\VideoGeneration;
 
+use Illuminate\Support\Facades\Log;
+
 /**
  * Checks a video plan against the chapter's own sources BEFORE a teacher sees it. Pure and deterministic: no model call, no database.
  *
@@ -16,6 +18,8 @@ namespace App\Services\VideoGeneration;
  *   unsupported_visual                    the template is valid but the video engine cannot draw it: rendering is blocked
  *   timing                                a scene with no or far too much narration
  *   long_question                         a question too long to follow when spoken (warning)
+ *   wrong_maths                           a maths claim in the narration, scene title or on-screen text that exact arithmetic proves false (only while
+ *                                         features.math_verify is on; "unknown" and "not a claim" are never reported). math_unchecked (info) when the checker could not run.
  *
  * severity: error = must be fixed before approval (the generator repairs these), warning = shown to the teacher, info = report only.
  */
@@ -23,7 +27,10 @@ class PlanValidator
 {
     private const STOP = ['the', 'a', 'an', 'and', 'or', 'of', 'to', 'in', 'on', 'is', 'are', 'was', 'were', 'it', 'its', 'that', 'this', 'these', 'those', 'for', 'with', 'as', 'by', 'at', 'from', 'be', 'can', 'we', 'you', 'they', 'their', 'our', 'your', 'not', 'but', 'so', 'if', 'then', 'than', 'how', 'what', 'why', 'which', 'who', 'do', 'does', 'will', 'has', 'have', 'had', 'into', 'about', 'also', 'when', 'there', 'one', 'more', 'some', 'any', 'all', 'each', 'every', 'only', 'just', 'like', 'let', 'us', 'now', 'here', 'because'];
 
-    public function __construct(private readonly ChapterBrief $brief = new ChapterBrief())
+    /** @var array<string,list<array{start:int,end:int,source:string,status:string,reason:string}>> scan results by language and text, so repeated validation passes run the checker once */
+    private array $mathMemo = [];
+
+    public function __construct(private readonly ChapterBrief $brief = new ChapterBrief(), private readonly ?MathVerifier $math = null)
     {
     }
 
@@ -135,6 +142,11 @@ class PlanValidator
                     $add('unsupported_number', 'warning', $s['id'], 'Scene ' . $s['id'] . ' says the number ' . $n . ', which is not in the textbook text.', ['number' => $n]);
                 }
             }
+        }
+
+        // --- maths claims (features.math_verify) -----------------------------------------------------------------------------
+        foreach ($this->mathIssues($scenes, $plan) as $i) {
+            $issues[] = $i;
         }
 
         // --- sequence -------------------------------------------------------------------------------------------------------
@@ -264,6 +276,116 @@ class PlanValidator
         }
 
         return ['issues' => $issues, 'unsupported' => $unsupported];
+    }
+
+    /**
+     * Wrong maths in the text a viewer hears or reads. Only a claim that exact arithmetic proves false (status "refuted") is reported;
+     * "verified", "unknown" and "not_a_claim" are silent, and a checker that cannot run leaves the plan unchecked (info), never failed.
+     *
+     * @param list<array<string,mixed>> $scenes
+     * @param array<string,mixed> $plan
+     * @return list<array<string,mixed>>
+     */
+    private function mathIssues(array $scenes, array $plan): array
+    {
+        if (!MathVerifier::enabled()) {
+            return [];
+        }
+        $texts = [];
+        $labels = [];
+        foreach ($scenes as $s) {
+            foreach ($this->mathFields($s) as $field => [$label, $text]) {
+                $texts[($s['id'] ?? '') . "\x00" . $field] = $text;
+                $labels[($s['id'] ?? '') . "\x00" . $field] = $label;
+            }
+        }
+        if ($texts === []) {
+            return [];
+        }
+        $lang = LocalVoice::canonicalLanguage((string) ($plan['language'] ?? '')) ?? 'en-IN';
+        try {
+            $claims = $this->scanMaths($texts, $lang);
+        } catch (MathVerifyException $e) {
+            Log::warning('Video plan maths check skipped: ' . $e->getMessage());
+
+            return [['code' => 'math_unchecked', 'severity' => 'info', 'scene' => null, 'message' => 'The maths in this plan was not checked: ' . $e->getMessage()]];
+        }
+        $issues = [];
+        foreach ($claims as $key => $list) {
+            [$sceneId] = explode("\x00", (string) $key, 2);
+            foreach ($list as $c) {
+                if ($c['status'] !== 'refuted') {
+                    continue;
+                }
+                $reason = trim($c['reason']);
+                $issues[] = [
+                    'code' => 'wrong_maths', 'severity' => 'error', 'scene' => $sceneId,
+                    'message' => 'Scene ' . $sceneId . ' ' . $labels[$key] . ' has a maths claim that is wrong: "' . mb_substr($c['source'], 0, 80) . '"'
+                        . ($reason !== '' ? '. ' . rtrim($reason, '. ') . '.' : '.') . ' Correct the working or the answer.',
+                    'claim' => $c['source'],
+                ];
+            }
+        }
+
+        return $issues;
+    }
+
+    /** @param array<string,string> $texts @return array<string,list<array{start:int,end:int,source:string,status:string,reason:string}>> */
+    private function scanMaths(array $texts, string $lang): array
+    {
+        $result = [];
+        $todo = [];
+        foreach ($texts as $key => $text) {
+            $memo = $lang . "\x00" . sha1($text);
+            if (isset($this->mathMemo[$memo])) {
+                $result[$key] = $this->mathMemo[$memo];
+            } else {
+                $todo[$key] = $text;
+            }
+        }
+        if ($todo !== []) {
+            foreach (($this->math ?? new MathVerifier())->scanTexts($todo, $lang) as $key => $claims) {
+                $this->mathMemo[$lang . "\x00" . sha1($todo[$key])] = $claims;
+                $result[$key] = $claims;
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * The scene text worth checking: narration, title, on-screen text and every text in the visual's params. [field => [label, text]]
+     *
+     * @param array<string,mixed> $scene
+     * @return array<string,array{0:string,1:string}>
+     */
+    private function mathFields(array $scene): array
+    {
+        $out = [];
+        foreach (['narration' => 'narration', 'title' => 'title'] as $k => $label) {
+            if (is_string($scene[$k] ?? null) && trim($scene[$k]) !== '') {
+                $out[$k] = [$label, $scene[$k]];
+            }
+        }
+        foreach ((array) ($scene['on_screen_text'] ?? []) as $n => $t) {
+            if (is_string($t) && trim($t) !== '') {
+                $out['on_screen_text.' . $n] = ['on-screen text', $t];
+            }
+        }
+        $walk = function ($value, string $path, int $depth) use (&$walk, &$out): void {
+            if (is_string($value)) {
+                if (trim($value) !== '') {
+                    $out[$path] = ['visual text', $value];
+                }
+            } elseif (is_array($value) && $depth < 4) {
+                foreach ($value as $k => $v) {
+                    $walk($v, $path . '.' . $k, $depth + 1);
+                }
+            }
+        };
+        $walk((array) ($scene['visual']['params'] ?? []), 'visual.params', 0);
+
+        return $out;
     }
 
     /** @return list<string> */

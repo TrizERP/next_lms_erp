@@ -140,7 +140,7 @@ class VideoRenderer
             throw new VoiceException('The local voice engine is not ready: ' . ($ready['voice']['problems'][0] ?? 'unknown problem'));
         }
 
-        return $this->voice->synthesize($scenes, $source, (string) ($config['voice'] ?? 'en-IN-female'), $rel, $progress, $only);
+        return $this->voice->synthesize($scenes, $source, (string) ($config['voice'] ?? 'en-IN-female'), $rel, $progress, $only, LocalVoice::languageFor($config));
     }
 
     /**
@@ -182,7 +182,7 @@ class VideoRenderer
         // 2. VOICE
         // The analysis reads the whole chapter for context even when only some scenes are rendered (a sample): meta.context_scenes.
         $audio = $this->voice->synthesize((array) ($meta['context_scenes'] ?? $scenes), (array) ($meta['source'] ?? []), (string) ($config['voice'] ?? 'en-IN-female'), $rel,
-            fn (int $p, string $s) => $progress((int) round(2 + 46 * $p / 100), $s), array_map(fn ($s) => (string) $s['id'], $scenes));
+            fn (int $p, string $s) => $progress((int) round(2 + 46 * $p / 100), $s), array_map(fn ($s) => (string) $s['id'], $scenes), LocalVoice::languageFor($config));
 
         $cinematic3d = self::isCinematic3d($config);
         $manifestScenes = [];

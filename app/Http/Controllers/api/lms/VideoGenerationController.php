@@ -48,7 +48,7 @@ class VideoGenerationController extends Controller
         $projects = VideoProject::where('sub_institute_id', $tenant)->where('chapter_id', (int) $data['chapter_id'])
             ->orderByDesc('version_number')->limit(30)->get()->map->toSummary()->all();
 
-        return response()->json(['status_code' => 1, 'data' => $projects, 'render_available' => app(EngineReadiness::class)->ok() && app(\App\Services\VideoGeneration\StorageReadiness::class)->ok(), 'storage_problems' => app(\App\Services\VideoGeneration\StorageReadiness::class)->check()['problems'], 'cinematic_3d_enabled' => (bool) config('video_generation.cinematic_3d.enabled'),'render_problems' => array_values(array_merge(app(\App\Services\VideoGeneration\StorageReadiness::class)->check()['problems'], app(EngineReadiness::class)->check()['problems'])), 'key_configured' => PlanCompleter::configured($tenant), 'plan_key_name' => PlanCompleter::keyName(), 'voices' => array_map(fn ($v) => $v['label'], (array) config('video_generation.voice.voices')), 'voice_engine_ready' => (bool) (app(EngineReadiness::class)->check()['voice']['ok'] ?? false)]);
+        return response()->json(['status_code' => 1, 'data' => $projects, 'render_available' => app(EngineReadiness::class)->ok() && app(\App\Services\VideoGeneration\StorageReadiness::class)->ok(), 'storage_problems' => app(\App\Services\VideoGeneration\StorageReadiness::class)->check()['problems'], 'cinematic_3d_enabled' => (bool) config('video_generation.cinematic_3d.enabled'),'render_problems' => array_values(array_merge(app(\App\Services\VideoGeneration\StorageReadiness::class)->check()['problems'], app(EngineReadiness::class)->check()['problems'])), 'key_configured' => PlanCompleter::configured($tenant), 'plan_key_name' => PlanCompleter::keyName(), 'voices' => array_map(fn ($v) => $v['label'], (new \App\Services\VideoGeneration\LocalVoice())->voices()), 'voice_engine_ready' => (bool) (app(EngineReadiness::class)->check()['voice']['ok'] ?? false)]);
     }
 
     /** GET lms/video-generation/projects/{id} - the project with its plan (and, when a video exists, signed links to play it). */
@@ -491,10 +491,10 @@ class VideoGenerationController extends Controller
         return [
             'config' => 'required|array',
             'config.videoType' => ['required', Rule::in(['full_chapter', 'concept_deep_dive', 'quick_revision'])],
-            'config.language' => ['required', Rule::in(['en-IN'])],
+            'config.language' => ['required', Rule::in(\App\Services\VideoGeneration\LocalVoice::supportedLanguages())],
             'config.durationMode' => ['required', Rule::in(['auto', 'concise', 'standard', 'detailed'])],
             'config.visualStyle' => ['required', Rule::in($this->visualStyles())],
-            'config.voice' => ['required', Rule::in(['en-IN-female', 'en-IN-male'])],
+            'config.voice' => ['required', Rule::in(array_keys((new \App\Services\VideoGeneration\LocalVoice())->voices()))],
             'config.narrationTone' => ['required', Rule::in(['dynamic', 'calm_clear', 'storytelling'])],
             'config.subtitlesEnabled' => 'required|boolean',
             'config.realLifeExamplesEnabled' => 'required|boolean',

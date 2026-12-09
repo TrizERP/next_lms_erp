@@ -17,6 +17,8 @@ final class PlanCompleter
     public static function make(int|string|null $subInstituteId): Completer
     {
         $client = self::client($subInstituteId);
+        // Never send a stored key that could not be decrypted (ciphertext) to Google; the local development key has no such problem.
+        VideoGeminiKey::assertUsable($client->configurations());
         self::assertAvailableModel($client);
 
         return new AiProviderCompleter(
@@ -38,7 +40,14 @@ final class PlanCompleter
 
     private static function client(int|string|null $subInstituteId): FallbackChainModelClient
     {
-        return app(AiModelClientFactory::class)->for(self::MODULE, $subInstituteId);
+        $factory = app(AiModelClientFactory::class);
+        // Local development only (see VideoGeminiKey): a separate key from this machine's .env replaces the database lookup for video planning.
+        $local = VideoGeminiKey::localConfiguration();
+        if ($local !== null) {
+            return $factory->fromConfiguration($local, $subInstituteId);
+        }
+
+        return $factory->for(self::MODULE, $subInstituteId);
     }
 
     private static function assertAvailableModel(FallbackChainModelClient $client): void
@@ -115,6 +124,10 @@ final class PlanCompleter
         }
 
         if ($invalidKey) {
+            if (VideoGeminiKey::local() !== null) {
+                throw new RuntimeException('Google rejected the local development Gemini key (VIDEO_LOCAL_GEMINI_API_KEY). Check it with: php artisan video:gemini-check');
+            }
+
             throw new RuntimeException('Google rejected the Gemini API key configured for Video Generation. Update the key in AI & Intelligence → AI Providers.');
         }
 
