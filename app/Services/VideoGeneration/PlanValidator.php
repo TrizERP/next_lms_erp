@@ -16,6 +16,10 @@ namespace App\Services\VideoGeneration;
  *   unsupported_visual                    the template is valid but the video engine cannot draw it: rendering is blocked
  *   timing                                a scene with no or far too much narration
  *   long_question                         a question too long to follow when spoken (warning)
+ *   missing_outcome                       a required learning outcome that no scene is mapped to (error)
+ *   math_error / too_many_scenes          a wrong written calculation; more scenes than the limit (errors)
+ *   knowledge_check                       the number or the build of the knowledge checks (warnings; an answer index outside the options is an error)
+ *   bad_item / item_order                 animation steps that name list items that do not exist or reveal a sequence out of order (warnings)
  *
  * severity: error = must be fixed before approval (the generator repairs these), warning = shown to the teacher, info = report only.
  */
@@ -99,11 +103,20 @@ class PlanValidator
                 $add('missing_concept', 'error', null, 'The concept "' . $c['name'] . '" is not taught in any scene.', ['concept_id' => $c['id']]);
             }
         }
+        // Only outcomes that belong to THIS chapter are mandatory; "uncertain" ones are reported for review and never block; others are not this chapter's.
         $missingOutcomes = [];
+        $review = [];
         foreach ($brief['outcomes'] as $o) {
+            $relevance = (string) ($o['relevance'] ?? 'relevant');
+            if ($relevance === 'uncertain') {
+                $review[] = ['code' => $o['code'], 'text' => mb_substr((string) ($o['text'] ?? ''), 0, 200), 'mapped' => isset($outcomesCovered[$o['code']]), 'score' => $o['score'] ?? null];
+            }
+            if ($relevance !== 'relevant') {
+                continue;
+            }
             if (!isset($outcomesCovered[$o['code']])) {
                 $missingOutcomes[] = $o['code'];
-                $add('missing_outcome', 'warning', null, 'Learning outcome ' . $o['code'] . ' is not mapped to any scene.', ['outcome' => $o['code']]);
+                $add('missing_outcome', 'error', null, 'Learning outcome ' . $o['code'] . ' ("' . mb_substr((string) ($o['text'] ?? ''), 0, 160) . '") is not mapped to any scene. Map it to the scene that teaches it.', ['outcome' => $o['code']]);
             }
         }
         foreach ($scenes as $s) {
@@ -131,7 +144,7 @@ class PlanValidator
                 $add('ungrounded_scene', 'error', $s['id'], 'Scene ' . $s['id'] . ' has no textbook sentence behind it.');
             }
             foreach ($this->numbers($s['narration'] ?? '') as $n) {
-                if (!preg_match('/(?<![0-9.])' . preg_quote($n, '/') . '(?![0-9])/', $brief['textbook'] . ' ' . $brief['evidence_text'])) {
+                if (!preg_match('/(?<![0-9.])' . preg_quote($n, '/') . '(?![0-9])/', $brief['textbook'] . ' ' . $brief['evidence_text']) && !$this->illustrative((string) ($s['narration'] ?? ''), $n)) {
                     $add('unsupported_number', 'warning', $s['id'], 'Scene ' . $s['id'] . ' says the number ' . $n . ', which is not in the textbook text.', ['number' => $n]);
                 }
             }
@@ -159,6 +172,22 @@ class PlanValidator
             $maxSeen = max($maxSeen, max($idxs));
         }
 
+        // --- knowledge checks -----------------------------------------------------------------------------------------------
+        $checkAt = [];
+        foreach ($scenes as $i => $s) {
+            if (($s['visual']['template'] ?? '') === 'knowledge_check') {
+                $checkAt[] = $i;
+            }
+        }
+        if (isset($brief['expected_checks']) && abs(count($checkAt) - (int) $brief['expected_checks']) > 1) {
+            $add('knowledge_check', 'warning', null, 'The plan has ' . count($checkAt) . ' knowledge checks; about ' . (int) $brief['expected_checks'] . ' suit this chapter and video.');
+        }
+        foreach ($checkAt as $k => $i) {
+            if ($i === 0 || $i === count($scenes) - 1 || ($k > 0 && $checkAt[$k - 1] === $i - 1)) {
+                $add('knowledge_check', 'warning', $scenes[$i]['id'], 'The knowledge check in scene ' . $scenes[$i]['id'] . ' is first, last or right next to another one; place it after a topic cluster.');
+            }
+        }
+
         // --- reading level and timing ---------------------------------------------------------------------------------------
         $limit = (int) $brief['level']['avg_sentence_words'];
         $totalSeconds = 0.0;
@@ -170,8 +199,14 @@ class PlanValidator
                 $add('timing', 'error', $s['id'], 'Scene ' . $s['id'] . ' has too little narration.');
                 continue;
             }
-            if ($words > 190) {
-                $add('timing', 'warning', $s['id'], 'Scene ' . $s['id'] . ' is long (' . $words . ' words). Consider splitting it.');
+            // The limit follows what the scene teaches (its narration budget); a plan from before budgets existed keeps the old 190.
+            $budget = (array) ($s['narration_budget'] ?? []);
+            $maxWords = (int) ($budget['max_words'] ?? 190);
+            if ($words > $maxWords) {
+                $add('timing', 'warning', $s['id'], 'Scene ' . $s['id'] . ' is long (' . $words . ' words; about ' . $maxWords . ' suit what it teaches). Consider splitting it.');
+            }
+            if (isset($budget['max_sentences']) && count($sentences) > (int) $budget['max_sentences'] + 2) {
+                $add('timing', 'warning', $s['id'], 'Scene ' . $s['id'] . ' has ' . count($sentences) . ' sentences; its budget is ' . $budget['min_sentences'] . ' to ' . $budget['max_sentences'] . '.');
             }
             foreach (NarrationSplitter::longQuestions((string) ($s['narration'] ?? '')) as $q) {
                 $add('long_question', 'warning', $s['id'], 'Scene ' . $s['id'] . ' has a long question that is hard to follow when spoken: "' . mb_substr($q, 0, 80) . '...". Split it into shorter questions.');
@@ -180,6 +215,15 @@ class PlanValidator
             if ($avg > $limit + 2) {
                 $add('reading_level', 'warning', $s['id'], 'Scene ' . $s['id'] . ' averages ' . round($avg) . ' words a sentence; about ' . $limit . ' suits standard ' . $brief['grade'] . '.', ['average' => round($avg, 1)]);
             }
+        }
+
+        // --- scene limit and calculations -----------------------------------------------------------------------------------
+        $maxScenes = (int) config('video_generation.max_scenes', 40);
+        if (count($scenes) > $maxScenes) {
+            $add('too_many_scenes', 'error', null, 'The plan has ' . count($scenes) . ' scenes but the limit is ' . $maxScenes . '. Nothing was dropped: raise the scene limit (video_generation.max_scenes) or split the chapter into two videos.');
+        }
+        foreach ($this->mathIssues($scenes) as $i) {
+            $issues[] = $i;
         }
 
         // --- visual plan and renderer ---------------------------------------------------------------------------------------
@@ -195,9 +239,11 @@ class PlanValidator
             'concepts_total' => count($brief['concepts']),
             'concepts_covered' => count($brief['concepts']) - count($missingConcepts),
             'missing_concepts' => $missingConcepts,
-            'outcomes_total' => count($brief['outcomes']),
-            'outcomes_covered' => count($brief['outcomes']) - count($missingOutcomes),
+            'outcomes_total' => count(array_filter($brief['outcomes'], fn ($o) => ($o['relevance'] ?? 'relevant') === 'relevant')),
+            'outcomes_covered' => count(array_filter($brief['outcomes'], fn ($o) => ($o['relevance'] ?? 'relevant') === 'relevant')) - count($missingOutcomes),
             'missing_outcomes' => $missingOutcomes,
+            'outcomes_review' => $review,
+            'outcomes_other_chapters' => count(array_filter($brief['outcomes'], fn ($o) => ($o['relevance'] ?? 'relevant') === 'other')),
             'duplicate_pairs' => $dupPairs,
             'duplicate_concepts' => count(array_filter($taughtIn, fn ($ids) => count($ids) > 1)),
             'ungrounded_scenes' => $ungrounded,
@@ -224,8 +270,6 @@ class PlanValidator
         $templates = (array) config('video_visuals.templates');
         $issues = [];
         $unsupported = [];
-        $prev = null;
-        $run = 0;
         $add = function (string $code, string $severity, ?string $scene, string $message, array $extra = []) use (&$issues) {
             $issues[] = ['code' => $code, 'severity' => $severity, 'scene' => $scene, 'message' => $message] + $extra;
         };
@@ -240,8 +284,9 @@ class PlanValidator
             }
             $count = count(Narration::sentences($s['narration'] ?? ''));
             $beats = (array) ($s['visual']['animation_sequence'] ?? []);
+            // A scene with no animation steps is still drawn (its items are spread over the narration), so it is only a warning.
             if ($beats === []) {
-                $add('no_animation', 'error', $s['id'], 'Scene ' . $s['id'] . ' has no animation sequence.');
+                $add('no_animation', 'warning', $s['id'], 'Scene ' . $s['id'] . ' has no animation steps; its objects will appear evenly spaced instead of at the words that name them.');
             }
             foreach ($beats as $b) {
                 if (!isset($b['at_sentence']) || (int) $b['at_sentence'] < 1 || (int) $b['at_sentence'] > max(1, $count)) {
@@ -252,18 +297,222 @@ class PlanValidator
             if (trim((string) ($s['visual']['description'] ?? '')) === '') {
                 $add('no_animation', 'error', $s['id'], 'Scene ' . $s['id'] . ' has no visual description.');
             }
+            foreach ($this->visualWarnings($s, $t, $beats, $count) as $w) {
+                // A math_model the renderer cannot place draws nothing, so that one blocks; every other quality finding is advice.
+                $add($w[0], $w[0] === 'bad_math_model' ? 'error' : 'warning', $s['id'], $w[1]);
+            }
             if (!($templates[$t]['engine_ready'] ?? false)) {
                 $unsupported[$t] = ($unsupported[$t] ?? 0) + 1;
                 $add('unsupported_visual', 'error', $s['id'], 'Scene ' . $s['id'] . ' uses "' . $t . '", which the video engine cannot draw yet. Rendering is blocked until it is replaced or built.', ['template' => $t]);
             }
-            $run = $t === $prev ? $run + 1 : 1;
-            if ($run === 3) {
-                $add('monotony', 'warning', $s['id'], 'Three scenes in a row use the same visual (' . $t . ').');
-            }
-            $prev = $t;
         }
 
         return ['issues' => $issues, 'unsupported' => $unsupported];
+    }
+
+    /**
+     * Errors that stop a plan from being approved: every error left in the report. Kept in one place so the generator (which stores the
+     * list with the plan) and the approve step agree on what "critical" means.
+     *
+     * @param list<array<string,mixed>> $issues
+     * @return list<array<string,mixed>>
+     */
+    public static function critical(array $issues): array
+    {
+        return array_values(array_filter($issues, fn ($i) => ($i['severity'] ?? '') === 'error'));
+    }
+
+    /**
+     * Arithmetic written out in a scene is recomputed: "12 × 3 = 36" is right, "12 × 3 = 38" is an error the model must fix. A chain such
+     * as "2 + 3 × 4 = 14" is evaluated with the usual order of operations. Only digits are checked (no units, no words), so a sentence
+     * that merely contains numbers and an equals sign is not misread; rounded results are allowed a 1% tolerance.
+     *
+     * @param list<array<string,mixed>> $scenes
+     * @return list<array<string,mixed>>
+     */
+    public function mathIssues(array $scenes): array
+    {
+        $issues = [];
+        foreach ($scenes as $s) {
+            $texts = array_merge([(string) ($s['narration'] ?? '')], array_map('strval', (array) ($s['on_screen_text'] ?? [])), $this->flatStrings((array) ($s['visual']['params'] ?? [])));
+            $seen = [];
+            foreach ($texts as $text) {
+                // Exact arithmetic: integers, decimals, fractions, negatives, percentages, brackets, powers and multi-step chains.
+                foreach (MathExpression::equations($text) as $eq) {
+                    if ($eq['ok'] || isset($seen[$eq['raw']])) {
+                        continue;
+                    }
+                    $seen[$eq['raw']] = true;
+                    $issues[] = ['code' => 'math_error', 'severity' => 'error', 'scene' => $s['id'], 'message' => 'Scene ' . $s['id'] . ' has a wrong calculation: "' . $eq['raw'] . '" (the left side works out to ' . $eq['lhs'] . ' and the right side to ' . $eq['rhs'] . '). Recompute it step by step and correct it everywhere it appears.'];
+                }
+            }
+        }
+
+        return $issues;
+    }
+
+    /** @return list<string> every string value inside nested params */
+    private function flatStrings(array $v): array
+    {
+        $out = [];
+        array_walk_recursive($v, function ($x) use (&$out) {
+            if (is_string($x)) {
+                $out[] = $x;
+            }
+        });
+
+        return $out;
+    }
+
+    /**
+     * Visual quality checks that only ever warn (the engine can still draw the scene): an animation cue that is an instruction instead of
+     * something that appears, cues that do not follow the narration, more items than the engine lays out, a formula whose symbols are not
+     * explained, and diagram labels the narration never says.
+     *
+     * @param array<string,mixed> $s
+     * @param list<array<string,mixed>> $beats
+     * @return list<array{0:string,1:string}>
+     */
+    private function visualWarnings(array $s, string $template, array $beats, int $sentenceCount): array
+    {
+        $out = [];
+        $id = $s['id'];
+        foreach ($beats as $b) {
+            if (preg_match('/^\s*(show|display|present|add)\b|\b(slide|bullet|title card|text appears|on screen text)\b/i', (string) ($b['action'] ?? ''))) {
+                $out[] = ['weak_animation', 'Scene ' . $id . ' has an animation cue that reads like a slide instruction ("' . mb_substr((string) $b['action'], 0, 50) . '"). Name what appears or changes instead.'];
+                break;
+            }
+        }
+        $at = array_values(array_unique(array_map(fn ($b) => (int) ($b['at_sentence'] ?? 0), $beats)));
+        if ($sentenceCount >= 5 && count($at) < (int) ceil($sentenceCount / 3)) {
+            $out[] = ['sparse_animation', 'Scene ' . $id . ' animates only ' . count($at) . ' of its ' . $sentenceCount . ' sentences; the visual would sit still while the narration goes on.'];
+        }
+        $params = (array) ($s['visual']['params'] ?? []);
+        foreach ($params as $name => $v) {
+            $list = is_array($v) && array_is_list($v) ? $v : (is_array($v) && isset($v['items']) ? (array) $v['items'] : null);
+            if ($list !== null && count($list) > 6) {
+                $out[] = ['engine_limits', 'Scene ' . $id . ' has ' . count($list) . ' items in "' . $name . '"; the engine lays out at most 6 clearly.'];
+            }
+        }
+        foreach ($this->flatStrings($params) as $text) {
+            if (mb_strlen($text) > 160) {
+                $out[] = ['engine_limits', 'Scene ' . $id . ' has on-screen text of ' . mb_strlen($text) . ' characters, which will not fit; keep each item short.'];
+                break;
+            }
+        }
+        $onScreen = array_values(array_filter(array_map('strval', (array) ($s['on_screen_text'] ?? []))));
+        if (count($onScreen) > 3) {
+            $out[] = ['on_screen_text', 'Scene ' . $id . ' has ' . count($onScreen) . ' on-screen labels; use at most 3 and only what the picture needs.'];
+        }
+        foreach ($onScreen as $label) {
+            if (Narration::wordCount($label) > 8) {
+                $out[] = ['on_screen_text', 'Scene ' . $id . ' has an on-screen label of more than 8 words ("' . mb_substr($label, 0, 40) . '..."): that is a sentence, not a label.'];
+                break;
+            }
+        }
+        // math_model draws numbers, so every item label must be a plain number or fraction the renderer can place.
+        if ($template === 'math_model') {
+            $kind = (string) ($params['kind'] ?? '');
+            if (!in_array($kind, ['number_line', 'fraction_bar'], true)) {
+                $out[] = ['bad_math_model', 'Scene ' . $id . ' (math_model) needs kind "number_line" or "fraction_bar".'];
+            }
+            foreach ((array) ($params['items'] ?? []) as $it) {
+                $label = is_array($it) ? (string) ($it['label'] ?? '') : (string) $it;
+                $v = MathExpression::evaluate($label);
+                if ($v === null || !preg_match('/^[-+−]?\s*\d+(?:\.\d+)?(?:\s*\/\s*\d+)?$/u', trim($label))) {
+                    $out[] = ['bad_math_model', 'Scene ' . $id . ' has a math_model item "' . mb_substr($label, 0, 30) . '" that is not a plain number or fraction (write -3/4, 0.5 or 2).'];
+                    break;
+                }
+                if ($kind === 'fraction_bar' && ($v[0] < 0 || $v[1] > 12 || $v[0] > 2 * $v[1])) {
+                    $out[] = ['bad_math_model', 'Scene ' . $id . ' draws "' . $label . '" as a fraction bar, which shows positive fractions with a denominator up to 12 and at most two wholes.'];
+                    break;
+                }
+            }
+        }
+        // Beats that name items: they must exist, and a sequence is revealed in its own order.
+        $listName = ((array) config('video_visuals.item_lists'))[$template] ?? null;
+        $listLen = $listName !== null ? count((array) ($params[$listName] ?? [])) : 0;
+        $lastItem = -1;
+        foreach ($beats as $b) {
+            foreach ((array) ($b['items'] ?? []) as $it) {
+                $it = (int) $it;
+                if ($listName === null) {
+                    $out[] = ['bad_item', 'Scene ' . $id . ' (' . $template . ') numbers items in an animation step, but this template has no item list; the numbers are ignored.'];
+                    break 2;
+                }
+                if ($it > $listLen || ($it === 0 && $template !== 'cause_effect')) {
+                    $out[] = ['bad_item', 'Scene ' . $id . ' names item ' . $it . ' but its "' . $listName . '" list has ' . $listLen . ' items.'];
+                    break 2;
+                }
+                if (in_array($template, ['process_flow', 'cycle', 'timeline'], true) && $it < $lastItem) {
+                    $out[] = ['item_order', 'Scene ' . $id . ' reveals step ' . $it . ' after step ' . $lastItem . '; a sequence is revealed in order.'];
+                    break 2;
+                }
+                $lastItem = max($lastItem, $it);
+            }
+        }
+        if ($template === 'knowledge_check') {
+            $options = (array) ($params['options'] ?? []);
+            $reveal = array_values(array_filter($beats, fn ($b) => ($b['reveal'] ?? false) === true));
+            if (isset($params['answer_index']) && ((int) $params['answer_index'] < 0 || (int) $params['answer_index'] >= count($options))) {
+                $out[] = ['bad_answer', 'Scene ' . $id . ' has an answer_index that is not one of its options.'];
+            }
+            if ($reveal === []) {
+                $out[] = ['knowledge_check', 'Scene ' . $id . ' does not mark the sentence that gives the answer ("reveal": true), so the answer is shown at a default time instead of when it is spoken.'];
+            } elseif ($sentenceCount >= 4 && (int) $reveal[0]['at_sentence'] < 3) {
+                $out[] = ['knowledge_check', 'Scene ' . $id . ' reveals the answer at sentence ' . (int) $reveal[0]['at_sentence'] . ', before the learner has heard the options and had time to think.'];
+            }
+            if (trim((string) ($params['explanation'] ?? '')) === '') {
+                $out[] = ['knowledge_check', 'Scene ' . $id . ' has no short explanation of why the answer is correct.'];
+            }
+        } elseif (array_filter($beats, fn ($b) => ($b['reveal'] ?? false) === true)) {
+            $out[] = ['knowledge_check', 'Scene ' . $id . ' marks an answer reveal but is not a knowledge check; it is ignored.'];
+        }
+        $narration = $this->brief->key((string) ($s['narration'] ?? ''));
+        if ($template === 'labeled_diagram') {
+            foreach ((array) ($params['parts'] ?? []) as $p) {
+                $label = $this->brief->key((string) ($p['label'] ?? ''));
+                if ($label !== '' && !str_contains($narration, $label)) {
+                    $out[] = ['unspoken_label', 'Scene ' . $id . ' labels "' . $p['label'] . '" in the diagram but the narration never says it.'];
+                    break;
+                }
+            }
+        }
+        if ($template === 'equation_walkthrough') {
+            $symbols = [];
+            preg_match_all('/(?<![A-Za-z])[A-Za-z](?![A-Za-z])/', (string) ($params['expression'] ?? ''), $sym);
+            foreach (array_unique($sym[0]) as $x) {
+                $symbols[] = $x;
+            }
+            $labels = implode(' ', array_map(fn ($t) => (string) ($t['label'] ?? ''), (array) ($params['terms'] ?? [])));
+            foreach ($symbols as $x) {
+                if (!preg_match('/(?<![A-Za-z])' . preg_quote($x, '/') . '(?![A-Za-z])/', $labels)) {
+                    $out[] = ['formula_terms', 'Scene ' . $id . ' uses the symbol "' . $x . '" in its formula but does not explain it in the terms.'];
+                    break;
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    /** True when every sentence that says $number (or the one before it) introduces it as an example, so it is illustrative and not a textbook fact. */
+    private function illustrative(string $narration, string $number): bool
+    {
+        $marker = '/\b(for example|for instance|suppose|imagine|let us (take|say)|let\'s (take|say)|say we have|sample|consider)\b/i';
+        $sentences = Narration::sentences($narration);
+        $found = false;
+        foreach ($sentences as $i => $sentence) {
+            if (!preg_match('/(?<![0-9.])' . preg_quote($number, '/') . '(?![0-9])/', $sentence)) {
+                continue;
+            }
+            $found = true;
+            if (!preg_match($marker, $sentence) && !($i > 0 && preg_match($marker, $sentences[$i - 1]))) {
+                return false;
+            }
+        }
+
+        return $found;
     }
 
     /** @return list<string> */

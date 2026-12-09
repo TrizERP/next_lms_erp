@@ -1192,6 +1192,12 @@ class PalH5PModelController extends Controller
             'statement' => 'required|array',
         ]);
 
+        // Interactive video results are graded and recorded by the server (H5PInteractiveVideoController::answer/complete).
+        // A browser-supplied success/score/completion for one would let a learner write their own result.
+        if (\App\Services\lms\H5P\InteractiveVideoAssessment::isClientResultForInteractiveVideo((array) $request->input('statement'))) {
+            return response()->json(['success' => false, 'message' => 'Interactive video results are recorded by the server.'], 422);
+        }
+
         $result = $this->pipeline->process(
             (array) $request->input('statement'),
             (int) $request->input('learner_id'),
@@ -1211,8 +1217,17 @@ class PalH5PModelController extends Controller
             'statements' => 'required|array|min:1|max:200',
         ]);
 
-        return $this->ok($this->pipeline->processBatch(
+        // Same rule as the single-statement route: drop client-claimed interactive video results.
+        $statements = array_values(array_filter(
             (array) $request->input('statements'),
+            fn ($statement) => ! \App\Services\lms\H5P\InteractiveVideoAssessment::isClientResultForInteractiveVideo((array) $statement)
+        ));
+        if ($statements === []) {
+            return $this->ok(['processed' => 0, 'failed' => 0, 'errors' => [], 'rejected' => count((array) $request->input('statements'))]);
+        }
+
+        return $this->ok($this->pipeline->processBatch(
+            $statements,
             (int) $request->input('learner_id'),
             $request->filled('session_id') ? (int) $request->input('session_id') : null,
             $this->contextFor($request)
