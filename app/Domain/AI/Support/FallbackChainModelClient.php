@@ -412,7 +412,8 @@ final class FallbackChainModelClient implements ModelClient, SupportsVisionAnaly
     {
         // Logging must never be the reason a real call fails or looks slower than it was.
         try {
-            DB::table('ai_usage_events')->insert([
+            // Empty unless this call came through the Intelligence API gateway (see CallContext).
+            DB::table('ai_usage_events')->insert(\App\Domain\Intelligence\Gateway\CallContext::usageColumns() + [
                 'product' => 'k12',
                 'ai_module' => $this->module,
                 'provider' => $config->provider,

@@ -97,7 +97,9 @@ class SignalStore
         McpRequestContext $context,
         ?string $signalKey = null,
         ?string $minSeverity = null,
-        int $limit = 100
+        int $limit = 100,
+        ?string $subjectEntityKey = null,
+        int|string|null $subjectId = null
     ): array {
         if (! Schema::hasTable('ai_signals')) {
             return [];
@@ -109,6 +111,11 @@ class SignalStore
 
         if ($signalKey !== null) {
             $query->where('signal_key', $signalKey);
+        }
+
+        // Subject ids are only unique within one subject entity, so the two filters always travel together.
+        if ($subjectEntityKey !== null && $subjectId !== null) {
+            $query->where('subject_entity_key', $subjectEntityKey)->where('subject_id', $subjectId);
         }
 
         if ($context->academicYear !== null) {

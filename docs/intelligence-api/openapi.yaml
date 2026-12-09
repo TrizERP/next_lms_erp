@@ -1,0 +1,1064 @@
+openapi: 3.1.0
+info:
+  title: Scholar Suite Intelligence API
+  version: 1.0.0-draft.1
+  summary: One versioned front door to the central intelligence engines.
+  description: |
+    The Intelligence API is the single path K-12, G2G and EB use to reach the recommendation
+    engine, knowledge graph, AI provider and model management, and agent orchestration.
+    Products never call an engine or a model provider directly.
+
+    **Status:** Phase 0 draft. The contract is agreed first; the gateway is built behind it
+    (see `README.md` and `mapping.md` in this folder).
+
+    ## Conventions
+
+    * **Envelope.** Every `POST` carries the request envelope (`tenant_id`, `product`, `module`,
+      `user_context`, `task_type`, `trace_id`) plus an endpoint-specific `input`. `GET` requests
+      have no body: tenant and product come from the token, and `trace_id` from `X-Trace-Id`.
+    * **Tenant comes from the token, never from the body.** `tenant_id` is checked against the
+      scope granted to the token. A value outside that scope is rejected with `403 tenant_mismatch`;
+      it never widens access. For K-12 the tenant is the institute (`sub_institute_id`).
+    * **Response.** `{ success, message, data, errors, trace_id }`. This is the envelope the
+      existing `/api/ai` controllers already return, so current clients need no new shape.
+    * **Sync and async.** Quick calls return `200`. Long work returns `202` with a `job_id`; poll
+      `GET /jobs/{job_id}` or receive a signed webhook. A job is always scoped to the tenant that
+      created it.
+    * **Idempotency.** Send `Idempotency-Key` on any `POST` that can create a job. A repeat with
+      the same key and body returns the original job; the same key with a different body is `409`.
+    * **Versioning.** The major version is in the path. Within `v1` changes are additive only.
+    * **No secrets, no stack traces.** Credentials are never returned. Errors carry a safe message
+      and a stable `code`.
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+
+servers:
+  - url: '{backendOrigin}/api/intelligence/v1'
+    description: Gateway hosted inside the K-12 Laravel application (Option A)
+    variables:
+      backendOrigin:
+        default: https://dev.triz.co.in
+        description: Backend origin. Resolve from configuration; never hardcode in product code.
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Recommend
+    description: Next-best-action and recommendation intelligence.
+  - name: Generate
+    description: Text, questions and summaries, routed through model management.
+  - name: Graph
+    description: Knowledge and context graph queries.
+  - name: Signals
+    description: Opportunity and gap signals.
+  - name: Workflows
+    description: Start orchestrated workflows.
+  - name: Jobs
+    description: Track and control asynchronous work.
+  - name: Models
+    description: Models available to a task and the recommended choice.
+
+paths:
+  /recommend:
+    post:
+      tags: [Recommend]
+      operationId: recommend
+      summary: Get recommendations for a subject
+      description: |
+        Returns the best next action for the `module` named in the envelope. Backed by the same
+        next-best-action resolver the module's own screen uses; the gateway ranks and words nothing.
+        Recommendations that need human approval are returned with `requires_approval: true`
+        and stay in the existing approval queue.
+
+        Live modules: `fees`, `pal`, `exam_assessment`, `curriculum_planning`, `engagement`. Any other
+        module answers 422 and lists these. `task_type` must be `next_best_action`. Each call returns at
+        most one recommendation, because the resolvers rank a single pick; `input.limit` is validated
+        but cannot return more. When there is nothing to recommend the answer is 200 with
+        `result.available: false`, the reason, and an empty list. Student accounts are refused (403).
+
+        Hosts: the G2G gateway answers this endpoint from the recommendations G2G's own engine has already stored
+        and that await a decision (status open or pending), most confident first, up to `input.limit` of them
+        (default 10, at most 50). `module` is informational. `input.subject` and `input.filters` are refused (422):
+        G2G's recommendations belong to the organisation, not to one subject. Each item carries its title as `action`,
+        `priority` (its rank), `confidence`, `status`, `category` and `requires_approval: true`; the description, impact,
+        cost and risk prose are never returned. The service account needs `view` on `/ai/recommendations`, and
+        deciding stays in G2G's existing approval queue.
+      parameters:
+        - $ref: '#/components/parameters/TraceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/RequestEnvelope'
+                - type: object
+                  required: [input]
+                  properties:
+                    input:
+                      $ref: '#/components/schemas/RecommendInput'
+            examples:
+              feesNextAction:
+                summary: Fees next-best-action for one student
+                value:
+                  tenant_id: '41'
+                  product: k12
+                  module: fees
+                  user_context: { user_id: '1207', role: staff, locale: en }
+                  task_type: next_best_action
+                  trace_id: 7f1c2a9e-3b64-4d0f-9a51-0c8d6e2b41aa
+                  input:
+                    subject: { entity: student, id: '88231' }
+                    syear: '2026'
+                    limit: 5
+      responses:
+        '200':
+          description: Recommendations
+          headers:
+            X-Trace-Id: { $ref: '#/components/headers/TraceId' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecommendResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '502': { $ref: '#/components/responses/EngineUnavailable' }
+
+  /generate:
+    post:
+      tags: [Generate]
+      operationId: generate
+      summary: Generate text, questions or summaries
+      description: |
+        Two input modes, chosen by `input.mode`.
+
+        * `template` renders a managed AI template and generates from it. Backed by the
+          generation service and its template, policy and review rules.
+        * `completion` sends chat messages to the providers configured for the module.
+
+        Every call goes through model management, so provider choice, fallback, cost and
+        usage logging happen in one place. Set `options.async` for long generations to receive
+        a job instead of waiting.
+
+        **Availability.** `completion` and `template` are live. `options.async` is in the contract but answers
+        `422 validation_failed` until the job phase ships; `Idempotency-Key` is accepted and ignored until then.
+
+        **Template mode** runs the same governed path as the product's own screens. The school's AI policy is
+        checked (403 with the policy's own message when it blocks), required variables are checked (422, one error
+        per variable), the template's prompt-safety, grounding, output-format and safety rules apply, and a row is
+        written for provenance. Content that fails the output checks is never returned (502). Image templates
+        answer 422 for now. The result carries `output_id` and `needs_review`; recording the human review is not
+        part of this API yet.
+
+        **Routing.** In completion mode the capability is `input.capability` if given, else the one the envelope's
+        `task_type` maps to (the table `GET /models` uses), else `generative_ai`. Template mode takes its capability
+        from the template, so `task_type` does not route it.
+
+        The envelope's `module` is the calling product module (`fees`, `competency`), and lets a module that
+        chose its own model on its own AI Stack get it. The AI capability that picks the providers is
+        `input.capability` and defaults to `generative_ai`.
+      parameters:
+        - $ref: '#/components/parameters/TraceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/RequestEnvelope'
+                - type: object
+                  required: [input]
+                  properties:
+                    input:
+                      $ref: '#/components/schemas/GenerateInput'
+            examples:
+              template:
+                summary: Render a managed template
+                value:
+                  tenant_id: '41'
+                  product: k12
+                  module: exam_assessment
+                  user_context: { user_id: '1207', role: staff, locale: en }
+                  task_type: generate_text
+                  input:
+                    mode: template
+                    template_key: k12.exam_assessment.summary
+                    purpose: Summary of this week's online exam attempts
+                    variables:
+                      page_title: Online exams
+                      records: '8B Fractions test: 31 attempts, average 72%'
+                      record_count: 1
+      responses:
+        '200':
+          description: Generated output
+          headers:
+            X-Trace-Id: { $ref: '#/components/headers/TraceId' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenerateResponse'
+        '202':
+          description: Accepted as a job (`options.async` was true)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobAcceptedResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '502': { $ref: '#/components/responses/EngineUnavailable' }
+
+  /graph/query:
+    post:
+      tags: [Graph]
+      operationId: graphQuery
+      summary: Traverse the knowledge graph from an entity
+      description: |
+        A bounded, read-only traversal that starts at one entity. The caller names an entity,
+        optional relations and a depth. Raw graph-query text is never accepted, and any field not listed
+        is refused. Results are limited to the tenant in the token; every hop is filtered again.
+        Not available to student accounts.
+
+        `data.result` is `{found, start, nodes, edges, truncated}`. A start record that does not exist, or
+        is outside the caller's scope, answers `200` with `found: false` (the two cannot be told apart).
+        Nodes are `{entity, id, label, attributes, via, depth}`; edges are `{from, to, relation}` where `from`
+        and `to` are `entity:id`. Which store (SQL or the graph database) answered is not returned.
+        Some entities are only reachable when the token carries a `client_id`; without it they return nothing.
+      parameters:
+        - $ref: '#/components/parameters/TraceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/RequestEnvelope'
+                - type: object
+                  required: [input]
+                  properties:
+                    input:
+                      $ref: '#/components/schemas/GraphQueryInput'
+      responses:
+        '200':
+          description: Graph traversal result
+          headers:
+            X-Trace-Id: { $ref: '#/components/headers/TraceId' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '502': { $ref: '#/components/responses/EngineUnavailable' }
+
+  /signals:
+    post:
+      tags: [Signals]
+      operationId: signals
+      summary: Query open opportunity and gap signals
+      description: |
+        Lists open signals for the tenant, optionally filtered by signal key, minimum
+        severity and subject. This is a read; it is a `POST` only so the envelope travels in the body.
+        Not available to student accounts: a signal names a person and a risk.
+
+        `data.result` is `{signals, count, has_more}`. A signal is `{id (signal:<n>), signal_key, subject
+        {entity, id, label}, severity, score, confidence, status, detected_at}`. The detector's own
+        `components` and `context` are not returned. Only `open` signals are listed (not `cased` or
+        `resolved`), newest-highest score first. `min_severity` is a floor on the ladder
+        low, moderate, high, critical; any other value is `422` rather than silently meaning "all".
+
+        **Hosts.** The contract is the same on every gateway; what a signal describes depends on the host. The K-12
+        gateway lists the per-subject signals above. The G2G gateway (hosted by the G2G application, Option B) lists its
+        findings about groups of people or records (competency and learning gaps, capability development, attendance,
+        certification expiry and so on): `signal_key` is a detector id such as `cross.learning_capability_gap`, `subject`
+        is `null` (and `input.subject` is `422`), `score` and `confidence` are `null`, and each signal also carries
+        `domain`, `category`, `title`, `what_happened`, `why_it_matters`, `suggested_action`, `confidence_basis`,
+        `evidence` and `coverage`. Its ladder maps `info` to `low` and `attention` to `moderate`. An unknown or
+        unauthorised `signal_key` answers `200` with no signals, never with everything. Which signals a caller sees
+        follows the profile and data scope of the token's service account. Max `limit` is 100 there.
+      parameters:
+        - $ref: '#/components/parameters/TraceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/RequestEnvelope'
+                - type: object
+                  properties:
+                    input:
+                      $ref: '#/components/schemas/SignalsInput'
+      responses:
+        '200':
+          description: Signals
+          headers:
+            X-Trace-Id: { $ref: '#/components/headers/TraceId' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /workflows:
+    post:
+      tags: [Workflows]
+      operationId: startWorkflow
+      summary: Start an orchestrated workflow
+      description: |
+        Starts a named workflow, or hands a free-text goal to the orchestrator, and returns a
+        job. Track it with `GET /jobs/{job_id}`. Not available to student accounts.
+
+        A **named workflow** runs through the same engine as the in-app action, which checks the caller's role
+        and the workflow's entry conditions (`403` with the engine's own reason if either refuses), and runs
+        until it finishes, fails or reaches a human gate. So the job in the `202` may already be `completed`,
+        `failed` or `awaiting_approval`; the call does not return until the workflow has gone as far as it
+        will. A **goal** is queued for the orchestrator's supervisor and answers `queued`; it starts when the
+        supervisor next runs. Give exactly one of `workflow_key` and `goal`. A caller cannot supply a task list.
+
+        Send `Idempotency-Key` so a retry cannot start the work twice.
+      parameters:
+        - $ref: '#/components/parameters/TraceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/RequestEnvelope'
+                - type: object
+                  required: [input]
+                  properties:
+                    input:
+                      $ref: '#/components/schemas/WorkflowInput'
+            examples:
+              competencyGap:
+                summary: G2G competency gap to task
+                value:
+                  tenant_id: '9'
+                  product: g2g
+                  module: competency
+                  user_context: { user_id: '300', role: staff, locale: en }
+                  task_type: close_competency_gap
+                  input:
+                    goal: Create development tasks for the open competency gaps of this employee
+                    subject: { entity: employee, id: '5521' }
+      responses:
+        '202':
+          description: Job accepted
+          headers:
+            X-Trace-Id: { $ref: '#/components/headers/TraceId' }
+            Location:
+              description: URL of the job
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobAcceptedResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '502': { $ref: '#/components/responses/EngineUnavailable' }
+
+  /jobs/{job_id}:
+    get:
+      tags: [Jobs]
+      operationId: getJob
+      summary: Get the status and result of a job
+      description: |
+        Works for every kind of job. A job is visible only to the tenant and product that
+        created it; any other caller, and an id that never existed, gets the same `404`. Not available to
+        student accounts. Any staff user of the tenant may read a job its product created.
+
+        Status comes from the engine each time it is read. Workflow run status maps as: pending is
+        `queued`; running and approved are `running`; awaiting_approval, completed and cancelled map to the
+        same name; failed, timed_out and rejected are `failed`. A job's `result` holds references and a
+        summary, never an engine's step output; its `error` carries only a code and a fixed sentence.
+        `progress.steps_total` is the number of steps in the workflow's definition, and some of them may be
+        skipped by branching.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+        - $ref: '#/components/parameters/TraceIdHeader'
+        - $ref: '#/components/parameters/TenantIdHeader'
+      responses:
+        '200':
+          description: Job
+          headers:
+            X-Trace-Id: { $ref: '#/components/headers/TraceId' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobResponse'
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /jobs/{job_id}/cancel:
+    post:
+      tags: [Jobs]
+      operationId: cancelJob
+      summary: Cancel a queued or running job
+      description: |
+        No request body and no envelope: the token says who and which tenant (a token that lists several
+        tenants names one in `X-Tenant-Id`). Only work that has not started can be cancelled: a workflow waiting
+        on an approval (its pending approval is closed with it), or a goal still in the queue. A workflow that is
+        mid-step, a goal the supervisor has taken, and any finished job answer `409`; they run to their end.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+        - $ref: '#/components/parameters/TraceIdHeader'
+        - $ref: '#/components/parameters/TenantIdHeader'
+      responses:
+        '200':
+          description: Job after the cancel request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobResponse'
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /jobs/{job_id}/approval:
+    post:
+      tags: [Jobs]
+      operationId: decideJobApproval
+      summary: Decide a pending approval on a job
+      description: |
+        Resolves the human gate on a job in `awaiting_approval`. The body is exactly
+        `{approval_id, decision, comment?}`, not the request envelope (a token that lists several tenants names
+        one in `X-Tenant-Id`).
+
+        **Only a signed-in user's token can decide**; a product service token gets `403`, because the decision is
+        audited as a person's. The approval must belong to this job (`404` otherwise). An approval assigned to a
+        person is that person's alone; one for a role is for that role or an administrator; one with neither is
+        open to any staff user of the tenant (`403` otherwise). Repeating a decision already recorded is
+        harmless; the opposite decision, or an expired approval, is `409`. Approving resumes the workflow before
+        the call returns. Rejecting ends the job as `failed` with error code `approval_rejected`; the reviewer's
+        comment is kept in the approval record and is not part of the job.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+        - $ref: '#/components/parameters/TraceIdHeader'
+        - $ref: '#/components/parameters/TenantIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approval_id, decision]
+              additionalProperties: false
+              properties:
+                approval_id: { type: string }
+                decision: { type: string, enum: [approve, reject] }
+                comment: { type: string, maxLength: 1000 }
+      responses:
+        '200':
+          description: Job after the decision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobResponse'
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /models:
+    get:
+      tags: [Models]
+      operationId: listModels
+      summary: List models and the recommended model for a task
+      description: |
+        Models usable by the calling tenant. When `capability` is given, `recommended` names the model the
+        router would pick and the ordered fallbacks, and each model says whether a working credential exists
+        for it. Readiness comes from cached verdicts; this call never asks a provider anything. No credential,
+        key preview or key id is ever returned.
+      parameters:
+        - $ref: '#/components/parameters/TraceIdHeader'
+        - $ref: '#/components/parameters/TenantIdHeader'
+        - name: capability
+          in: query
+          schema: { type: string }
+          description: |
+            An AI capability key (for example `generative_ai`, `recruitment_ai`), as the AI Providers console
+            ranks providers. Restricts the list to models able to serve it, marks each `available`, and fills
+            `recommended`. This is not the calling product module.
+        - name: task_type
+          in: query
+          schema: { type: string }
+          description: |
+            Resolved to a capability through the gateway's task table (`config/intelligence.php`, `task_capabilities`),
+            so `generate_questions` ranks the Assessment AI providers. An explicit `capability` wins when both are
+            sent. A `task_type` the table does not know is a 422 that lists the known ones.
+      responses:
+        '200':
+          description: Models
+          headers:
+            X-Trace-Id: { $ref: '#/components/headers/TraceId' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelsResponse'
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+webhooks:
+  job.updated:
+    post:
+      summary: A job changed status
+      description: |
+        Sent to the webhook endpoint registered for the product (never to a URL taken from a
+        request). The body is signed with HMAC-SHA256 in `X-Intelligence-Signature`, with a
+        timestamp in `X-Intelligence-Timestamp`. Receivers must reject stale timestamps and
+        treat delivery as at-least-once, using `event_id` to de-duplicate.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [event_id, event, occurred_at, trace_id, job]
+              properties:
+                event_id: { type: string }
+                event: { type: string, enum: [job.completed, job.failed, job.awaiting_approval, job.cancelled] }
+                occurred_at: { type: string, format: date-time }
+                trace_id: { type: string }
+                job: { $ref: '#/components/schemas/Job' }
+      responses:
+        '2XX':
+          description: Acknowledged
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Two token types are accepted.
+
+        * **User token.** The existing signed-in user JWT. Used by browser-originated K-12
+          calls. Tenant scope is the user's institute scope.
+        * **Service token.** Issued per product for server-to-server calls. Carries the
+          `product` and the list of tenants the product may act for. Never carries the
+          platform super-admin level, so it cannot select a tenant outside its list.
+
+  parameters:
+    TenantIdHeader:
+      name: X-Tenant-Id
+      in: header
+      required: false
+      schema: { type: string, pattern: '^[1-9][0-9]{0,18}$' }
+      description: |
+        For requests with no body (every GET). Names which tenant to act for when the token covers more than
+        one. Required in that case; optional when the token lists exactly one. It only ever chooses among the
+        tenants the token allows: any other value is `403 tenant_mismatch`.
+    TraceIdHeader:
+      name: X-Trace-Id
+      in: header
+      required: false
+      schema: { type: string, maxLength: 64 }
+      description: |
+        Correlation id. If absent the gateway generates one. `trace_id` in the body, when
+        present, must match. The value is always echoed in the response.
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: { type: string, minLength: 8, maxLength: 128 }
+      description: |
+        Makes a retry of `POST /workflows` safe: 8 to 128 characters of letters, digits, dot, dash, underscore or colon.
+        The key is scoped to the tenant and the product. A retry with the same key and the same request returns the job
+        already started (status `202`, header `Idempotent-Replay: true`) and starts nothing. The same key with a different
+        request is `409 conflict`. A start that was refused (`403`, `422`) does not use the key up. A key is kept for as
+        long as its job is. `POST /generate` accepts the header and ignores it for now.
+    JobId:
+      name: job_id
+      in: path
+      required: true
+      schema: { type: string, pattern: '^job_[a-f0-9]{24}$' }
+
+  headers:
+    TraceId:
+      description: The correlation id of the call.
+      schema: { type: string }
+
+  responses:
+    BadRequest:
+      description: Malformed request (code `invalid_request`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    Unauthenticated:
+      description: Missing, invalid or expired token (code `unauthenticated`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    Forbidden:
+      description: Role or tenant not permitted (codes `forbidden`, `tenant_mismatch`, `product_mismatch`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    NotFound:
+      description: No such resource in the caller's tenant (code `not_found`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    Conflict:
+      description: Idempotency key reused with a different body, or the job is not in a state that allows this (code `conflict`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    ValidationFailed:
+      description: The body failed validation; field errors are in `errors` (code `validation_failed`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    RateLimited:
+      description: Rate limit or tenant quota reached (codes `rate_limited`, `quota_exceeded`)
+      headers:
+        Retry-After:
+          description: Seconds until the call may be retried.
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    EngineUnavailable:
+      description: An engine or model provider could not answer (codes `engine_unavailable`, `provider_unavailable`). Safe to retry with backoff.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  schemas:
+    Product:
+      type: string
+      enum: [k12, g2g, eb]
+      description: Calling product. Must equal the product in a service token.
+
+    UserContext:
+      type: object
+      required: [user_id, role]
+      additionalProperties: false
+      description: The minimum needed to apply role rules and personalise. No names, contact details or other personal data.
+      properties:
+        user_id: { type: string, pattern: '^[A-Za-z0-9_.@:-]{1,64}$', maxLength: 64 }
+        role: { type: string, enum: [student, staff, admin, system] }
+        locale: { type: string, maxLength: 16, description: 'BCP 47 tag, for example en, hi, gu.' }
+        academic_year: { type: string, maxLength: 9 }
+        term_id: { type: string, maxLength: 16 }
+
+    RequestOptions:
+      type: object
+      additionalProperties: false
+      properties:
+        async: { type: boolean, default: false, description: Return a job instead of waiting. Always true for /workflows. }
+        include_sources: { type: boolean, default: true }
+        language: { type: string, maxLength: 16, description: Language of generated text; defaults to user_context.locale. }
+
+    RequestEnvelope:
+      type: object
+      required: [tenant_id, product, module, user_context, task_type]
+      properties:
+        tenant_id:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{1,64}$'
+          maxLength: 64
+          description: Must be within the scope of the token. K-12 uses the institute id.
+        product: { $ref: '#/components/schemas/Product' }
+        module:
+          type: string
+          pattern: '^[a-z0-9_-]{2,64}$'
+          description: Calling module, for example fees, pal, exam_assessment, competency.
+        user_context: { $ref: '#/components/schemas/UserContext' }
+        task_type:
+          type: string
+          pattern: '^[a-z0-9_]{2,64}$'
+          description: What is being asked. Drives model routing and policy.
+        trace_id:
+          type: string
+          maxLength: 64
+          description: Optional on send (the gateway generates one); always present in the response.
+        options: { $ref: '#/components/schemas/RequestOptions' }
+
+    EntityRef:
+      type: object
+      required: [entity, id]
+      additionalProperties: false
+      properties:
+        entity: { type: string, pattern: '^[a-z_]{2,50}$', description: 'Entity key, for example student, employee.' }
+        id: { type: string, maxLength: 64 }
+
+    RecommendInput:
+      type: object
+      additionalProperties: false
+      properties:
+        subject:
+          allOf:
+            - $ref: '#/components/schemas/EntityRef'
+          description: 'Omit to get the best pick across the school. `entity` is `student` for pal, exam_assessment and engagement, `curriculum` for curriculum_planning, and any entity key for fees. `id` must be a positive whole number.'
+        syear: { type: string, maxLength: 20, description: Academic year. Accepted for every module; not needed by next_best_action today. }
+        limit: { type: integer, minimum: 1, maximum: 50, default: 10, description: 'Validated, but at most one recommendation is returned today.' }
+        filters:
+          type: object
+          additionalProperties: false
+          description: 'Narrows a per-subject answer, so it needs `subject`. Only `pal` has filters.'
+          properties:
+            standard_id: { type: integer, minimum: 1, description: 'pal only. With subject_id, lets the engine fall back to a real-time coherence-map suggestion.' }
+            subject_id: { type: integer, minimum: 1, description: 'pal only. A teaching subject, not input.subject.' }
+
+    GenerateInput:
+      oneOf:
+        - $ref: '#/components/schemas/GenerateTemplateInput'
+        - $ref: '#/components/schemas/GenerateCompletionInput'
+      discriminator:
+        propertyName: mode
+        mapping:
+          template: '#/components/schemas/GenerateTemplateInput'
+          completion: '#/components/schemas/GenerateCompletionInput'
+
+    GenerateTemplateInput:
+      type: object
+      required: [mode, template_key, purpose]
+      additionalProperties: false
+      properties:
+        mode: { type: string, const: template }
+        template_key: { type: string, maxLength: 120 }
+        purpose: { type: string, maxLength: 120 }
+        variables: { type: object, additionalProperties: true }
+        subject: { $ref: '#/components/schemas/EntityRef' }
+        case_id: { type: integer, minimum: 1 }
+
+    GenerateCompletionInput:
+      type: object
+      required: [mode, messages]
+      additionalProperties: false
+      properties:
+        mode: { type: string, const: completion }
+        capability:
+          type: string
+          maxLength: 64
+          description: An AI capability key. Defaults to generative_ai. Not the product module.
+        messages:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items:
+            type: object
+            required: [role, content]
+            additionalProperties: false
+            properties:
+              role: { type: string, enum: [system, user, assistant] }
+              content: { type: string, maxLength: 80000 }
+        json: { type: boolean, default: false, description: Ask for a JSON object. }
+        max_tokens: { type: integer, minimum: 16, maximum: 8192 }
+        temperature: { type: number, minimum: 0, maximum: 2 }
+
+    GraphQueryInput:
+      type: object
+      required: [entity, id]
+      additionalProperties: false
+      properties:
+        entity: { type: string, maxLength: 100 }
+        id: { type: string, maxLength: 64 }
+        path:
+          type: array
+          maxItems: 6
+          items: { type: string, maxLength: 100 }
+        relations:
+          type: array
+          maxItems: 6
+          items: { type: string, maxLength: 80 }
+        max_depth: { type: integer, minimum: 1, maximum: 6, default: 2 }
+        limit: { type: integer, minimum: 1, maximum: 200, default: 50 }
+
+    SignalsInput:
+      type: object
+      additionalProperties: false
+      properties:
+        signal_key: { type: string, maxLength: 100 }
+        min_severity: { type: string, enum: [low, moderate, high, critical], description: Signals at this severity or above. }
+        subject: { $ref: '#/components/schemas/EntityRef' }
+        limit: { type: integer, minimum: 1, maximum: 200, default: 50 }
+
+    WorkflowInput:
+      type: object
+      additionalProperties: false
+      description: Give `workflow_key` to run a named workflow, or `goal` to let the orchestrator plan one. Exactly one is required.
+      oneOf:
+        - required: [workflow_key]
+        - required: [goal]
+      properties:
+        workflow_key: { type: string, pattern: '^[a-z0-9_-]{2,100}$' }
+        goal: { type: string, maxLength: 2000 }
+        subject: { $ref: '#/components/schemas/EntityRef' }
+        input: { type: object, additionalProperties: true }
+        max_agents: { type: integer, minimum: 1, maximum: 12 }
+
+    Source:
+      type: object
+      required: [type, ref]
+      additionalProperties: false
+      properties:
+        type: { type: string, enum: [graph_node, graph_path, record, document, rule, signal] }
+        ref: { type: string, description: Stable reference the caller can resolve in its own product. }
+        label: { type: string }
+        score: { type: number, minimum: 0, maximum: 1 }
+
+    ModelUsed:
+      type: object
+      required: [provider, model]
+      additionalProperties: false
+      properties:
+        provider: { type: string }
+        model: { type: string }
+        fallback_used: { type: boolean, description: True if the first-choice provider failed and another answered. }
+
+    Usage:
+      type: object
+      additionalProperties: false
+      properties:
+        input_tokens: { type: integer, minimum: 0 }
+        output_tokens: { type: integer, minimum: 0 }
+        latency_ms: { type: integer, minimum: 0 }
+        estimated_cost_usd: { type: number, minimum: 0 }
+
+    ResultData:
+      type: object
+      required: [result]
+      additionalProperties: false
+      properties:
+        result: { description: 'The answer. Shape depends on the endpoint and task_type.' }
+        confidence:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 1
+          description: Null when the engine gives no confidence.
+        sources:
+          type: array
+          items: { $ref: '#/components/schemas/Source' }
+        model_used:
+          oneOf:
+            - $ref: '#/components/schemas/ModelUsed'
+            - type: 'null'
+          description: Null when no model served the call (graph, rules, signals).
+        usage: { $ref: '#/components/schemas/Usage' }
+        requires_approval:
+          type: boolean
+          default: false
+          description: True when the output must pass a human approval gate before it takes effect.
+
+    ResponseBase:
+      type: object
+      required: [success, message, trace_id]
+      properties:
+        success: { type: boolean }
+        message: { type: string }
+        trace_id: { type: string }
+
+    ResultResponse:
+      allOf:
+        - $ref: '#/components/schemas/ResponseBase'
+        - type: object
+          required: [data]
+          properties:
+            success: { const: true }
+            data: { $ref: '#/components/schemas/ResultData' }
+            errors: { type: 'null' }
+
+    RecommendResponse:
+      allOf:
+        - $ref: '#/components/schemas/ResultResponse'
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                result:
+                  type: object
+                  properties:
+                    available: { type: boolean, description: False when there is nothing to recommend. }
+                    reason: { type: [string, 'null'], description: Why nothing was returned; null when available. }
+                    recommendations:
+                      type: array
+                      items:
+                        type: object
+                        required: [id, action, priority]
+                        properties:
+                          id: { type: string, description: '`recommendation:<id>` or `case:<id>`; the two tables do not share ids.' }
+                          action: { type: string }
+                          rationale: { type: string, description: Not produced by the current engines; absent today. }
+                          priority: { type: integer, minimum: 1 }
+                          confidence: { type: [number, 'null'], minimum: 0, maximum: 1 }
+                          requires_approval: { type: boolean, description: Always false for a case. }
+                          kind: { type: string, enum: [recommendation, case], description: A case is an open case with no governed recommendation yet. }
+                          risk_level: { type: [string, 'null'], description: 'low, medium, high or critical; null for a case.' }
+                          status: { type: [string, 'null'] }
+                          subject: { $ref: '#/components/schemas/EntityRef' }
+
+    GenerateResponse:
+      allOf:
+        - $ref: '#/components/schemas/ResultResponse'
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                result:
+                  type: object
+                  properties:
+                    text: { type: string }
+                    structured: { type: [object, array, 'null'], description: 'Template mode: the output parsed against the template''s schema, when it has one.' }
+                    output_id: { type: string, description: Present for template mode; identifies the stored output for the review step. }
+                    needs_review: { type: boolean, description: True when the template requires a person to review the output before it is used. }
+                    is_generated: { type: boolean, description: Template mode only; always true. Badge the text as AI-generated. }
+
+    JobStatus:
+      type: string
+      enum: [queued, running, awaiting_approval, completed, failed, cancelled]
+
+    Job:
+      type: object
+      required: [job_id, kind, status, created_at, updated_at]
+      additionalProperties: false
+      properties:
+        job_id: { type: string }
+        kind: { type: string, enum: [workflow, generate] }
+        status: { $ref: '#/components/schemas/JobStatus' }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        progress:
+          type: object
+          additionalProperties: false
+          properties:
+            current_step: { type: string }
+            steps_done: { type: integer, minimum: 0 }
+            steps_total: { type: integer, minimum: 0 }
+        awaiting_approval:
+          type: [object, 'null']
+          additionalProperties: false
+          properties:
+            approval_id: { type: string }
+            summary: { type: string }
+            required_role: { type: string }
+        result:
+          oneOf:
+            - $ref: '#/components/schemas/ResultData'
+            - type: 'null'
+          description: Present when status is completed.
+        error:
+          type: [object, 'null']
+          additionalProperties: false
+          description: Present when status is failed. Safe message only.
+          properties:
+            code: { type: string }
+            message: { type: string }
+
+    JobResponse:
+      allOf:
+        - $ref: '#/components/schemas/ResponseBase'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/Job' }
+            errors: { type: 'null' }
+
+    JobAcceptedResponse:
+      allOf:
+        - $ref: '#/components/schemas/JobResponse'
+
+    ModelInfo:
+      type: object
+      required: [provider, model]
+      additionalProperties: false
+      properties:
+        provider: { type: string }
+        model: { type: string }
+        label: { type: string }
+        max_output_tokens: { type: [integer, 'null'], minimum: 1 }
+        input_cost_per_1k_usd: { type: [number, 'null'], minimum: 0, description: Null when the model has not been priced. }
+        output_cost_per_1k_usd: { type: [number, 'null'], minimum: 0 }
+        available:
+          type: boolean
+          description: Present only when `capability` was given. True when the provider holds a working credential for this tenant.
+
+    ModelsResponse:
+      allOf:
+        - $ref: '#/components/schemas/ResponseBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [models]
+              properties:
+                models:
+                  type: array
+                  items: { $ref: '#/components/schemas/ModelInfo' }
+                recommended:
+                  type: [object, 'null']
+                  description: Present when `capability` or a known `task_type` was given.
+                  properties:
+                    primary: { $ref: '#/components/schemas/ModelInfo' }
+                    fallbacks:
+                      type: array
+                      items: { $ref: '#/components/schemas/ModelInfo' }
+                    reason: { type: string }
+                capability:
+                  type: [string, 'null']
+                  description: The AI capability the list was resolved for, from `capability` or from `task_type`; null when neither was sent.
+            errors: { type: 'null' }
+
+    ErrorCode:
+      type: string
+      enum:
+        - invalid_request
+        - unauthenticated
+        - forbidden
+        - tenant_mismatch
+        - product_mismatch
+        - not_found
+        - conflict
+        - validation_failed
+        - rate_limited
+        - quota_exceeded
+        - engine_unavailable
+        - provider_unavailable
+        - internal_error
+
+    ErrorResponse:
+      type: object
+      required: [success, message, code, trace_id]
+      properties:
+        success: { const: false }
+        message: { type: string, description: Safe for display. Never a stack trace or provider message. }
+        code: { $ref: '#/components/schemas/ErrorCode' }
+        data: { type: 'null' }
+        errors:
+          type: [object, 'null']
+          additionalProperties: true
+          description: Field-level validation errors keyed by field name.
+        trace_id: { type: string }

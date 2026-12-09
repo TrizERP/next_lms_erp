@@ -150,7 +150,9 @@ final class UsageTrackingModelClient implements ModelClient
             $tokens = \App\Domain\AI\Orchestration\OrchestrationUsageContext::takeTokens();
             $run = \App\Domain\AI\Orchestration\OrchestrationUsageContext::current();
 
-            DB::table('ai_usage_events')->insert([
+            // Empty unless this call came through the Intelligence API gateway, so outside it the row is exactly what
+            // it always was. Inside it, the row is found by trace id and charged to the calling product.
+            DB::table('ai_usage_events')->insert(\App\Domain\Intelligence\Gateway\CallContext::usageColumns() + [
                 'product' => 'k12',
                 'provider' => class_basename($this->inner),
                 'model' => $modelId,
