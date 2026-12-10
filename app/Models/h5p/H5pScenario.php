@@ -17,6 +17,10 @@ class H5pScenario extends Model
 
     public function points()
     {
-        return $this->hasMany(H5pScenarioPoint::class, 'scenario_id');
+        $relation = $this->hasMany(H5pScenarioPoint::class, 'scenario_id');
+
+        // sort_order is 0 for every legacy row, so legacy scenarios keep their id order. Not referenced until the
+        // migration has been applied: this model is read by screens that must work before then.
+        return \App\Services\lms\H5P\ScenarioSchema::ready() ? $relation->orderBy('sort_order')->orderBy('id') : $relation->orderBy('id');
     }
 }

@@ -523,6 +523,16 @@ Route::prefix('h5p')->middleware(['session', 'menu', 'logRoute', 'check_permissi
         ->name('h5p.question_bank');
 
     Route::resource('html_contents',H5PIndexController::class);
+    // Scenario popup hotspots. Literal segments are declared BEFORE the resource so `media` / `ai-draft` are never read
+    // as an id; the {id} ones never compete with the resource's verbs.
+    Route::post('scenario_based/media', [H5PScenarioController::class, 'media'])->name('scenario_based.media');
+    // Billable (one or two model calls): same spend control as the other generators.
+    Route::post('scenario_based/ai-draft', [H5PScenarioController::class, 'aiDraft'])
+        ->middleware('throttle.contentgen:6,10')
+        ->name('scenario_based.ai_draft');
+    Route::post('scenario_based/{id}/progress', [H5PScenarioController::class, 'progress'])->whereNumber('id')->name('scenario_based.progress');
+    Route::post('scenario_based/{id}/answer', [H5PScenarioController::class, 'answer'])->whereNumber('id')->name('scenario_based.answer');
+    Route::post('scenario_based/{id}/complete', [H5PScenarioController::class, 'complete'])->whereNumber('id')->name('scenario_based.complete');
     Route::resource('scenario_based',H5PScenarioController::class);
     Route::resource('h5p_mcq',H5PMCQController::class);
     Route::resource('h5p_interactive_video',H5PInteractiveVideoController::class);
