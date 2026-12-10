@@ -355,6 +355,11 @@ class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisi
     {
         $all = [['api_key' => $primary['api_key'], 'id' => $primary['id'] ?? null]];
 
+        // A local development key (video planning on a developer machine) stands alone: it never rotates to keys read from the database.
+        if ($this->configuration?->source === 'local_development_key') {
+            return $all;
+        }
+
         try {
             $extra = app(ProviderKeyResolver::class)->resolveAll(
                 (string) config('ai.provider.gemini.api_type', 'gemini'),
@@ -367,6 +372,10 @@ class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisi
 
         $seen = [$primary['api_key'] => true];
         foreach ($extra as $k) {
+            // Video planning never rotates to a stored key that could not be decrypted: ciphertext is not a key and must not be sent to Google.
+            if ($this->configuration?->module === 'video_generation' && str_starts_with(ltrim((string) $k['api_key']), 'enc:')) {
+                continue;
+            }
             if (! isset($seen[$k['api_key']])) {
                 $seen[$k['api_key']] = true;
                 $all[] = ['api_key' => $k['api_key'], 'id' => $k['id'] ?? null];
