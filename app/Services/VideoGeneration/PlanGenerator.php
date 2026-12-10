@@ -37,8 +37,12 @@ class PlanGenerator
         private readonly SourceLoader $loader,
         private readonly ChapterBrief $brief = new ChapterBrief(),
         private readonly PlanValidator $validator = new PlanValidator(),
+        private readonly VisualEngineV2 $v2 = new VisualEngineV2(),
     ) {
     }
+
+    /** Drawing modes of the visual engine v2 for the run in progress; null = the legacy template catalogue. Set by generate() and sample(). */
+    private ?array $v2Modes = null;
 
     /**
      * @param array<string,mixed> $chapter  SourceLoader::chapter()
@@ -49,6 +53,7 @@ class PlanGenerator
     public function generate(array $chapter, array $config, ?callable $progress = null, ?PlanCheckpoint $checkpoint = null): array
     {
         $progress ??= static fn (int $p, string $s) => null;
+        $this->useEngine($config);
         $progress(5, 'Reading the chapter sources');
         $brief = $this->brief->build($chapter, $this->loader->load($chapter));
         if ($brief['concepts'] === [] && trim($brief['textbook']) === '') {
@@ -91,14 +96,14 @@ class PlanGenerator
         }
 
         $history = [];
-        $check = $this->validator->validate($plan, $brief);
+        $check = $this->validator->validate($plan, $brief, $this->v2Modes);
         // A scene with no textbook quote often just needs the sentence it restates: found locally, verbatim, with no model call.
         $ungrounded = array_values(array_unique(array_column(array_filter($check['issues'], fn ($i) => ($i['code'] ?? '') === 'ungrounded_scene'), 'scene')));
         $localGrounded = [];
         if ($ungrounded !== []) {
             [$plan['scenes'], $localGrounded] = LocalGrounding::attach($plan['scenes'], $ungrounded, $brief);
             if ($localGrounded !== []) {
-                $check = $this->validator->validate($plan, $brief);
+                $check = $this->validator->validate($plan, $brief, $this->v2Modes);
             }
         }
         $history[] = ['round' => 0, 'errors' => $check['report']['errors'], 'warnings' => $check['report']['warnings'], 'local_grounded' => count($localGrounded)];
@@ -110,12 +115,12 @@ class PlanGenerator
             $progress(72 + $round * 8, "Checking and fixing the plan (round {$round})");
             $plan = $this->repair($brief, $config, $plan, $errors, 'repair');
             $checkpoint?->save($signature, $outline, $scenes, ['round' => $round, 'scenes' => $plan['scenes']]);
-            $check = $this->validator->validate($plan, $brief);
+            $check = $this->validator->validate($plan, $brief, $this->v2Modes);
             $history[] = ['round' => $round, 'errors' => $check['report']['errors'], 'warnings' => $check['report']['warnings']];
         }
 
         $plan['scenes'] = $this->renumber($plan['scenes']);
-        $check = $this->validator->validate($plan, $brief);
+        $check = $this->validator->validate($plan, $brief, $this->v2Modes);
 
         // Facts: what the narration claims is checked against the textbook itself. A claim the textbook does not support goes back for ONE
         // repair; whatever is still unsupported stays in the report for the teacher.
@@ -128,7 +133,7 @@ class PlanGenerator
             $progress(92, 'Fixing claims the textbook does not support');
             $plan = $this->repair($brief, $config, $plan, $claimIssues, 'claim_repair');
             $plan['scenes'] = $this->renumber($plan['scenes']);
-            $check = $this->validator->validate($plan, $brief);
+            $check = $this->validator->validate($plan, $brief, $this->v2Modes);
             $this->stage('fact_check');
             $verification = $verifier->verify($plan, $brief);
             $history[] = ['round' => 'facts', 'errors' => count($claimIssues), 'warnings' => 0];
@@ -154,6 +159,52 @@ class PlanGenerator
         }
 
         return $this->withTimings($plan);
+    }
+
+    /**
+     * A few explicit scenes of a chapter, written and checked like the real thing (no outline call, no repair rounds): used to produce a short
+     * review sample before a whole chapter is generated. Each outline scene is {title, role, concept_ids, outcome_codes, revisits}.
+     *
+     * @param array<string,mixed> $chapter SourceLoader::chapter()
+     * @param array<string,mixed> $config
+     * @param list<array<string,mixed>> $outlineScenes
+     * @return array{scenes:list<array<string,mixed>>,brief:array<string,mixed>,issues:list<array<string,mixed>>}
+     */
+    public function sample(array $chapter, array $config, array $outlineScenes, string $title = 'Sample'): array
+    {
+        $this->useEngine($config);
+        $brief = $this->brief->build($chapter, $this->loader->load($chapter));
+        $outline = ['title' => $title, 'summary' => '', 'scenes' => array_values(array_map(fn ($s) => $s + ['template' => $this->v2Modes !== null ? VisualEngineV2::TEMPLATE : '', 'outcome_codes' => [], 'concept_ids' => [], 'revisits' => []], $outlineScenes))];
+        $this->stage('author');
+        $plan = ['title' => $title, 'summary' => '', 'scenes' => $this->author($brief, $config, $outline, $outline['scenes'], 0)];
+        // The same checks and corrections a real plan gets (two repair rounds), so the sample shows what the pipeline really produces.
+        $check = $this->validator->validate($plan, $brief, $this->v2Modes);
+        // A scene with no textbook quote usually just needs the sentence it restates: found locally, as in a full plan.
+        $ungrounded = array_values(array_unique(array_column(array_filter($check['issues'], fn ($i) => ($i['code'] ?? '') === 'ungrounded_scene'), 'scene')));
+        if ($ungrounded !== []) {
+            [$plan['scenes']] = LocalGrounding::attach($plan['scenes'], $ungrounded, $brief);
+            $check = $this->validator->validate($plan, $brief, $this->v2Modes);
+        }
+        for ($round = 1; $round <= self::REPAIR_ROUNDS; $round++) {
+            $errors = array_values(array_filter($check['issues'], fn ($i) => $i['severity'] === 'error' && !in_array($i['code'] ?? '', ['missing_concept', 'missing_outcome', 'sequence', 'timing'], true)));
+            if ($errors === []) {
+                break;
+            }
+            $plan = $this->repair($brief, $config, $plan, $errors, 'repair');
+            $check = $this->validator->validate($plan, $brief, $this->v2Modes);
+        }
+        $plan['scenes'] = $this->renumber($plan['scenes']);
+
+        return ['scenes' => $plan['scenes'], 'brief' => $brief, 'issues' => $check['issues']];
+    }
+
+    /** Switches this run to the visual engine v2 when the flag is on and the project's style is a v2 style. Refuses early when the engine is not deployed. */
+    private function useEngine(array $config): void
+    {
+        $this->v2Modes = VisualEngineV2::active($config) ? VisualEngineV2::modes($config) : null;
+        if ($this->v2Modes !== null && !$this->v2->available()) {
+            throw new RuntimeException('The visual engine v2 is enabled but its planner files are not deployed on this server.');
+        }
     }
 
     /**
@@ -217,6 +268,9 @@ class PlanGenerator
             'cinematic_3d_experimental' => 'Direct an immersive 3D educational film with a cartoon-style guide teacher: every scene needs a concrete action tied to its narration (objects moving, splitting, combining, being measured or compared), cause-and-effect arrows, analogies for abstract ideas, and sentence-timed animation cues. Use only chapter-supported facts and examples.',
             'cinematic_video_explanation' => 'Direct an immersive educational film, not a slide deck: use realistic chapter-specific environments, smooth camera moves, dynamic motivated lighting, layered depth, and meaningful transitions that connect ideas. Use concept-specific 2D/3D animation and accurate scientific simulations when supported by the chapter. Each scene must visibly explain its narration; put drawable objects and actions in the selected template params and sentence-timed animation cues.',
         ][$config['visualStyle'] ?? 'animated_visual_explanation'] ?? '';
+        if ($this->v2Modes !== null) {
+            $visual = 'You direct each scene as a teacher at a board with animated pictures: you are given a catalogue of visual components (maths models, number lines and worked steps; board writing; diagrams; 3D solids). Compose every scene from them so the picture is BUILT on the words as they are spoken, one idea at a time, never everything at once. Choose a component by what the idea needs, never by habit, and mix whiteboard, 2D and' . (in_array('3d', $this->v2Modes, true) ? ' 3D' : ' (no 3D in this style)') . ' inside one scene where it helps.';
+        }
         $cinematicGrounding = $cinematic
             ? 'For this style, use only this selected chapter’s Curriculum, Textbook, Concept Intelligence evidence, and Learning Objectives. Teacher notes and everyday examples may guide emphasis but must not add unsupported facts. Keep narration simple, age-appropriate, and natural when spoken.'
             : '';
@@ -225,14 +279,20 @@ class PlanGenerator
             . "Voice & persona: {$tone}. Reading level: {$brief['level']['style']} Target about {$brief['level']['avg_sentence_words']} words per sentence — crisp, natural spoken English. "
             . 'TEACH, DO NOT RECITE DEFINITIONS: Never sound like a textbook summary or encyclopedia. Never say stiff phrases like "an account of the methods used to find truth" or "a compact statement". First spark curiosity with a concrete question or scene, explain the intuition in simple words, walk through a real example or actual sample calculation step by step, and then name the scientific rule or term clearly. '
             . "{$examples} {$visual} {$cinematicGrounding} "
+            . ($this->v2Modes !== null ? 'MATHS (this overrides the spoken-formatting rule for numbers): write every number, fraction and operation in narration with digits and symbols exactly as a student writes it ("3/4 + 1/2 = 5/4", "-5/7", "2 × 3", "(-2/3) × (9/4)"); a speech layer reads them aloud as words, so never spell maths out in words and never add pronunciation hints. Every number shown on screen is checked by exact arithmetic and a wrong one blocks the video, so work each calculation out carefully. ' : '')
             . 'Grounding: Base every scientific definition, story, and fact on the provided textbook passages and concepts — never invent fake textbook facts. When walking through an estimation or formula, use concrete sample numbers explicitly (say "For example, imagine four people..."), and explain every name/label that appears on screen aloud in the narration. '
             . 'Spoken formatting: Narration is read aloud by TTS — NO markdown, NO bullets, NO bracketed stage notes. Write units and symbols as spoken words in narration ("five milligrams", "twenty-five kilograms", "two thousand kilocalories", "metres per second", "capital F equals m times a") while keeping clean symbols ("5 mg", "25 kg", "F = m × a") inside visual params and on_screen_text. '
             . 'Ask one short engaging question at a time (under 14 words) and never join two questions with "or" or "and". '
             . 'Reply with one JSON object only, no prose, no code fences.';
     }
 
-    private function catalogue(): string
+    private function catalogue(array $config = [], bool $brief = false): string
     {
+        if ($this->v2Modes !== null) {
+            $d = $this->v2->digest($config, $brief);
+
+            return $d['text'] . "\n### Layout presets and their regions (a panel's \"region\" must be one of these)\n" . $d['layouts'];
+        }
         $lines = [];
         foreach ((array) config('video_visuals.templates') as $name => $t) {
             $shape = [];
@@ -263,6 +323,9 @@ class PlanGenerator
     /** @return array{title:string,summary:string,scenes:list<array<string,mixed>>} */
     private function outline(array $brief, array $config): array
     {
+        if ($this->v2Modes !== null) {
+            return $this->outlineV2($brief, $config);
+        }
         $range = $this->sceneRange($brief, $config);
         $kind = ['full_chapter' => 'a full chapter explanation', 'concept_deep_dive' => 'a deep-dive that explains each concept slowly with a worked example', 'quick_revision' => 'a quick revision of definitions, key points and common mistakes'][$config['videoType'] ?? 'full_chapter'] ?? 'a chapter explanation';
         $cinematicDirection = self::isCinematicStyle($config)
@@ -277,7 +340,7 @@ class PlanGenerator
             . "Concepts, IN THE TEXTBOOK'S TEACHING ORDER (one per line):\n" . $this->conceptLines($brief) . "\n"
             . ($outcomes ? "Curriculum learning outcomes ({$brief['curriculum']['name']}):\n" . implode("\n", $outcomes) . "\n" : '')
             . ($notes !== '' ? "Teacher guidance (follow it): {$notes}\n" : '')
-            . "Visual templates you may choose from:\n" . $this->catalogue() . "\n\n"
+            . "Visual templates you may choose from:\n" . $this->catalogue($config) . "\n\n"
             . $cinematicDirection
             . "Group the concepts into scenes. RULES:\n"
             . "- Keep the textbook order. Group closely linked concepts that share the same textbook example or idea into ONE clear scene (1 to 3 concepts per scene, about {$range['per_scene']} on average) so the flow feels unified — never split one simple example into 3 tiny scenes, and never cram unrelated topics together.\n"
@@ -312,8 +375,92 @@ class PlanGenerator
         return ['title' => mb_substr(trim((string) ($out['title'] ?? '')) ?: $brief['chapter'], 0, 200), 'summary' => mb_substr(trim((string) ($out['summary'] ?? '')), 0, 400), 'scenes' => array_slice($scenes, 0, (int) config('video_generation.max_scenes', 40))];
     }
 
+    /** @return array{title:string,summary:string,scenes:list<array<string,mixed>>} */
+    private function outlineV2(array $brief, array $config): array
+    {
+        $range = $this->sceneRange($brief, $config);
+        $kind = ['full_chapter' => 'a full chapter explanation', 'concept_deep_dive' => 'a deep-dive that explains each concept slowly with a worked example', 'quick_revision' => 'a quick revision of definitions, key points and common mistakes'][$config['videoType'] ?? 'full_chapter'] ?? 'a chapter explanation';
+        $notes = trim((string) ($config['teacherNotes'] ?? ''));
+        $outcomes = array_map(fn ($o) => $o['code'] . ': ' . $o['text'], $brief['outcomes']);
+        $solved = (bool) ($config['solvedExamplesEnabled'] ?? true);
+        $practice = (bool) ($config['practiceQuestionsEnabled'] ?? true);
+        $digest = $this->brief->outlineDigest($brief);
+        $prompt = "Plan {$kind} of the chapter \"{$brief['chapter']}\" ({$brief['subject']}, standard {$brief['grade']}).\n"
+            . ($digest !== '' ? "Textbook chapter highlights & real examples (use this narrative arc):\n{$digest}\n\n" : '')
+            . "Concepts, IN THE TEXTBOOK'S TEACHING ORDER (one per line):\n" . $this->conceptLines($brief) . "\n"
+            . ($outcomes ? "Curriculum learning outcomes ({$brief['curriculum']['name']}):\n" . implode("\n", $outcomes) . "\n" : '')
+            . ($notes !== '' ? "Teacher guidance (follow it): {$notes}\n" : '')
+            . "Every scene has a ROLE: hook (a curiosity opener from everyday life), teach (introduces and explains concepts with one drawn example), worked_example (one complete solved example, step by step), practice (a question the viewer tries before the answer is revealed), recap (a closing summary).\n"
+            . "RULES:\n"
+            . "- Keep the textbook order. Group closely linked concepts that share the same example into ONE teach scene (1 to 3 concepts per scene, about {$range['per_scene']} on average); never split one simple example into tiny scenes and never cram unrelated topics together.\n"
+            . "- Every concept id appears in exactly ONE teach scene, in \"concept_ids\". Aim for roughly {$range['min']} to {$range['max']} teach scenes; hook, worked_example, practice and recap scenes are extra.\n"
+            . "- Scene 1 MUST be the hook (no concept ids). The final scene MUST be the recap.\n"
+            . ($solved ? "- After each major topic cluster add a worked_example scene that solves a textbook example (or one in the textbook's style) completely. Its concept ids go in \"revisits\", NEVER in \"concept_ids\".\n" : "- Do NOT add worked_example scenes (solved examples are switched off); teach scenes still work their own example through.\n")
+            . ($practice ? "- After the worked example add a practice scene with a question on the same idea (\"revisits\" lists its concept ids, never \"concept_ids\"). Roughly one practice scene for every two or three teach scenes.\n" : "- Do NOT add practice scenes (practice questions are switched off).\n")
+            . "- Map each scene to the curriculum outcome codes it helps achieve, using ONLY the codes listed above exactly as written; every outcome code must be mapped to at least one scene.\n"
+            . "- Do not choose visuals here; they are composed when each scene is written.\n"
+            . 'JSON: {"title":"video title","summary":"one sentence","scenes":[{"title":"short title","role":"hook|teach|worked_example|practice|recap","concept_ids":[numbers],"outcome_codes":["codes"],"revisits":[numbers]}]}';
+
+        $out = $this->ask($this->system($brief, $config), $prompt, 9000);
+        $known = array_column($brief['concepts'], 'id');
+        $roles = ['hook', 'teach', 'worked_example', 'practice', 'recap'];
+        $scenes = [];
+        foreach ((array) ($out['scenes'] ?? []) as $s) {
+            $title = trim((string) ($s['title'] ?? ''));
+            if ($title === '') {
+                continue;
+            }
+            $role = in_array($s['role'] ?? '', $roles, true) ? (string) $s['role'] : 'teach';
+            if (($role === 'worked_example' && !$solved) || ($role === 'practice' && !$practice)) {
+                continue;
+            }
+            $revisits = array_values(array_filter(array_map('intval', (array) ($s['revisits'] ?? [])), fn ($id) => in_array($id, $known, true)));
+            $ids = array_values(array_filter(array_map('intval', (array) ($s['concept_ids'] ?? [])), fn ($id) => in_array($id, $known, true)));
+            if (in_array($role, ['worked_example', 'practice', 'recap', 'hook'], true)) {
+                // These roles revisit; a concept id listed as taught here would count as a second lesson.
+                $revisits = array_values(array_unique(array_merge($revisits, $ids)));
+                $ids = [];
+            }
+            $scenes[] = [
+                'title' => mb_substr($title, 0, 120), 'role' => $role, 'template' => VisualEngineV2::TEMPLATE, 'concept_ids' => $ids, 'revisits' => $revisits,
+                'outcome_codes' => array_values(array_filter(array_map('strval', (array) ($s['outcome_codes'] ?? [])))),
+            ];
+        }
+        if (count($scenes) < 3) {
+            throw new RuntimeException('The model did not return a usable outline.');
+        }
+
+        return ['title' => mb_substr(trim((string) ($out['title'] ?? '')) ?: $brief['chapter'], 0, 200), 'summary' => mb_substr(trim((string) ($out['summary'] ?? '')), 0, 400), 'scenes' => array_slice($scenes, 0, (int) config('video_generation.max_scenes', 40))];
+    }
+
+    /** What the model is told about the visual half of a v2 scene. */
+    private function sceneSpecV2(array $config): string
+    {
+        $max = max(1, (int) config('video_generation.visual_engine_v2.max_panels', 4));
+        $three = in_array('3d', (array) $this->v2Modes, true) ? 'At most ONE panel per scene may be 3D (a component whose modes are only 3d).' : 'This style has NO 3D: use only whiteboard and 2D components.';
+
+        return 'Each scene: {"title":"","role":"the role given for this scene","narration":"4 to 7 natural spoken sentences","source_refs":[{"quote":"a sentence copied EXACTLY from the textbook passages or evidence given"}],'
+            . '"visual":{"template":"scene_v2","description":"one sentence: what the viewer sees and how it builds up","params":{ONE scene object, below}},'
+            . '"on_screen_text":["3 to 5 crisp callouts / key numbers / takeaways, in order with the sentences"],'
+            . '"voice_direction":{"pace":"slow|steady|brisk","tone":"one or two words","emphasis":["words to stress"],"pauses":[{"after_sentence":2,"ms":450}]}}. '
+            . 'The scene object (visual.params) is {"version":2,"layout":{"preset":"full|split|split-wide-left|split-wide-right|stack|board-side|triptych|stage-strip"},"background":"paper|board|plain|dark","panels":[{"id":"p1","component":"a component id from the catalogue","region":"a region of the chosen preset (omit for the only/main one)","params":{that component\'s params EXACTLY as the catalogue gives them},"enter":{"sentence":0},"transition":{"type":"fade"}}]}. '
+            . 'Time references (enter, exit, lines\' "at", cues): ' . str_replace("\n", ' ', $this->v2->digest($config, true)['atHelp']) . ' '
+            . 'RULES FOR THE VISUALS: '
+            . '(1) Sentences are numbered from 0 here. To make something appear when a word is spoken use {"sentence":k,"say":"two or three words copied EXACTLY from sentence k"}; NEVER write {{markers}} or cue ids in the narration. '
+            . "(2) At most {$max} panels per scene. {$three} "
+            . '(3) The first panel may appear at the start; every later panel needs an "enter" on the sentence or spoken word that introduces it, so the picture builds with the voice. Something new must appear on screen at least every 12 seconds of narration. '
+            . '(4) Everything on screen is spoken: each number and expression shown must be said in the narration, and every maths parameter must be exactly right. '
+            . '(5) Roles. hook: a real-life curiosity, 3 or 4 sentences, one striking picture. teach: explain the idea and draw ONE example step by step. worked_example: solve ONE example completely, one step per sentence, with maths.worked_steps (or maths.equation_steps, a fraction or number-line component) ending on the final answer. '
+            . 'practice: state the question in the first sentence or two, then a sentence that says exactly "Pause the video and think about it.", with a voice_direction pause after that sentence of 4000 to 8000 ms; then reveal the solution step by step in the later sentences with the answer last (a worked_steps panel whose lines appear one per sentence). recap: 3 to 5 key points with board.keypoints, one per sentence. '
+            . '(6) hook, practice and recap scenes need no source_refs. '
+            . '(7) Make it cinematic: add one or two camera moves per scene in params.camera, [{"at":{"sentence":k},"focus":"a panel id","zoom":1.15,"ms":900}], to push in on what is being explained, then {"at":{"sentence":j}} with no focus to return to the whole stage. The stage colour is set for you.';
+    }
+
     private function sceneSpec(array $config): string
     {
+        if ($this->v2Modes !== null) {
+            return $this->sceneSpecV2($config);
+        }
         $cinematicSpec = self::isCinematicStyle($config)
             ? ' For this style, every visual description must specify a source-supported environment, camera movement, lighting/depth, and meaningful transitions; encode visible details in the template params and animation actions the renderer can draw.'
             : '';
@@ -345,9 +492,11 @@ class PlanGenerator
         $items = [];
         foreach ($chunk as $i => $s) {
             $n = $offset + $i + 1;
-            $role = $n === 1 ? 'opening' : ($n === $total ? 'closing recap' : 'teaching');
+            $role = $this->v2Modes !== null ? (string) ($s['role'] ?? 'teach') : ($n === 1 ? 'opening' : ($n === $total ? 'closing recap' : 'teaching'));
             $items[] = [
                 'number' => $n, 'role' => $role, 'title' => $s['title'], 'template' => $s['template'],
+                // A short sample can say how its pictures should be mixed; real plans leave the choice to the model.
+                ...(isset($s['direction']) ? ['visual_direction' => (string) $s['direction']] : []),
                 'concepts' => array_map(fn ($id) => $byId[$id], $s['concept_ids']),
                 'revisits' => array_map(fn ($id) => $byId[$id]['name'] ?? $id, $s['revisits']),
                 'outcomes' => array_values(array_filter(array_map(fn ($code) => $this->outcomeText($brief, $code), $s['outcome_codes']))),
@@ -366,7 +515,7 @@ class PlanGenerator
         $prompt = "Video: {$outline['title']}. Full outline (for sequence, so you do not repeat what other scenes teach): " . json_encode(array_column($outline['scenes'], 'title'), JSON_UNESCAPED_UNICODE) . "\n"
             . ($notes !== '' ? "Teacher guidance (follow it): {$notes}\n" : '')
             . ($passages !== '' ? "Actual textbook passages for this section (use its real stories, examples, activities, and exact facts):\n{$passages}\n\n" : '')
-            . "Visual templates:\n" . $this->catalogue() . "\n\n"
+            . ($this->v2Modes !== null ? "Visual components (compose every scene from these only):\n" : "Visual templates:\n") . $this->catalogue($config) . "\n\n"
             . 'Write ONLY these scenes (explain clearly step by step using the textbook passages, concept evidence, examples, and misconceptions): ' . json_encode($items, JSON_UNESCAPED_UNICODE) . "\n"
             . $this->sceneSpec($config) . "\n"
             . 'Return {"scenes":[{"number":1, ...}]} with one object per scene above.';
@@ -435,18 +584,24 @@ class PlanGenerator
         $templates = (array) config('video_visuals.templates');
         $visual = (array) ($raw['visual'] ?? []);
         $template = (string) ($visual['template'] ?? ($outline['template'] ?? ''));
+        $v2 = $this->v2Modes !== null || $template === VisualEngineV2::TEMPLATE;
+        $role = $v2 ? (in_array($raw['role'] ?? ($outline['role'] ?? ''), ['hook', 'teach', 'worked_example', 'practice', 'recap'], true) ? (string) ($raw['role'] ?? $outline['role']) : 'teach') : '';
+        if ($v2) {
+            $template = VisualEngineV2::TEMPLATE;
+        }
         $narration = NarrationSplitter::questions(Narration::clean((string) ($raw['narration'] ?? '')))['text'];
         $narration = $this->speakUnits($narration);
         $sentences = Narration::sentences($narration);
 
         $beats = [];
-        foreach ((array) ($visual['animation_sequence'] ?? []) as $b) {
+        $maxPause = $v2 && $role === 'practice' ? max(1500, (int) config('video_generation.visual_engine_v2.max_think_pause_ms', 9000)) : 1500;
+        foreach ($v2 ? [] : (array) ($visual['animation_sequence'] ?? []) as $b) {
             $beats[] = ['at_sentence' => (int) ($b['at_sentence'] ?? 0), 'action' => mb_substr(trim((string) ($b['action'] ?? '')), 0, 240)];
         }
         $dir = (array) ($raw['voice_direction'] ?? []);
         $pauses = [];
         foreach ((array) ($dir['pauses'] ?? []) as $p) {
-            $pauses[] = ['after_sentence' => (int) ($p['after_sentence'] ?? 0), 'ms' => max(150, min(1500, (int) ($p['ms'] ?? 500)))];
+            $pauses[] = ['after_sentence' => (int) ($p['after_sentence'] ?? 0), 'ms' => max(150, min($maxPause, (int) ($p['ms'] ?? 500)))];
         }
         $refs = [];
         foreach ((array) ($raw['source_refs'] ?? []) as $r) {
@@ -457,6 +612,15 @@ class PlanGenerator
         }
         $onScreen = array_slice(array_values(array_filter(array_map(fn ($x) => mb_substr(trim((string) $x), 0, 80), (array) ($raw['on_screen_text'] ?? [])))), 0, 5);
         $params = $this->coerceParams($template, (array) ($visual['params'] ?? []));
+        if ($v2) {
+            // The model's scene object as written (the engine's validator judges it); only the version is defaulted, and the beats the review screen shows are derived from the panels.
+            $params = (array) ($visual['params'] ?? $visual['scene'] ?? []);
+            $params['version'] = 2;
+            if (in_array((string) config('video_generation.visual_engine_v2.background', ''), ['paper', 'board', 'dark', 'plain'], true)) {
+                $params['background'] = (string) config('video_generation.visual_engine_v2.background');
+            }
+            $beats = self::v2Beats($params, count($sentences));
+        }
 
         $layout = 'bullets';
         $steps = [];
@@ -465,7 +629,7 @@ class PlanGenerator
             $steps = array_values(array_filter(array_map('strval', (array) ($params['steps'] ?? $params['effects'] ?? []))));
         }
 
-        return [
+        return ($v2 ? ['role' => $role] : []) + [
             'id' => $id,
             'title' => mb_substr(trim((string) ($raw['title'] ?? ($outline['title'] ?? ''))) ?: (string) ($outline['title'] ?? $id), 0, 120),
             'concept_ids' => array_values(array_map('intval', (array) ($raw['concept_ids'] ?? ($outline['concept_ids'] ?? [])))),
@@ -486,6 +650,44 @@ class PlanGenerator
             'key_points' => $onScreen,
             'steps' => array_slice($steps, 0, 5),
         ];
+    }
+
+    /**
+     * The animation steps of a v2 scene, derived from when its panels and camera moves enter (a sentence number counted from 1, as the review screen
+     * and the legacy sequence use). A panel with no explicit time appears at the start.
+     *
+     * @param array<string,mixed> $scene
+     * @return list<array{at_sentence:int,action:string}>
+     */
+    public static function v2Beats(array $scene, int $sentences): array
+    {
+        $count = max(1, $sentences);
+        $seen = [];
+        $beats = [];
+        $push = function (int $sentence, string $action) use (&$seen, &$beats, $count): void {
+            $k = max(1, min($count, $sentence));
+            if (!isset($seen[$k . '|' . $action])) {
+                $seen[$k . '|' . $action] = true;
+                $beats[] = ['at_sentence' => $k, 'action' => mb_substr($action, 0, 240)];
+            }
+        };
+        foreach ((array) ($scene['panels'] ?? []) as $p) {
+            $p = (array) $p;
+            $at = (array) ($p['enter'] ?? []);
+            $name = str_replace('_', ' ', (string) preg_replace('/^[a-z0-9]+\./', '', (string) ($p['component'] ?? 'visual')));
+            if ($at === [] || isset($at['sentence'])) {
+                $push(isset($at['sentence']) ? (int) $at['sentence'] + 1 : 1, 'Show the ' . $name);
+            }
+        }
+        foreach ((array) ($scene['camera'] ?? []) as $c) {
+            $at = (array) (((array) $c)['at'] ?? []);
+            if (isset($at['sentence'])) {
+                $push((int) $at['sentence'] + 1, 'Move the camera');
+            }
+        }
+        usort($beats, fn ($a, $b) => $a['at_sentence'] <=> $b['at_sentence']);
+
+        return $beats !== [] ? $beats : [['at_sentence' => 1, 'action' => 'Show the scene']];
     }
 
     /**
@@ -596,7 +798,7 @@ class PlanGenerator
                 . 'Scenes with problems: ' . json_encode(array_map($trim, $affected), JSON_UNESCAPED_UNICODE) . "\n"
                 . ($passages !== '' ? "Actual textbook passages for these concepts:\n{$passages}\n\n" : '')
                 . 'Chapter material for the concepts involved (use its evidence quotes EXACTLY): ' . json_encode(array_values($context), JSON_UNESCAPED_UNICODE) . "\n"
-                . "Visual templates:\n" . $this->catalogue() . "\n"
+                . ($this->v2Modes !== null ? "Visual components (compose every scene from these only):\n" : "Visual templates:\n") . $this->catalogue($config) . "\n"
                 . "How to fix: ONLY fix the scenes in \"Scenes with problems\" (NEVER repeat unchanged scenes in your reply). A duplicate scene or concept is MERGED (keep the clearer scene, fold any unique point into it, put the removed id in \"remove\"); a concept taught nowhere is added to the closest scene or to a new scene placed in textbook order; a scene with no textbook sentence gets a source_refs quote copied exactly from the evidence; wrong visual params are completed; unsupported factual claims are removed or replaced with what the textbook actually says.\n"
                 . 'Reply JSON: {"scenes":[ONLY the modified scenes keeping their "id" and concept_ids/outcome_codes],"remove":["ids to delete"],"add":[{"after":"id it follows","scene":{a complete new scene with a new "id" such as "n1"}}]}. ' . $this->sceneSpec($config);
 
@@ -615,7 +817,12 @@ class PlanGenerator
                 if ($new === []) {
                     continue;
                 }
-                $normalized = $this->normalize($new, [], (string) ($new['id'] ?? 'n' . count($scenes)));
+                // A new scene must not reuse an id a scene already has (the model sometimes copies "s2"); ids are renumbered after the repair rounds.
+                $newId = (string) ($new['id'] ?? '');
+                for ($k = count($scenes) + 1; $newId === '' || in_array($newId, array_column($scenes, 'id'), true); $k++) {
+                    $newId = 'n' . $k;
+                }
+                $normalized = $this->normalize($new, [], $newId);
                 $pos = count($scenes);
                 foreach ($scenes as $k => $s) {
                     if ($s['id'] === ($add['after'] ?? null)) {

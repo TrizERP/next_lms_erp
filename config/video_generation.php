@@ -17,6 +17,26 @@ return [
         'math_speech' => (bool) env('VIDEO_MATH_SPEECH_ENABLED', false),
         // The plan validator checks maths claims in narration and on-screen text with exact arithmetic (edu-core/bin/math-verify.mjs, run with Node).
         'math_verify' => (bool) env('VIDEO_MATH_VERIFY_ENABLED', false),
+        // Universal visual engine v2 (Phase 2): the manifest carries the spoken-token and cue times so scenes can follow the narration word by word.
+        // Scenes only use v2 visuals when the plan asks for the scene_v2 template; this flag does not change any legacy scene.
+        'visual_engine_v2' => (bool) env('VIDEO_VISUAL_ENGINE_V2_ENABLED', false),
+    ],
+
+    // Universal visual engine v2, planner side. A project uses the v2 engine only while features.visual_engine_v2 is on AND its visual style is listed
+    // here: style => the drawing modes its scenes may use. Any other style plans and renders as before.
+    'visual_engine_v2' => [
+        'styles' => [
+            'diagram_whiteboard' => ['whiteboard', '2d'],
+            'hybrid_2d_3d' => ['whiteboard', '2d', '3d'],
+        ],
+        // Panels in one scene: more than this and each panel gets too small to read at 1080p.
+        'max_panels' => (int) env('VIDEO_V2_MAX_PANELS', 4),
+        // Seconds one planner-side engine call (catalogue, check, word binding) may take.
+        'timeout_seconds' => (int) env('VIDEO_V2_TIMEOUT', 60),
+        // Longest thinking pause a practice question may ask for after its question (milliseconds); other scenes keep the usual 1500.
+        'max_think_pause_ms' => (int) env('VIDEO_V2_THINK_PAUSE_MS', 9000),
+        // Stage every v2 scene is drawn on (paper, board, dark, plain). "dark" is the cinematic night stage; empty lets the planner choose per scene.
+        'background' => (string) env('VIDEO_V2_BACKGROUND', 'dark'),
     ],
 
     // Seconds the maths checker (one Node process, batched) may take for one validation pass before the plan is validated without it.

@@ -27,7 +27,30 @@ class VideoRenderer
         private readonly PlanValidator $validator = new PlanValidator(),
         private readonly EngineReadiness $readiness = new EngineReadiness(),
         private readonly CinematicDirector $director = new CinematicDirector(),
+        private readonly VisualEngineV2 $v2 = new VisualEngineV2(),
     ) {
+    }
+
+    /**
+     * Spoken-token and cue times (seconds from the start of the scene audio) for scene_v2 scenes. Empty unless features.visual_engine_v2 is on and the
+     * voice produced a token map, so legacy manifests stay byte-identical.
+     *
+     * @param  array<string, mixed>  $timing
+     * @return array<string, mixed>
+     */
+    public static function visualEngineV2Extras(array $timing): array
+    {
+        if (! config('video_generation.features.visual_engine_v2')) {
+            return [];
+        }
+        $out = [];
+        foreach (['tokens', 'cues'] as $k) {
+            if (isset($timing[$k]) && is_array($timing[$k]) && $timing[$k] !== []) {
+                $out[$k] = $timing[$k];
+            }
+        }
+
+        return $out;
     }
 
     /** The experimental Cinematic 3D style, and only while its flag is on (the API refuses the style otherwise; this is a second guard). */
@@ -161,7 +184,8 @@ class VideoRenderer
         }
 
         // 1. GATE: before any work is done.
-        $gate = $this->validator->visuals($scenes);
+        // Visual engine v2: only a project whose style is a v2 style (with the flag on) may carry scene_v2 scenes; the engine's own validator checks them.
+        $gate = $this->validator->visuals($scenes, VisualEngineV2::active($config) ? VisualEngineV2::modes($config) : null);
         $blocking = array_values(array_filter($gate['issues'], fn ($i) => $i['severity'] === 'error'));
         if ($blocking !== []) {
             throw new RuntimeException('Rendering is blocked: ' . $blocking[0]['message'] . (count($blocking) > 1 ? ' (and ' . (count($blocking) - 1) . ' more)' : ''));
@@ -192,11 +216,20 @@ class VideoRenderer
         foreach ($scenes as $scene) {
             $a = $audio[(string) $scene['id']];
             $frames = (int) ceil($a['seconds'] * $fps);
+            $params = (array) ($scene['visual']['params'] ?? []);
+            $unbound = 0;
+            if (VisualEngineV2::isScene($scene)) {
+                // Planner wrote "on the words 'common denominator'"; the voice now knows when those words are spoken, so pin every cue to its token.
+                $bound = $this->v2->bind((string) $scene['id'], $params, $a['timings']);
+                $params = $bound['scene'];
+                $unbound = count(array_filter($bound['report'], fn ($r) => ($r['resolved'] ?? true) === false));
+            }
             $sentenceFrames = [];
             foreach ($a['timings'] as $t) {
                 $sentenceFrames[] = ['text' => $t['text'], 'startFrame' => (int) round($t['start'] * $fps), 'endFrame' => (int) round($t['end'] * $fps)]
                     // Cinematic 3D places every visual on the spoken word that names it, so it needs the word timings (scene seconds).
-                    + ($cinematic3d ? ['words' => array_map(fn ($w) => ['word' => (string) $w['word'], 'start' => (float) $w['start'], 'end' => (float) $w['end']], $t['words'] ?? [])] : []);
+                    + ($cinematic3d ? ['words' => array_map(fn ($w) => ['word' => (string) $w['word'], 'start' => (float) $w['start'], 'end' => (float) $w['end']], $t['words'] ?? [])] : [])
+                    + self::visualEngineV2Extras($t);
                 $subCues[] = [
                     'text' => $t['text'], 'start' => $cursor + $t['start'], 'end' => $cursor + $t['end'],
                     'words' => array_map(fn ($w) => ['word' => $w['word'], 'start' => $cursor + $w['start'], 'end' => $cursor + $w['end']], $t['words'] ?? []),
@@ -209,11 +242,11 @@ class VideoRenderer
             }
             $manifestScenes[] = [
                 'id' => (string) $scene['id'], 'title' => (string) $scene['title'], 'template' => (string) $scene['visual']['template'],
-                'params' => (object) ($scene['visual']['params'] ?? []), 'onScreenText' => array_values((array) ($scene['on_screen_text'] ?? [])),
+                'params' => (object) $params, 'onScreenText' => array_values((array) ($scene['on_screen_text'] ?? [])),
                 'beats' => $beats, 'sentences' => $sentenceFrames, 'durationInFrames' => $frames, 'audio' => "audio/{$scene['id']}.wav",
                 'concepts' => array_map('strval', (array) ($scene['concept_ids'] ?? [])),
             ] + ($cinematic3d ? ['plan3d' => $scene] : []);
-            $report[] = ['id' => $scene['id'], 'template' => $scene['visual']['template'], 'seconds' => round($a['seconds'], 2), 'sentences' => count($sentenceFrames), 'voice' => $a['cached'] ? 'cached' : 'spoken'];
+            $report[] = ['id' => $scene['id'], 'template' => $scene['visual']['template'], 'seconds' => round($a['seconds'], 2), 'sentences' => count($sentenceFrames), 'voice' => $a['cached'] ? 'cached' : 'spoken'] + ($unbound > 0 ? ['unbound_phrases' => $unbound] : []);
             $cursor += $frames / $fps;
         }
 

@@ -30,16 +30,23 @@ class PlanValidator
     /** @var array<string,list<array{start:int,end:int,source:string,status:string,reason:string}>> scan results by language and text, so repeated validation passes run the checker once */
     private array $mathMemo = [];
 
-    public function __construct(private readonly ChapterBrief $brief = new ChapterBrief(), private readonly ?MathVerifier $math = null)
+    public function __construct(private readonly ChapterBrief $brief = new ChapterBrief(), private readonly ?MathVerifier $math = null, private readonly ?VisualEngineV2 $v2 = null)
     {
+    }
+
+    /** A scene that revisits ground already taught: a legacy recap/practice template, or a v2 scene whose role says so. */
+    private function revisits(array $scene, array $revisiting): bool
+    {
+        return in_array($scene['visual']['template'] ?? '', $revisiting, true) || VisualEngineV2::isRevisiting($scene);
     }
 
     /**
      * @param array<string,mixed> $plan
      * @param array<string,mixed> $brief ChapterBrief::build()
+     * @param list<string>|null $v2Modes drawing modes of the visual engine v2 for this project (VisualEngineV2::modes), null for the legacy catalogue
      * @return array{issues:list<array<string,mixed>>,report:array<string,mixed>}
      */
-    public function validate(array $plan, array $brief): array
+    public function validate(array $plan, array $brief, ?array $v2Modes = null): array
     {
         $scenes = array_values((array) ($plan['scenes'] ?? []));
         $templates = (array) config('video_visuals.templates');
@@ -58,7 +65,7 @@ class PlanValidator
         // --- duplicates -----------------------------------------------------------------------------------------------------
         $taughtIn = [];
         foreach ($scenes as $i => $s) {
-            $isRevisit = in_array($s['visual']['template'] ?? '', $revisiting, true);
+            $isRevisit = $this->revisits($s, $revisiting);
             foreach ((array) ($s['concept_ids'] ?? []) as $cid) {
                 if (!$isRevisit) {
                     $taughtIn[(int) $cid][] = $s['id'];
@@ -73,7 +80,7 @@ class PlanValidator
         $dupPairs = [];
         for ($i = 0; $i < count($scenes); $i++) {
             for ($j = $i + 1; $j < count($scenes); $j++) {
-                if (in_array($scenes[$i]['visual']['template'] ?? '', $revisiting, true) || in_array($scenes[$j]['visual']['template'] ?? '', $revisiting, true)) {
+                if ($this->revisits($scenes[$i], $revisiting) || $this->revisits($scenes[$j], $revisiting)) {
                     continue;
                 }
                 $sim = $this->jaccard($this->contentWords($scenes[$i]['narration'] ?? ''), $this->contentWords($scenes[$j]['narration'] ?? ''));
@@ -124,7 +131,7 @@ class PlanValidator
         // --- grounding and facts --------------------------------------------------------------------------------------------
         $ungrounded = 0;
         foreach ($scenes as $s) {
-            $needsSource = !in_array($s['visual']['template'] ?? '', $revisiting, true) && !empty($s['concept_ids']);
+            $needsSource = !$this->revisits($s, $revisiting) && !empty($s['concept_ids']);
             $good = 0;
             foreach ((array) ($s['source_refs'] ?? []) as $ref) {
                 if ($this->quoteFound((string) ($ref['quote'] ?? ''), $truth)) {
@@ -157,7 +164,7 @@ class PlanValidator
         $maxSeen = -1;
         $outOfOrder = 0;
         foreach ($scenes as $s) {
-            if (in_array($s['visual']['template'] ?? '', $revisiting, true)) {
+            if ($this->revisits($s, $revisiting)) {
                 continue;
             }
             $idxs = array_values(array_filter(array_map(fn ($cid) => $orderOf[(int) $cid] ?? null, (array) ($s['concept_ids'] ?? [])), fn ($x) => $x !== null));
@@ -195,7 +202,7 @@ class PlanValidator
         }
 
         // --- visual plan and renderer ---------------------------------------------------------------------------------------
-        $visual = $this->visuals($scenes);
+        $visual = $this->visuals($scenes, $v2Modes);
         $pending = $visual['unsupported'];
         foreach ($visual['issues'] as $i) {
             $issues[] = $i;
@@ -229,9 +236,10 @@ class PlanValidator
      * it. A template the engine cannot draw is an ERROR, never a quiet downgrade to a plain slide: this is also the gate before any render.
      *
      * @param list<array<string,mixed>> $scenes
+     * @param list<string>|null $v2Modes drawing modes a scene_v2 scene may use (VisualEngineV2::modes); null when the v2 engine is not in play
      * @return array{issues:list<array<string,mixed>>,unsupported:array<string,int>}
      */
-    public function visuals(array $scenes): array
+    public function visuals(array $scenes, ?array $v2Modes = null): array
     {
         $templates = (array) config('video_visuals.templates');
         $issues = [];
@@ -241,8 +249,23 @@ class PlanValidator
         $add = function (string $code, string $severity, ?string $scene, string $message, array $extra = []) use (&$issues) {
             $issues[] = ['code' => $code, 'severity' => $severity, 'scene' => $scene, 'message' => $message] + $extra;
         };
+        $v2Active = $v2Modes !== null && VisualEngineV2::enabled();
+        if ($v2Active) {
+            // One engine call checks every v2 scene against the engine's own validator (components, params, time references, layout).
+            $issues = array_merge($issues, ($this->v2 ?? new VisualEngineV2())->check($scenes, $v2Modes));
+        }
         foreach ($scenes as $s) {
             $t = (string) ($s['visual']['template'] ?? '');
+            if ($t === VisualEngineV2::TEMPLATE) {
+                if (!$v2Active) {
+                    $add('bad_template', 'error', $s['id'], 'Scene ' . $s['id'] . ' uses the new visual engine, which is not enabled for this project.');
+                } elseif (trim((string) ($s['visual']['description'] ?? '')) === '') {
+                    $add('no_animation', 'error', $s['id'], 'Scene ' . $s['id'] . ' has no visual description.');
+                }
+                $prev = $t;
+                $run = 0;
+                continue;
+            }
             if (!isset($templates[$t])) {
                 $add('bad_template', 'error', $s['id'], 'Scene ' . $s['id'] . ' uses the unknown visual "' . $t . '".');
                 continue;

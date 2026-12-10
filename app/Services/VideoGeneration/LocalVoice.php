@@ -315,6 +315,10 @@ class LocalVoice
     {
         $progress ??= static fn (int $p, string $s) => null;
         $features = self::features();
+        // v2 scenes pin animation to spoken words, which only the token-producing path emits; it also speaks maths as words, which a maths video needs anyway.
+        if (VisualEngineV2::enabled() && VisualEngineV2::hasScenes($scenes)) {
+            $features['mathSpeech'] = true;
+        }
         $lang = $features['multilingual'] ? self::canonicalLanguage($language) : 'en-IN';
         if ($lang === null) {
             throw new VoiceException('The narration language "' . mb_substr((string) preg_replace('/[^\p{L}\p{N}_-]/u', '', $language), 0, 12) . '" is not supported.');
@@ -341,9 +345,9 @@ class LocalVoice
         // 1. ANALYSE
         $input = [
             'scenes' => array_map(fn ($s, $i) => [
-                'id' => (string) $s['id'], 'n' => $i + 1, 'title' => (string) $s['title'], 'template' => (string) ($s['visual']['template'] ?? ''),
+                'id' => (string) $s['id'], 'n' => $i + 1, 'title' => (string) $s['title'], 'template' => VisualEngineV2::voiceTemplate((array) $s),
                 'narration' => (string) $s['narration'], 'concepts' => array_map('intval', (array) ($s['concept_ids'] ?? [])), 'direction' => (array) ($s['voice_direction'] ?? []),
-            ], $scenes, array_keys($scenes)),
+            ] + VisualEngineV2::voiceLimits((array) $s), $scenes, array_keys($scenes)),
             'source' => $source,
         ];
         $nodeEnv = $this->readiness->env();
