@@ -162,7 +162,7 @@ class VideoGenerationTest extends TestCase
                 str_contains($p, '"number":4,') ? $this->scene('4', 'Recap', [], 'recap', 'omega', ['points' => ['a', 'b']], false) : null,
             ]))],
             // Fact check: nothing flagged.
-            'Check the claims in these video scenes' => ['scenes' => []],
+            'against the SOURCE given with each scene' => ['scenes' => []],
             // Repair: drop the duplicate scene and add the missing concept in a new scene.
             'Fix this video plan' => ['scenes' => [], 'remove' => ['s3'], 'add' => [
                 ['after' => 's2', 'scene' => $this->scene('0', 'Materials and oxygen', [103, 104], 'process_flow', 'beta', $flow) + ['id' => 'n1']],
@@ -183,6 +183,73 @@ class VideoGenerationTest extends TestCase
         // Sentences and legacy fields are derived for the renderer and the review screen.
         $this->assertCount(2, $plan['scenes'][1]['sentences']);
         $this->assertSame('process_flow', $plan['scenes'][1]['layout']);
+    }
+
+    private function outcomeScript(array $repair): array
+    {
+        $flow = ['steps' => ['Sunlight', 'Leaf', 'Food']];
+        $noOutcome = fn (array $scene) => array_replace($scene, ['outcome_codes' => []]);
+
+        return [
+            'Group the concepts into scenes' => ['title' => 'Plants', 'summary' => 's', 'scenes' => [
+                ['title' => 'Hook', 'concept_ids' => [], 'outcome_codes' => [], 'template' => 'concept_intro'],
+                ['title' => 'Photosynthesis', 'concept_ids' => [101, 102], 'outcome_codes' => [], 'template' => 'process_flow'],
+                ['title' => 'Inputs and oxygen', 'concept_ids' => [103, 104], 'outcome_codes' => [], 'template' => 'process_flow'],
+                ['title' => 'Recap', 'concept_ids' => [], 'outcome_codes' => [], 'template' => 'recap', 'revisits' => [101]],
+            ]],
+            'Write ONLY these scenes' => fn (string $p) => ['scenes' => array_values(array_filter([
+                str_contains($p, '"number":1,') ? $noOutcome($this->scene('1', 'Hook', [], 'concept_intro', 'hook', ['question' => 'How do plants eat?'], false)) : null,
+                str_contains($p, '"number":2,') ? $noOutcome($this->scene('2', 'Photosynthesis', [101, 102], 'process_flow', 'alpha', $flow)) : null,
+                str_contains($p, '"number":3,') ? $noOutcome($this->scene('3', 'Inputs and oxygen', [103, 104], 'process_flow', 'beta', $flow)) : null,
+                str_contains($p, '"number":4,') ? $this->scene('4', 'Recap', [], 'recap', 'omega', ['points' => ['a', 'b']], false) : null,
+            ]))],
+            'against the SOURCE given with each scene' => ['scenes' => []],
+            'Fix this video plan' => $repair,
+        ];
+    }
+
+    private function outcomeConfig(): array
+    {
+        return ['durationMode' => 'auto', 'videoType' => 'full_chapter', 'narrationTone' => 'dynamic', 'realLifeExamplesEnabled' => true, 'visualStyle' => 'animated_visual_explanation'];
+    }
+
+    public function test_a_learning_outcome_no_scene_covers_is_repaired_with_its_text_in_the_prompt(): void
+    {
+        $seen = '';
+        $repair = function (string $p) use (&$seen) {
+            $seen = $p;
+
+            return ['scenes' => [$this->scene('2', 'Photosynthesis', [101, 102], 'process_flow', 'alpha', ['steps' => ['Sunlight', 'Leaf', 'Food']]) + ['id' => 's2']]];
+        };
+        $plan = $this->generator($this->outcomeScript(['scenes' => []]) + [])->generate($this->chapter(), $this->outcomeConfig());
+        // Without a working repair the outcome stays unresolved and blocks approval.
+        $this->assertContains('missing_outcome', array_column($plan['validation']['blocking'], 'code'));
+        $this->assertFalse($plan['validation']['can_approve']);
+
+        $script = $this->outcomeScript([]);
+        $script['Fix this video plan'] = $repair;
+        $fixed = $this->generator($script)->generate($this->chapter(), $this->outcomeConfig());
+        $this->assertStringContainsString('Learning outcomes no scene is mapped to yet', $seen);
+        $this->assertStringContainsString('Explain photosynthesis', $seen);
+        $this->assertSame([], $fixed['validation']['blocking']);
+        $this->assertTrue($fixed['validation']['can_approve']);
+        $this->assertContains('LO1', $fixed['scenes'][1]['outcome_codes']);
+    }
+
+    public function test_scenes_are_never_trimmed_to_fit_the_limit_and_the_overflow_is_reported(): void
+    {
+        config(['video_generation.max_scenes' => 4]);
+        $script = $this->outcomeScript(['scenes' => []]);
+        // A fifth, unrelated scene beyond the limit: it must stay in the outline, not be cut, and the plan must say so.
+        $script['Group the concepts into scenes']['scenes'][] = ['title' => 'Extra', 'concept_ids' => [], 'outcome_codes' => [], 'template' => 'recap', 'revisits' => [102]];
+        $script['Write ONLY these scenes'] = fn (string $p) => ['scenes' => array_values(array_filter(array_map(
+            fn ($n) => str_contains($p, '"number":' . $n . ',') ? $this->scene((string) $n, 'S' . $n, $n === 2 ? [101, 102] : ($n === 3 ? [103, 104] : []), $n === 1 ? 'concept_intro' : ($n >= 4 ? 'recap' : 'process_flow'), 'seed' . $n, $n === 1 ? ['question' => 'Q?'] : ($n >= 4 ? ['points' => ['a', 'b']] : ['steps' => ['a', 'b', 'c']]), false) : null,
+            [1, 2, 3, 4, 5]
+        )))];
+        $plan = $this->generator($script)->generate($this->chapter(), $this->outcomeConfig());
+        $this->assertCount(5, $plan['scenes']);
+        $this->assertContains('too_many_scenes', array_column($plan['validation']['blocking'], 'code'));
+        $this->assertFalse($plan['validation']['can_approve']);
     }
 
     public function test_a_retry_after_a_provider_failure_reuses_the_outline_and_scenes_already_written(): void
@@ -208,7 +275,7 @@ class VideoGenerationTest extends TestCase
                     str_contains($p, '"number":4,') ? $this->scene('4', 'Recap', [], 'recap', 'omega', ['points' => ['a', 'b']], false) : null,
                 ]))];
             },
-            'Check the claims in these video scenes' => ['scenes' => []],
+            'against the SOURCE given with each scene' => ['scenes' => []],
             'Fix this video plan' => ['scenes' => [], 'remove' => [], 'add' => []],
         ];
         $config = ['durationMode' => 'auto', 'videoType' => 'full_chapter', 'narrationTone' => 'dynamic', 'realLifeExamplesEnabled' => true, 'visualStyle' => 'animated_visual_explanation'];
@@ -296,7 +363,7 @@ class VideoGenerationTest extends TestCase
 
                 return ['scenes' => array_values(array_filter([$has('3') ? $scene('3') : null, $has('4') ? $scene('4') : null]))];
             },
-            'Check the claims in these video scenes' => ['scenes' => []],
+            'against the SOURCE given with each scene' => ['scenes' => []],
             'Fix this video plan' => ['scenes' => [], 'remove' => [], 'add' => []],
         ];
         $gen = $this->generator($script);
@@ -323,7 +390,7 @@ class VideoGenerationTest extends TestCase
                 str_contains($p, '"number":3,"role"') ? $this->scene('3', 'Photosynthesis again', [101, 103], 'process_flow', 'alpha', $flow) : null,
                 str_contains($p, '"number":4,"role"') ? $this->scene('4', 'Recap', [], 'recap', 'omega', ['points' => ['a', 'b']], false) : null,
             ]))],
-            'Check the claims in these video scenes' => ['scenes' => []],
+            'against the SOURCE given with each scene' => ['scenes' => []],
             'Fix this video plan' => function (string $p) use (&$fixCalls, &$failSecondRound, $flow) {
                 $fixCalls++;
                 if ($fixCalls === 1) {
@@ -402,15 +469,16 @@ class VideoGenerationTest extends TestCase
             $this->assertSame('The model did not return a usable outline.', $exception->getMessage());
         }
 
-        $this->assertStringContainsString('immersive educational film, not a slide deck', $completer->system);
-        $this->assertStringContainsString('smooth camera moves', $completer->system);
-        $this->assertStringContainsString('dynamic motivated lighting', $completer->system);
-        $this->assertStringContainsString('layered depth', $completer->system);
-        $this->assertStringContainsString('accurate scientific simulations when supported by the chapter', $completer->system);
+        $this->assertStringContainsString('educational film, not a slide deck', $completer->system);
         $this->assertStringContainsString('Each scene must visibly explain its narration', $completer->system);
+        // Nothing the renderer cannot draw is asked for: camera moves, lighting and environments are not requested, only ruled out.
+        $this->assertStringContainsString('Do not ask for camera moves, lighting or environments', $completer->system);
+        $this->assertStringNotContainsString('smooth camera moves', $completer->system);
+        $this->assertStringNotContainsString('dynamic motivated lighting', $completer->system);
         $this->assertStringContainsString('only this selected chapter’s Curriculum, Textbook, Concept Intelligence evidence, and Learning Objectives', $completer->system);
         $this->assertStringContainsString('simple, age-appropriate, and natural when spoken', $completer->system);
-        $this->assertStringContainsString('meaningful transitions', $completer->prompt);
+        $this->assertStringContainsString('Cinematic scene design', $completer->prompt);
+        $this->assertStringNotContainsString('camera', $completer->prompt);
     }
 
     public function test_experimental_3d_style_plans_as_grounded_cinematic_with_its_own_visual_direction(): void
@@ -442,7 +510,7 @@ class VideoGenerationTest extends TestCase
 
         $this->assertStringContainsString('immersive 3D educational film', $completer->system);
         $this->assertStringContainsString('only this selected chapter’s Curriculum, Textbook, Concept Intelligence evidence, and Learning Objectives', $completer->system);
-        $this->assertStringContainsString('meaningful transitions', $completer->prompt);
+        $this->assertStringContainsString('Cinematic scene design', $completer->prompt);
     }
 
     public function test_the_experimental_3d_style_is_accepted_only_while_its_flag_is_on(): void

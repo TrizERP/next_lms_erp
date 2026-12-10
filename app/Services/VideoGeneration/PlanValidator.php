@@ -113,11 +113,20 @@ class PlanValidator
                 $add('missing_concept', 'error', null, 'The concept "' . $c['name'] . '" is not taught in any scene.', ['concept_id' => $c['id']]);
             }
         }
+        // Only outcomes that belong to THIS chapter are mandatory; "uncertain" ones are reported for review and never block; others are not this chapter's.
         $missingOutcomes = [];
+        $review = [];
         foreach ($brief['outcomes'] as $o) {
+            $relevance = (string) ($o['relevance'] ?? 'relevant');
+            if ($relevance === 'uncertain') {
+                $review[] = ['code' => $o['code'], 'text' => mb_substr((string) ($o['text'] ?? ''), 0, 200), 'mapped' => isset($outcomesCovered[$o['code']]), 'score' => $o['score'] ?? null];
+            }
+            if ($relevance !== 'relevant') {
+                continue;
+            }
             if (!isset($outcomesCovered[$o['code']])) {
                 $missingOutcomes[] = $o['code'];
-                $add('missing_outcome', 'warning', null, 'Learning outcome ' . $o['code'] . ' is not mapped to any scene.', ['outcome' => $o['code']]);
+                $add('missing_outcome', 'error', null, 'Learning outcome ' . $o['code'] . ' ("' . mb_substr((string) ($o['text'] ?? ''), 0, 160) . '") is not mapped to any scene. Map it to the scene that teaches it.', ['outcome' => $o['code']]);
             }
         }
         foreach ($scenes as $s) {
@@ -145,7 +154,7 @@ class PlanValidator
                 $add('ungrounded_scene', 'error', $s['id'], 'Scene ' . $s['id'] . ' has no textbook sentence behind it.');
             }
             foreach ($this->numbers($s['narration'] ?? '') as $n) {
-                if (!preg_match('/(?<![0-9.])' . preg_quote($n, '/') . '(?![0-9])/', $brief['textbook'] . ' ' . $brief['evidence_text'])) {
+                if (!preg_match('/(?<![0-9.])' . preg_quote($n, '/') . '(?![0-9])/', $brief['textbook'] . ' ' . $brief['evidence_text']) && !$this->illustrative((string) ($s['narration'] ?? ''), $n)) {
                     $add('unsupported_number', 'warning', $s['id'], 'Scene ' . $s['id'] . ' says the number ' . $n . ', which is not in the textbook text.', ['number' => $n]);
                 }
             }
@@ -178,6 +187,22 @@ class PlanValidator
             $maxSeen = max($maxSeen, max($idxs));
         }
 
+        // --- knowledge checks -----------------------------------------------------------------------------------------------
+        $checkAt = [];
+        foreach ($scenes as $i => $s) {
+            if (($s['visual']['template'] ?? '') === 'knowledge_check') {
+                $checkAt[] = $i;
+            }
+        }
+        if (isset($brief['expected_checks']) && abs(count($checkAt) - (int) $brief['expected_checks']) > 1) {
+            $add('knowledge_check', 'warning', null, 'The plan has ' . count($checkAt) . ' knowledge checks; about ' . (int) $brief['expected_checks'] . ' suit this chapter and video.');
+        }
+        foreach ($checkAt as $k => $i) {
+            if ($i === 0 || $i === count($scenes) - 1 || ($k > 0 && $checkAt[$k - 1] === $i - 1)) {
+                $add('knowledge_check', 'warning', $scenes[$i]['id'], 'The knowledge check in scene ' . $scenes[$i]['id'] . ' is first, last or right next to another one; place it after a topic cluster.');
+            }
+        }
+
         // --- reading level and timing ---------------------------------------------------------------------------------------
         $limit = (int) $brief['level']['avg_sentence_words'];
         $totalSeconds = 0.0;
@@ -189,8 +214,14 @@ class PlanValidator
                 $add('timing', 'error', $s['id'], 'Scene ' . $s['id'] . ' has too little narration.');
                 continue;
             }
-            if ($words > 190) {
-                $add('timing', 'warning', $s['id'], 'Scene ' . $s['id'] . ' is long (' . $words . ' words). Consider splitting it.');
+            // The limit follows what the scene teaches (its narration budget); a plan from before budgets existed keeps the old 190.
+            $budget = (array) ($s['narration_budget'] ?? []);
+            $maxWords = (int) ($budget['max_words'] ?? 190);
+            if ($words > $maxWords) {
+                $add('timing', 'warning', $s['id'], 'Scene ' . $s['id'] . ' is long (' . $words . ' words; about ' . $maxWords . ' suit what it teaches). Consider splitting it.');
+            }
+            if (isset($budget['max_sentences']) && count($sentences) > (int) $budget['max_sentences'] + 2) {
+                $add('timing', 'warning', $s['id'], 'Scene ' . $s['id'] . ' has ' . count($sentences) . ' sentences; its budget is ' . $budget['min_sentences'] . ' to ' . $budget['max_sentences'] . '.');
             }
             foreach (NarrationSplitter::longQuestions((string) ($s['narration'] ?? '')) as $q) {
                 $add('long_question', 'warning', $s['id'], 'Scene ' . $s['id'] . ' has a long question that is hard to follow when spoken: "' . mb_substr($q, 0, 80) . '...". Split it into shorter questions.');
@@ -199,6 +230,15 @@ class PlanValidator
             if ($avg > $limit + 2) {
                 $add('reading_level', 'warning', $s['id'], 'Scene ' . $s['id'] . ' averages ' . round($avg) . ' words a sentence; about ' . $limit . ' suits standard ' . $brief['grade'] . '.', ['average' => round($avg, 1)]);
             }
+        }
+
+        // --- scene limit and calculations -----------------------------------------------------------------------------------
+        $maxScenes = (int) config('video_generation.max_scenes', 40);
+        if (count($scenes) > $maxScenes) {
+            $add('too_many_scenes', 'error', null, 'The plan has ' . count($scenes) . ' scenes but the limit is ' . $maxScenes . '. Nothing was dropped: raise the scene limit (video_generation.max_scenes) or split the chapter into two videos.');
+        }
+        foreach ($this->mathIssues($scenes) as $i) {
+            $issues[] = $i;
         }
 
         // --- visual plan and renderer ---------------------------------------------------------------------------------------
@@ -214,9 +254,11 @@ class PlanValidator
             'concepts_total' => count($brief['concepts']),
             'concepts_covered' => count($brief['concepts']) - count($missingConcepts),
             'missing_concepts' => $missingConcepts,
-            'outcomes_total' => count($brief['outcomes']),
-            'outcomes_covered' => count($brief['outcomes']) - count($missingOutcomes),
+            'outcomes_total' => count(array_filter($brief['outcomes'], fn ($o) => ($o['relevance'] ?? 'relevant') === 'relevant')),
+            'outcomes_covered' => count(array_filter($brief['outcomes'], fn ($o) => ($o['relevance'] ?? 'relevant') === 'relevant')) - count($missingOutcomes),
             'missing_outcomes' => $missingOutcomes,
+            'outcomes_review' => $review,
+            'outcomes_other_chapters' => count(array_filter($brief['outcomes'], fn ($o) => ($o['relevance'] ?? 'relevant') === 'other')),
             'duplicate_pairs' => $dupPairs,
             'duplicate_concepts' => count(array_filter($taughtIn, fn ($ids) => count($ids) > 1)),
             'ungrounded_scenes' => $ungrounded,
@@ -244,8 +286,6 @@ class PlanValidator
         $templates = (array) config('video_visuals.templates');
         $issues = [];
         $unsupported = [];
-        $prev = null;
-        $run = 0;
         $add = function (string $code, string $severity, ?string $scene, string $message, array $extra = []) use (&$issues) {
             $issues[] = ['code' => $code, 'severity' => $severity, 'scene' => $scene, 'message' => $message] + $extra;
         };
@@ -275,8 +315,9 @@ class PlanValidator
             }
             $count = count(Narration::sentences($s['narration'] ?? ''));
             $beats = (array) ($s['visual']['animation_sequence'] ?? []);
+            // A scene with no animation steps is still drawn (its items are spread over the narration), so it is only a warning.
             if ($beats === []) {
-                $add('no_animation', 'error', $s['id'], 'Scene ' . $s['id'] . ' has no animation sequence.');
+                $add('no_animation', 'warning', $s['id'], 'Scene ' . $s['id'] . ' has no animation steps; its objects will appear evenly spaced instead of at the words that name them.');
             }
             foreach ($beats as $b) {
                 if (!isset($b['at_sentence']) || (int) $b['at_sentence'] < 1 || (int) $b['at_sentence'] > max(1, $count)) {
@@ -287,15 +328,14 @@ class PlanValidator
             if (trim((string) ($s['visual']['description'] ?? '')) === '') {
                 $add('no_animation', 'error', $s['id'], 'Scene ' . $s['id'] . ' has no visual description.');
             }
+            foreach ($this->visualWarnings($s, $t, $beats, $count) as $w) {
+                // A math_model the renderer cannot place draws nothing, so that one blocks; every other quality finding is advice.
+                $add($w[0], $w[0] === 'bad_math_model' ? 'error' : 'warning', $s['id'], $w[1]);
+            }
             if (!($templates[$t]['engine_ready'] ?? false)) {
                 $unsupported[$t] = ($unsupported[$t] ?? 0) + 1;
                 $add('unsupported_visual', 'error', $s['id'], 'Scene ' . $s['id'] . ' uses "' . $t . '", which the video engine cannot draw yet. Rendering is blocked until it is replaced or built.', ['template' => $t]);
             }
-            $run = $t === $prev ? $run + 1 : 1;
-            if ($run === 3) {
-                $add('monotony', 'warning', $s['id'], 'Three scenes in a row use the same visual (' . $t . ').');
-            }
-            $prev = $t;
         }
 
         return ['issues' => $issues, 'unsupported' => $unsupported];

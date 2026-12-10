@@ -526,6 +526,10 @@ Route::prefix('h5p')->middleware(['session', 'menu', 'logRoute', 'check_permissi
     Route::resource('scenario_based',H5PScenarioController::class);
     Route::resource('h5p_mcq',H5PMCQController::class);
     Route::resource('h5p_interactive_video',H5PInteractiveVideoController::class);
+    // Server-side grading + completion of interactive video answers (learners). Declared after the resource so the
+    // static `answer` / `complete` segments never compete with {h5p_interactive_video}.
+    Route::post('h5p_interactive_video/{id}/answer', [H5PInteractiveVideoController::class, 'answer'])->whereNumber('id')->name('h5p_interactive_video.answer');
+    Route::post('h5p_interactive_video/{id}/complete', [H5PInteractiveVideoController::class, 'complete'])->whereNumber('id')->name('h5p_interactive_video.complete');
     Route::resource('h5p_flashacard',H5pFlashcardController::class);
 
     // Drag and Drop (H5P.DragQuestion).

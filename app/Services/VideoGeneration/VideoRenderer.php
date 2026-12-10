@@ -238,7 +238,10 @@ class VideoRenderer
             $beats = [];
             foreach ((array) ($scene['visual']['animation_sequence'] ?? []) as $b) {
                 $k = max(1, min(count($sentenceFrames), (int) $b['at_sentence']));
-                $beats[] = ['frame' => $sentenceFrames[$k - 1]['startFrame'], 'action' => (string) $b['action']];
+                // items / reveal are optional plan fields; a beat without them is exactly what it was before.
+                $beats[] = ['frame' => $sentenceFrames[$k - 1]['startFrame'], 'action' => (string) $b['action']]
+                    + (!empty($b['items']) ? ['items' => array_values(array_map('intval', (array) $b['items']))] : [])
+                    + (($b['reveal'] ?? false) === true ? ['reveal' => true] : []);
             }
             $manifestScenes[] = [
                 'id' => (string) $scene['id'], 'title' => (string) $scene['title'], 'template' => (string) $scene['visual']['template'],
