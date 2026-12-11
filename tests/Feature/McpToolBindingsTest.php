@@ -9,6 +9,8 @@ use App\Mcp\Servers\LmsMcpServer;
 use App\Mcp\ToolRegistry;
 use App\Services\Mcp\McpAuditService;
 use App\Services\Mcp\McpConfirmationService;
+use App\Domain\K12\TeacherClassScopeService;
+use App\Services\Mcp\AdministratorCheck;
 use App\Services\Mcp\McpContextResolver;
 use App\Services\Mcp\McpRequestContext;
 use GenTux\Jwt\JwtToken;
@@ -552,7 +554,10 @@ class McpToolBindingsTest extends TestCase
      */
     private function stubContext(): void
     {
-        $this->app->instance(McpContextResolver::class, new class extends McpContextResolver
+        $this->app->instance(McpContextResolver::class, new class(
+            $this->app->make(AdministratorCheck::class),
+            $this->app->make(TeacherClassScopeService::class),
+        ) extends McpContextResolver
         {
             public function resolve(HttpRequest $request, array $auth): McpRequestContext
             {

@@ -129,20 +129,27 @@ class G2GCompetencyGraphClient
      * (that one is a separate route on the hp_erp side - see
      * routes/api.php:552/605 in that codebase).
      *
+     * $g2gSubInstituteId: Unified KG Phase 1 — the G2G institute to act on
+     * behalf of, resolved by the caller via EbIdentityLinkClient (there is
+     * no other way to name one: this call carries a service credential,
+     * not a G2G employee's own token, so hp_erp has no human row to infer
+     * an institute from). Required — without it hp_erp's
+     * RequireServiceToken middleware refuses the call outright.
+     *
      * @return array{ok:bool, source:string, status:int|null, data:array, error:?string}
      */
-    public function fetchKasbaFacet(string $type): array
+    public function fetchKasbaFacet(string $type, int $g2gSubInstituteId): array
     {
         $type = strtolower(trim($type));
         $path = $type === 'skill' ? 'skills' : 'kasa/'.$type;
 
-        return $this->get($path);
+        return $this->get($path, [], $g2gSubInstituteId);
     }
 
     /** `GET /api/competency/library/meta` - tab counts and dropdown options. */
-    public function fetchLibraryMeta(): array
+    public function fetchLibraryMeta(int $g2gSubInstituteId): array
     {
-        return $this->get('meta');
+        return $this->get('meta', [], $g2gSubInstituteId);
     }
 
     /**
@@ -150,7 +157,7 @@ class G2GCompetencyGraphClient
      *
      * @return array{ok:bool, source:string, status:int|null, data:array, error:?string}
      */
-    private function get(string $path, array $query = []): array
+    private function get(string $path, array $query, int $g2gSubInstituteId): array
     {
         if (!$this->isConfigured()) {
             return [
@@ -166,6 +173,7 @@ class G2GCompetencyGraphClient
 
         try {
             $response = Http::withToken((string) $this->token)
+                ->withHeaders(['X-On-Behalf-Of-Institute-Id' => (string) $g2gSubInstituteId])
                 ->acceptJson()
                 ->timeout($this->timeoutSeconds)
                 ->get($url, $query);

@@ -7,6 +7,7 @@ use App\Brain\Support\SchemaCache;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 class BrainAuthenticate
 {
@@ -30,6 +31,24 @@ class BrainAuthenticate
         // token used to fall through to the default `viewer` role and could read all of it.
         if (! empty($payload['is_student']) || ! empty($payload['student_id'])) {
             return response()->json(['error' => 'brain_forbidden', 'message' => 'Not available to this account.'], 403);
+        }
+
+        // Unified KG Phase 1 — a machine caller (EB, G2G), explicitly
+        // marked rather than relying on roleFor()'s profile/is_admin
+        // fallthrough to land it on VIEWER by accident. roleFor() resolves
+        // a human's OWN LMS profile; a service credential has none, and
+        // must never be elevated by whatever user_profile_id/is_admin a
+        // forged or malformed payload happened to carry.
+        if (! empty($payload['is_service'])) {
+            Log::info('Brain: service caller authenticated', ['sub_institute_id' => $payload['sub_institute_id'] ?? null]);
+
+            $request->attributes->set('auth.userId', (string) $payload['id']);
+            $request->attributes->set('auth.tenantId', (string) $payload['sub_institute_id']);
+            $request->attributes->set('auth.role', Role::VIEWER);
+            $request->attributes->set('brain.payload', $payload);
+            $request->attributes->set('auth.isService', true);
+
+            return $next($request);
         }
 
         $role = $this->roleFor($payload);
