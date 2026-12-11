@@ -2,18 +2,25 @@
 
 namespace App\Services\Mcp;
 
+use App\Domain\K12\TeacherClassScopeService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class McpContextResolver
 {
+    public function __construct(
+        private readonly AdministratorCheck $administratorCheck,
+        private readonly TeacherClassScopeService $teacherClassScope,
+    ) {
+    }
+
     public function resolve(Request $request, array $auth): McpRequestContext
     {
         [$selectedInstituteId, $allowedInstituteIds] = $this->resolveInstituteScope($request, $auth);
         [$academicYear, $termId] = $this->resolveAcademicContext($request, $selectedInstituteId);
 
-        return new McpRequestContext(
+        $provisional = new McpRequestContext(
             userId: (int) $auth['user_id'],
             role: (string) $auth['role'],
             selectedInstituteId: $selectedInstituteId,
@@ -24,6 +31,34 @@ class McpContextResolver
             termId: $termId,
             isAdmin: ((int) ($auth['is_admin'] ?? 0)) >= 1,
             isStudent: (bool) ($auth['is_student'] ?? false)
+        );
+
+        // AdministratorCheck reads only isAdmin/isStudent/userProfileId, all already
+        // set correctly above, so it is safe to call on the provisional context before
+        // restrictedStudentIds exists. Administrators stay unrestricted (null), matching
+        // GraphBrowserController::restrictedStudentIds()'s existing behaviour; everyone
+        // else is narrowed to exactly the students their classes reach ([] if none).
+        if ($this->administratorCheck->isAdministrator($provisional)) {
+            return $provisional;
+        }
+
+        $restricted = $this->teacherClassScope->allowedStudentIds(
+            $provisional->userId,
+            $provisional->selectedInstituteId
+        );
+
+        return new McpRequestContext(
+            userId: $provisional->userId,
+            role: $provisional->role,
+            selectedInstituteId: $provisional->selectedInstituteId,
+            allowedInstituteIds: $provisional->allowedInstituteIds,
+            userProfileId: $provisional->userProfileId,
+            clientId: $provisional->clientId,
+            academicYear: $provisional->academicYear,
+            termId: $provisional->termId,
+            isAdmin: $provisional->isAdmin,
+            isStudent: $provisional->isStudent,
+            restrictedStudentIds: $restricted
         );
     }
 
