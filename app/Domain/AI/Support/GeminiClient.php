@@ -92,6 +92,75 @@ class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisi
         }
     }
 
+    /**
+     * An opt-in, scoped model plan for ONE caller (see withModels()): the model to start on and the sibling models to fall back to when that
+     * model's DAILY quota is spent. Null outside that call, so every other module keeps the configured model and the shared catalogue.
+     *
+     * @var array{primary:?string,siblings:?array<int,string>}|null
+     */
+    private static ?array $modelPlan = null;
+
+    /** What the last chat() call actually did: the model that answered, its tokens, the requests made and the quota errors met. No credential. */
+    private static ?array $lastCall = null;
+
+    /**
+     * Runs $call starting on $primary (null = the configured model) and falling back through $siblings (null = the shared catalogue) when a
+     * model's daily quota is used up. Only requests made inside the call are affected; the API key is still the one the chain chose.
+     *
+     * @template T
+     * @param  array<int,string>|null  $siblings
+     * @param  callable(): T  $call
+     * @return T
+     */
+    public static function withModels(?string $primary, ?array $siblings, callable $call): mixed
+    {
+        $previous = self::$modelPlan;
+        self::$modelPlan = ['primary' => $primary, 'siblings' => $siblings];
+
+        try {
+            return $call();
+        } finally {
+            self::$modelPlan = $previous;
+        }
+    }
+
+    /** @return array{model:?string,input_tokens:int,output_tokens:int,requests:int,quota_errors:int}|null */
+    public static function lastCall(): ?array
+    {
+        return self::$lastCall;
+    }
+
+    /** Books one request against the current call: its quota error if it was one, and the model and tokens if it answered. */
+    private function noteAttempt(string $model, \Illuminate\Http\Client\Response $response): void
+    {
+        $call = self::$lastCall ?? ['model' => null, 'input_tokens' => 0, 'output_tokens' => 0, 'requests' => 0, 'quota_errors' => 0];
+        $call['requests']++;
+
+        if ($response->status() === 429) {
+            $call['quota_errors']++;
+        } elseif ($response->successful()) {
+            $usage = (array) $response->json('usageMetadata');
+            $call['model'] = $model;
+            $call['input_tokens'] = (int) ($usage['promptTokenCount'] ?? 0);
+            // Thinking tokens are billed against the output allowance, so they are counted as output.
+            $call['output_tokens'] = (int) ($usage['candidatesTokenCount'] ?? 0) + (int) ($usage['thoughtsTokenCount'] ?? 0);
+        }
+
+        self::$lastCall = $call;
+    }
+
+    /** Seconds Google says a spent quota stays spent (its retryDelay), so the mark lasts until the real reset and no longer. */
+    private function retryDelaySeconds(?\Illuminate\Http\Client\Response $response): ?int
+    {
+        foreach ((array) ($response?->json('error.details') ?? []) as $detail) {
+            if (is_array($detail) && isset($detail['retryDelay']) && preg_match('/^(\d+(?:\.\d+)?)s$/', (string) $detail['retryDelay'], $m) === 1) {
+                return max(60, min(86400, (int) ceil((float) $m[1])));
+            }
+        }
+
+        return null;
+    }
+
     private const DEFAULT_TIMEOUT = 45;
 
     /**
@@ -219,7 +288,8 @@ class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisi
             throw new RuntimeException('No usable AI API key is configured.');
         }
 
-        $model = $this->usableModel($model);
+        self::$lastCall = ['model' => null, 'input_tokens' => 0, 'output_tokens' => 0, 'requests' => 0, 'quota_errors' => 0];
+        $model = $this->usableModel($model ?? (self::$modelPlan['primary'] ?? null));
         [$system, $contents] = $this->split($messages);
 
         $generation = array_filter([
@@ -249,6 +319,120 @@ class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisi
             'generationConfig' => $generation === [] ? null : $generation,
         ], static fn ($value) => $value !== null);
 
+        // Every active key, best first. A key that answers quota / rate limit / "rejected" hands over to the next one, so a
+        // generation carries on instead of stopping at the first exhausted key. With one key this is exactly the old behaviour.
+        $keys = $this->rotationKeys($key);
+        $lastError = null;
+        foreach ($keys as $i => $candidate) {
+            try {
+                return $this->chatWithKey($candidate, $model, $body, $timeout, $attempts);
+            } catch (AiProviderException $e) {
+                $more = $i < count($keys) - 1;
+                if (! $more || ! $this->shouldRotate($e)) {
+                    throw $e;
+                }
+                $this->coolKey($candidate, $e);
+                $lastError = $e;
+                \Illuminate\Support\Facades\Log::warning('Gemini key unavailable; switching to the next configured key.', [
+                    'status' => $e->status,
+                    'key_id' => $candidate['id'] ?? null,
+                    'next_key_id' => $keys[$i + 1]['id'] ?? null,
+                ]);
+            }
+        }
+
+        throw $lastError ?? new RuntimeException('No usable AI API key is configured.');
+    }
+
+    /**
+     * Keys to try, usable ones first: the key this client resolved, then the other active keys of the same provider. A key that
+     * recently answered quota / rate limit is tried last (it may have recovered), never dropped.
+     *
+     * @param array{api_key:string, id:mixed} $primary
+     * @return array<int, array{api_key:string, id:mixed}>
+     */
+    private function rotationKeys(array $primary): array
+    {
+        $all = [['api_key' => $primary['api_key'], 'id' => $primary['id'] ?? null]];
+
+        // A local development key (video planning on a developer machine) stands alone: it never rotates to keys read from the database.
+        if ($this->configuration?->source === 'local_development_key') {
+            return $all;
+        }
+
+        try {
+            $extra = app(ProviderKeyResolver::class)->resolveAll(
+                (string) config('ai.provider.gemini.api_type', 'gemini'),
+                $this->subInstituteId,
+                (string) env('GEMINI_API_KEYS', ''),
+            );
+        } catch (Throwable) {
+            $extra = [];
+        }
+
+        $seen = [$primary['api_key'] => true];
+        foreach ($extra as $k) {
+            // Video planning never rotates to a stored key that could not be decrypted: ciphertext is not a key and must not be sent to Google.
+            if ($this->configuration?->module === 'video_generation' && str_starts_with(ltrim((string) $k['api_key']), 'enc:')) {
+                continue;
+            }
+            if (! isset($seen[$k['api_key']])) {
+                $seen[$k['api_key']] = true;
+                $all[] = ['api_key' => $k['api_key'], 'id' => $k['id'] ?? null];
+            }
+        }
+
+        $ready = [];
+        $cooling = [];
+        foreach ($all as $k) {
+            if (self::keyIsCooling($k)) {
+                $cooling[] = $k;
+            } else {
+                $ready[] = $k;
+            }
+        }
+
+        return array_merge($ready, $cooling);
+    }
+
+    /** Only failures another key could fix: quota / rate limit (429) and a refused key (401/403, or Google's 400 API_KEY_INVALID). */
+    private function shouldRotate(AiProviderException $e): bool
+    {
+        return in_array($e->status, [429, 401, 403], true)
+            || ($e->status === 400 && (str_contains($e->getMessage(), 'API_KEY_INVALID') || str_contains($e->getMessage(), 'API key not valid')));
+    }
+
+    private static function coolKeyName(array $key): string
+    {
+        return 'gemini:key-cooling:' . substr(sha1((string) $key['api_key']), 0, 16);
+    }
+
+    private static function keyIsCooling(array $key): bool
+    {
+        try {
+            return (bool) \Illuminate\Support\Facades\Cache::get(self::coolKeyName($key), false);
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    /** Park a key that just failed so the next calls start on a healthy one: a minute for a rate limit, longer for a refused or spent key. */
+    private function coolKey(array $key, AiProviderException $e): void
+    {
+        $perMinute = $e->status === 429 && ($e->quotaMetric === null || str_contains($e->quotaMetric, 'PerMinute'));
+        try {
+            \Illuminate\Support\Facades\Cache::put(self::coolKeyName($key), 1, $perMinute ? now()->addSeconds(75) : now()->addMinutes(30));
+        } catch (Throwable) {
+        }
+    }
+
+    /**
+     * One chat request against ONE key, with the retry and sibling-model rules; throws AiProviderException when the key cannot answer.
+     *
+     * @param array{api_key:string, id:mixed} $key
+     */
+    private function chatWithKey(array $key, ?string $model, array $body, ?int $timeout, ?int $attempts): ?string
+    {
         $response = Http::withHeaders([
             // Header rather than ?key= so the credential stays out of access logs
             // and any URL the exception message might carry.
@@ -289,9 +473,11 @@ class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisi
         // `ai_models`, once each, instead of failing every button on the page until tomorrow. A
         // per-minute 429 is NOT retried (see the note above) — it applies to the key, not the model,
         // so a sibling would only add load.
+        $this->noteAttempt($model ?? $this->defaultModel(), $response);
+
         if ($response->status() === 429 && $this->isDailyQuota($response)) {
             $exhausted = $model ?? $this->defaultModel();
-            $this->markSpent($exhausted);
+            $this->markSpent($exhausted, $this->retryDelaySeconds($response));
 
             foreach ($this->alternateModels($exhausted) as $alternate) {
                 $retry = Http::withHeaders([
@@ -300,6 +486,7 @@ class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisi
                 ])
                     ->timeout($timeout ?? (int) config('ai.provider.gemini.timeout', self::DEFAULT_TIMEOUT))
                     ->post($this->endpoint($alternate), $body);
+                $this->noteAttempt($alternate, $retry);
 
                 if ($retry->successful()) {
                     \Illuminate\Support\Facades\Log::warning('Gemini daily quota exhausted; answered by another model.', [
@@ -403,19 +590,19 @@ class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisi
         return $out;
     }
 
-    private function spentKey(string $model): string
+    private function spentKey(string $model, ?array $key = null): string
     {
         // Tied to the key as well as the model: a different key has its own quota, so changing the key lifts the mark at once.
-        $key = $this->resolveApiKey();
+        $key ??= $this->resolveApiKey();
 
         return 'gemini:daily-spent:' . sha1($model . '|' . (string) $this->subInstituteId . '|' . (string) ($key['id'] ?? '') . '|' . substr(sha1((string) ($key['api_key'] ?? '')), 0, 12));
     }
 
     /** Remember that a model's daily quota is used up, so the next calls start on another model instead of failing first. */
-    private function markSpent(string $model): void
+    private function markSpent(string $model, ?int $seconds = null): void
     {
         try {
-            \Illuminate\Support\Facades\Cache::put($this->spentKey($model), 1, now()->addHours(4));
+            \Illuminate\Support\Facades\Cache::put($this->spentKey($model), 1, $seconds !== null ? now()->addSeconds($seconds) : now()->addHours(4));
         } catch (Throwable) {
         }
     }
@@ -480,9 +667,13 @@ class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisi
         // The catalogue first, then the configured last-resort models: a model can be live at the
         // provider without ever having been added to `ai_models`, and a catalogue entry can be dead
         // (retired or overloaded) while still ranked first.
+        // A module may name its own sibling order (withModels); the catalogue and GEMINI_FALLBACK_MODELS are then not consulted.
+        $candidates = self::$modelPlan['siblings'] ?? [...array_column($models, 'model_id'), ...(array) config('ai.provider.gemini.fallback_models', [])];
+        // Ids Google does not serve are never tried, whatever a catalogue row still says.
+        $unsupported = (array) config('ai.unsupported_gemini_models', []);
         $ids = array_values(array_unique(array_filter(
-            [...array_column($models, 'model_id'), ...(array) config('ai.provider.gemini.fallback_models', [])],
-            static fn ($id) => is_string($id) && $id !== '' && $id !== $exhausted
+            $candidates,
+            static fn ($id) => is_string($id) && $id !== '' && $id !== $exhausted && ! in_array($id, $unsupported, true)
         )));
 
         return array_slice($ids, 0, 4);
@@ -881,15 +1072,12 @@ class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisi
 
     private function normalizeModel(string $model): string
     {
-        $map = [
-            'gemini-1.5-flash'    => 'gemini-2.5-flash',
-            'gemini-1.5-pro'      => 'gemini-2.5-flash',
-            'gemini-1.0-pro'      => 'gemini-2.5-flash',
-            'gemini-3.6-pro'      => 'gemini-2.5-flash',
-            'gemini-flash-latest' => 'gemini-2.5-flash',
-        ];
+        $model = trim($model);
+        if (str_starts_with($model, 'models/')) {
+            $model = substr($model, strlen('models/'));
+        }
 
-        return $map[$model] ?? $model;
+        return ((array) config('ai.retired_gemini_models', []))[$model] ?? $model;
     }
 
     private function endpoint(string $model, bool $stream = false): string
@@ -963,6 +1151,15 @@ class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisi
      */
     private function textFrom(?array $payload): ?string
     {
+        // The provider's own token counts, handed to the usage recorder. Reported as returned, never estimated.
+        $usage = $payload['usageMetadata'] ?? null;
+        if (is_array($usage) && isset($usage['promptTokenCount'])) {
+            \App\Domain\AI\Orchestration\OrchestrationUsageContext::reportTokens(
+                (int) $usage['promptTokenCount'],
+                (int) ($usage['candidatesTokenCount'] ?? 0) + (int) ($usage['thoughtsTokenCount'] ?? 0)
+            );
+        }
+
         $parts = $payload['candidates'][0]['content']['parts'] ?? null;
 
         if (! is_array($parts)) {

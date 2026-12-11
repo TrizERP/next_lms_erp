@@ -333,6 +333,98 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
             Route::post('/agents/{agent}/run', [AgentController::class, 'run'])->where('agent', '[a-z0-9_\-]+');
 
             /*
+            | Centralized AI Orchestration (Master Agent, Central Registry, Neo4j, DAG execution).
+            */
+            Route::prefix('orchestration')->group(function () {
+                Route::get('/agents', [\App\Http\Controllers\AI\OrchestrationController::class, 'agents']);
+                Route::post('/plan', [\App\Http\Controllers\AI\OrchestrationController::class, 'plan']);
+                Route::post('/execute', [\App\Http\Controllers\AI\OrchestrationController::class, 'execute']);
+                Route::post('/stream', [\App\Http\Controllers\AI\OrchestrationController::class, 'stream']);
+                Route::get('/runs', [\App\Http\Controllers\AI\OrchestrationController::class, 'runs']);
+                Route::get('/runs/{runReference}', [\App\Http\Controllers\AI\OrchestrationController::class, 'show'])
+                    ->where('runReference', '[A-Za-z0-9_\-]+');
+                Route::post('/graph/sync', [\App\Http\Controllers\AI\OrchestrationController::class, 'syncGraph']);
+                Route::get('/fleet', [\App\Http\Controllers\AI\OrchestrationController::class, 'fleet']);
+                Route::post('/submit', [\App\Http\Controllers\AI\OrchestrationController::class, 'submit']);
+                Route::get('/queue', [\App\Http\Controllers\AI\OrchestrationController::class, 'queue']);
+                Route::post('/queue/{ticket}/cancel', [\App\Http\Controllers\AI\OrchestrationController::class, 'cancel'])->where('ticket', '[A-Za-z0-9_\-]+');
+                Route::post('/queue/run', [\App\Http\Controllers\AI\OrchestrationController::class, 'runNow']);
+                Route::get('/autonomous', [\App\Http\Controllers\AI\OrchestrationController::class, 'autonomous']);
+                Route::get('/module-workflow/{module}', [\App\Http\Controllers\AI\OrchestrationController::class, 'moduleWorkflow'])->where('module', '[A-Za-z0-9_\-]+');
+                Route::get('/agent-detail/{agentKey}', [\App\Http\Controllers\AI\OrchestrationController::class, 'agentDetail'])->where('agentKey', '[A-Za-z0-9_:\-]+');
+                Route::post('/autonomous/start', [\App\Http\Controllers\AI\OrchestrationController::class, 'startAutonomous']);
+                Route::post('/autonomous/stop', [\App\Http\Controllers\AI\OrchestrationController::class, 'stopAutonomous']);
+                // Goal mode (off unless ai.orchestration.goal.enabled), checkpoint resume and monitoring.
+                Route::post('/goal', [\App\Http\Controllers\AI\OrchestrationGoalController::class, 'goal']);
+                Route::post('/goal/stream', [\App\Http\Controllers\AI\OrchestrationGoalController::class, 'goalStream']);
+                Route::post('/runs/{runReference}/resume', [\App\Http\Controllers\AI\OrchestrationGoalController::class, 'resume'])->where('runReference', '[A-Za-z0-9_\-]+');
+                Route::get('/runs/{runReference}/usage', [\App\Http\Controllers\AI\OrchestrationGoalController::class, 'usage'])->where('runReference', '[A-Za-z0-9_\-]+');
+                Route::get('/metrics', [\App\Http\Controllers\AI\OrchestrationGoalController::class, 'metrics']);
+            });
+
+            /*
+            | Autonomous Development pilot (sandboxed, approval-gated; off unless ai.dev_pilot.enabled).
+            */
+            Route::prefix('dev-pilot')->group(function () {
+                Route::post('/start', [\App\Http\Controllers\AI\DevPilotController::class, 'start']);
+                Route::get('/{workspace}', [\App\Http\Controllers\AI\DevPilotController::class, 'show'])->where('workspace', '[a-z0-9_\-]+');
+                Route::post('/{workspace}/approvals/{approvalId}', [\App\Http\Controllers\AI\DevPilotController::class, 'decide'])
+                    ->where(['workspace' => '[a-z0-9_\-]+', 'approvalId' => '[a-z_]+-[a-f0-9]{16}']);
+            });
+
+            /*
+            | Autonomous Development: projects, repositories, requirements, tasks, agent assignments, execution history,
+            | approvals and the requirement-to-task workflow. Administrators only; off unless ai.dev_pilot.enabled.
+            | `start` and `advance` are the only calls that run agents.
+            */
+            Route::prefix('autonomous-dev')
+                ->where(['project' => '[0-9]+', 'repository' => '[0-9]+', 'requirement' => '[0-9]+', 'task' => '[0-9]+', 'dependsOn' => '[0-9]+', 'approval' => '[0-9]+'])
+                ->group(function () {
+                    $projects = \App\Http\Controllers\AI\AutonomousDevProjectController::class;
+                    $requirements = \App\Http\Controllers\AI\AutonomousDevRequirementController::class;
+                    $tasks = \App\Http\Controllers\AI\AutonomousDevTaskController::class;
+                    $approvals = \App\Http\Controllers\AI\AutonomousDevApprovalController::class;
+                    $contract = \App\Http\Controllers\AI\AutonomousDevContractController::class;
+
+                    Route::get('/workflow', [$contract, 'workflow']);
+                    Route::get('/agents', [$contract, 'agents']);
+
+                    Route::get('/projects', [$projects, 'index']);
+                    Route::post('/projects', [$projects, 'store']);
+                    Route::get('/projects/{project}', [$projects, 'show']);
+                    Route::patch('/projects/{project}', [$projects, 'update']);
+                    Route::delete('/projects/{project}', [$projects, 'destroy']);
+                    Route::get('/projects/{project}/repositories', [$projects, 'repositories']);
+                    Route::post('/projects/{project}/repositories', [$projects, 'storeRepository']);
+                    Route::post('/projects/{project}/requirements', [$requirements, 'store']);
+                    Route::get('/repositories/{repository}', [$projects, 'showRepository']);
+                    Route::patch('/repositories/{repository}', [$projects, 'updateRepository']);
+
+                    Route::get('/requirements', [$requirements, 'index']);
+                    Route::get('/requirements/{requirement}', [$requirements, 'show']);
+                    Route::post('/requirements/{requirement}/clarifications', [$requirements, 'clarifications']);
+                    Route::post('/requirements/{requirement}/start', [$requirements, 'start']);
+                    Route::post('/requirements/{requirement}/advance', [$requirements, 'advance']);
+                    Route::get('/requirements/{requirement}/progress', [$requirements, 'progress']);
+                    Route::post('/requirements/{requirement}/cancel', [$requirements, 'cancel']);
+                    Route::get('/requirements/{requirement}/tasks', [$requirements, 'tasks']);
+                    Route::post('/requirements/{requirement}/tasks', [$tasks, 'store']);
+
+                    Route::get('/tasks/{task}', [$tasks, 'show']);
+                    Route::patch('/tasks/{task}', [$tasks, 'update']);
+                    Route::post('/tasks/{task}/status', [$tasks, 'status']);
+                    Route::post('/tasks/{task}/dependencies', [$tasks, 'addDependency']);
+                    Route::delete('/tasks/{task}/dependencies/{dependsOn}', [$tasks, 'removeDependency']);
+                    Route::post('/tasks/{task}/assignment', [$tasks, 'assign']);
+                    Route::delete('/tasks/{task}/assignment', [$tasks, 'release']);
+                    Route::get('/tasks/{task}/executions', [$tasks, 'executions']);
+
+                    Route::get('/approvals', [$approvals, 'index']);
+                    Route::get('/approvals/{approval}', [$approvals, 'show']);
+                    Route::post('/approvals/{approval}/decision', [$approvals, 'decide']);
+                });
+
+            /*
             | Teach/Learn Course Catalogue Reader Agent - Web Interface Management
             | Start, stop, interval configuration, and continuous loop state without CLI.
             */
@@ -343,6 +435,9 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
                 Route::post('run-now', [\App\Http\Controllers\AI\ExamAssessmentAgentController::class, 'runNow']);
                 Route::post('interval', [\App\Http\Controllers\AI\ExamAssessmentAgentController::class, 'setInterval']);
                 Route::post('pipeline', [\App\Http\Controllers\AI\ExamAssessmentAgentController::class, 'pipeline']);
+                Route::get('question-paper/pool', [\App\Http\Controllers\AI\ExamAssessmentAgentController::class, 'questionPaperPool']);
+                Route::get('question-paper/runs', [\App\Http\Controllers\AI\ExamAssessmentAgentController::class, 'questionPaperRuns']);
+                Route::post('question-paper', [\App\Http\Controllers\AI\ExamAssessmentAgentController::class, 'questionPaper']);
                 Route::get('eso', [\App\Http\Controllers\AI\ExamAssessmentAgentController::class, 'eso']);
                 Route::get('history', [\App\Http\Controllers\AI\ExamAssessmentAgentController::class, 'history']);
             });
@@ -429,7 +524,7 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
             | Read / analyse / draft only. start/stop switch the continuous automation on and off; there
             | is deliberately no route that executes, sends or writes a business record.
             */
-            foreach (['users', 'attendance', 'fees-flow', 'exam-flow', 'timetable', 'admission-flow', 'transport-flow', 'inventory-flow'] as $pipelineModule) {
+            foreach (['users', 'attendance', 'fees-flow', 'exam-flow', 'exam-assessment-flow', 'timetable', 'admission-flow', 'transport-flow', 'inventory-flow'] as $pipelineModule) {
                 Route::prefix($pipelineModule . '/agent')->group(function () use ($pipelineModule) {
                     Route::get('state', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'state'])->defaults('module', $pipelineModule);
                     Route::get('eso', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'eso'])->defaults('module', $pipelineModule);
@@ -440,6 +535,13 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
                     Route::get('run', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'run'])->defaults('module', $pipelineModule);
                     Route::get('history', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'history'])->defaults('module', $pipelineModule);
                     Route::post('pipeline', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'pipeline'])->defaults('module', $pipelineModule);
+                    if ($pipelineModule === 'exam-assessment-flow') {
+                        // The chapter queue: runs on the server (worker / scheduler), so it carries on with no page open.
+                        Route::get('queue', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'queueState'])->defaults('module', $pipelineModule);
+                        Route::post('queue/start', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'queueStart'])->defaults('module', $pipelineModule);
+                        Route::post('queue/stop', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'queueStop'])->defaults('module', $pipelineModule);
+                        Route::post('queue/approve', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'queueApprove'])->defaults('module', $pipelineModule);
+                    }
                     if (in_array($pipelineModule, ['admission-flow', 'transport-flow', 'inventory-flow'], true)) {
                         // The action ledger: read it, and let an administrator approve or reject a pending action.
                         Route::get('actions', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'actions'])->defaults('module', $pipelineModule);

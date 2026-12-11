@@ -5,6 +5,7 @@ namespace App\Http\Controllers\G2gLms;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\G2gLms\Concerns\ResolvesLmsIdentity;
 use App\Services\G2gLms\DeepSeekAssessmentService;
+use App\Services\QuestionPapers\PaperChapterResolver;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -523,7 +524,7 @@ class CourseBuilderController extends Controller
             ->whereIn('chapter_id', $chapters->pluck('id'))
             ->where('show_hide', 1)
             ->orderBy('sort_order')
-            ->get()
+            ->get(\App\Models\lms\contentModel::columnsWithoutVideoData())
             ->groupBy('chapter_id');
 
         $chapters = $chapters->map(function ($chapter) use ($contentByChapter) {
@@ -673,7 +674,12 @@ class CourseBuilderController extends Controller
             'created_at' => now(),
         ]);
 
-        return $this->lmsOk(DB::table('content_master')->find($id), 'Content created', 201);
+        return $this->lmsOk(
+            DB::table('content_master')->where('id', $id)
+                ->first(\App\Models\lms\contentModel::columnsWithoutVideoData()),
+            'Content created',
+            201,
+        );
     }
 
     /** DELETE /api/g2g-lms/course-builder/content/{id} */
@@ -682,7 +688,7 @@ class CourseBuilderController extends Controller
         $context = $this->lmsContext($request);
 
         $content = DB::table('content_master')
-            ->where('id', $id)->where('sub_institute_id', $context['sub_institute_id'])->first();
+            ->where('id', $id)->where('sub_institute_id', $context['sub_institute_id'])->first(['id']);
 
         if (! $content) {
             return $this->lmsError('Content not found', 404);
@@ -756,7 +762,14 @@ class CourseBuilderController extends Controller
 
         $questionIds = (array) $request->input('question_ids', []);
 
-        $id = DB::table('question_paper')->insertGetId([
+        // Defaults to 'quiz', which is untouched; only a homework/assignment paper needs a chapter.
+        $examType = $request->input('exam_type', 'quiz');
+        $chapter = PaperChapterResolver::resolve($examType, $request->input('chapter_id'), $questionIds, $course->standard_id, $request->course_id, $context['sub_institute_id']);
+        if (! $chapter['ok']) {
+            return $this->lmsError($chapter['message'], 422);
+        }
+
+        $id = DB::table('question_paper')->insertGetId(($chapter['chapter_id'] && PaperChapterResolver::columnExists() ? ['chapter_id' => $chapter['chapter_id']] : []) + [
             'standard_id' => $course->standard_id,
             'subject_id' => $request->course_id,
             'paper_name' => $request->paper_name,

@@ -74,7 +74,8 @@ class ContentMetadataService
      */
     public function forContent(int $contentMasterId, ?int $subInstituteId = null): array
     {
-        $content = DB::table('content_master')->where('id', $contentMasterId)->first();
+        $content = DB::table('content_master')->where('id', $contentMasterId)
+            ->first(\App\Models\lms\contentModel::columnsWithoutVideoData());
 
         if (! $content) {
             return ['found' => false, 'content_master_id' => $contentMasterId];

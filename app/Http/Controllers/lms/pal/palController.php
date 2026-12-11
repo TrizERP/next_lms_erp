@@ -2325,7 +2325,7 @@ public function incrementContentVisit(Request $request)
          $grade_id = $request->input('grade_id');
          $hasContentUserProfile = Schema::hasColumn('content_master', 'user_profile_name');
 
-         $selectColumns = ['cm.*', 'sc.student_level'];
+         $selectColumns = array_merge(contentModel::columnsWithoutVideoData('cm'), ['sc.student_level']);
          if (Schema::hasColumn('suggested_content', 'content_visited')) {
              $selectColumns[] = 'sc.content_visited';
          }
@@ -2366,7 +2366,7 @@ public function incrementContentVisit(Request $request)
          }
 
          $contentIdColumn = $this->suggestedContentQuestionIdColumn();
-         $misconceptionSelectColumns = ['cm.*', 'sc.student_level'];
+         $misconceptionSelectColumns = array_merge(contentModel::columnsWithoutVideoData('cm'), ['sc.student_level']);
          if (Schema::hasColumn('suggested_content', 'content_visited')) {
              $misconceptionSelectColumns[] = 'sc.content_visited';
          }
@@ -2607,7 +2607,7 @@ public function getData($request)
             ->where('sub_std_map.standard_id', $standard_id)
             ->get()->toArray();
 
-        $content_data = contentModel::select('content_master.*')
+        $content_data = contentModel::select(contentModel::columnsWithoutVideoData())
     ->where(function ($query) use ($getIsLms, $sub_institute_id) {
         if ($getIsLms == 'Y') {
             $query->where('content_master.sub_institute_id', '1')

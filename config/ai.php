@@ -5,6 +5,10 @@
 // still pinned in a deployed .env is mapped forward to its replacement here, so a
 // stale environment keeps working without an .env edit on every server.
 $retiredGeminiModels = [
+    // The "latest" alias follows Google's newest Flash. On keys created after 2.5 was withdrawn it answered 404
+    // ("models/gemini-2.5-flash is no longer available to new users") and then 503 under load, which left the AI
+    // chat unable to answer anything. The preview id below answers on those keys.
+    'gemini-flash-latest' => 'gemini-3-flash-preview',
     'gemini-3.6-flash' => 'gemini-3-flash-preview',
     'gemini-3.6-pro'   => 'gemini-3-flash-preview',
     'gemini-2.5-pro'   => 'gemini-3-flash-preview',
@@ -14,21 +18,29 @@ $retiredGeminiModels = [
     'gemini-1.0-pro'   => 'gemini-3-flash-preview',
 ];
 
-$geminiModel = (static function () use ($retiredGeminiModels): string {
-    $model = trim((string) env('GEMINI_MODEL', ''));
+$normalizeGeminiModel = static function (mixed $value) use ($retiredGeminiModels): string {
+    $model = trim((string) $value);
+    if (str_starts_with($model, 'models/')) {
+        $model = substr($model, strlen('models/'));
+    }
 
-    return $retiredGeminiModels[$model] ?? ($model !== '' ? $model : 'gemini-3-flash-preview');
-})();
+    return $retiredGeminiModels[$model] ?? $model;
+};
+
+$geminiModel = $normalizeGeminiModel(env('GEMINI_MODEL'));
+if ($geminiModel === '') {
+    $geminiModel = 'gemini-3.6-flash';
+}
 
 // The model the document (homework / exam answer-sheet) client tries when the main
 // one is busy or out of quota. Empty means "no fallback". A retired id is remapped
 // the same way as above, so a stale GEMINI_FALLBACK_MODEL=gemini-2.5-flash resolves
 // to the main model and the client treats it as no fallback rather than retrying it.
-$geminiFallbackModel = (static function () use ($retiredGeminiModels): string {
-    $model = trim((string) env('GEMINI_FALLBACK_MODEL', ''));
+$geminiFallbackModel = $normalizeGeminiModel(env('GEMINI_FALLBACK_MODEL'));
 
-    return $retiredGeminiModels[$model] ?? $model;
-})();
+// Ids the Gemini API does not serve (verified against the model list). A catalogue row may still name one, so the client skips them
+// when it looks for a sibling model instead of spending a request on a 404.
+$unsupportedGeminiModels = ['gemini-3.6-pro'];
 
 // Seconds a whole-document Gemini call may take (see 'document_timeout' below). Anything
 // that is not a positive number falls back to 90 rather than being used: a 0 or a typo
@@ -51,6 +63,7 @@ return [
     // Retired Gemini ids -> replacement. Also applied to a model saved in AI Providers
     // (see AiConfigurationResolver::modelFor), not only to .env values.
     'retired_gemini_models' => $retiredGeminiModels,
+    'unsupported_gemini_models' => $unsupportedGeminiModels,
 
     // Base URL of the server that holds uploaded homework files (e.g. https://dev.triz.co.in).
     // Only for a machine that shares the database but not the files; empty on a real server.
@@ -2221,4 +2234,100 @@ return [
             ],
         ],
     ],
+    /*
+    | Central AI orchestrator.
+    |
+    | chat_bridge: when true, a chat question that spans two or more modules is also queued as an orchestration
+    | run and the answer says so. The chat answer itself is never changed. Default off.
+    */
+    'orchestration' => [
+        'chat_bridge' => (bool) env('AI_ORCHESTRATION_CHAT_BRIDGE', false),
+        // The every-minute scheduler entry (ai:orchestrator-tick). Off by default; the command itself always works.
+        'tick_enabled' => (bool) env('AI_ORCHESTRATOR_TICK_ENABLED', false),
+
+        // Where queued requests live: 'database' (workflow_runs rows: durable, shared by every worker) or 'cache' (the
+        // previous behaviour, kept as a fallback when workflow_runs is unavailable).
+        'queue_store' => env('AI_ORCHESTRATION_QUEUE_STORE', 'database'),
+
+        // Retries for a task whose agent failed or timed out. A task can set its own max_retries (0..max_retries_cap).
+        // Delay before retry n is min(max_delay, base_delay * factor^(n-1)) seconds, plus up to jitter_pct percent.
+        'retry' => [
+            'default_retries' => (int) env('AI_ORCHESTRATION_RETRIES', 1),
+            'max_retries_cap' => (int) env('AI_ORCHESTRATION_RETRIES_CAP', 3),
+            'base_delay' => (float) env('AI_ORCHESTRATION_RETRY_BASE_DELAY', 2),
+            'factor' => (float) env('AI_ORCHESTRATION_RETRY_FACTOR', 2),
+            'max_delay' => (float) env('AI_ORCHESTRATION_RETRY_MAX_DELAY', 60),
+            'jitter_pct' => (int) env('AI_ORCHESTRATION_RETRY_JITTER', 20),
+        ],
+
+        // task_timeout: seconds one agent attempt may take before it counts as timed_out (checked after the attempt in
+        // process, enforced as a hard deadline for parallel tasks). run_timeout: seconds a whole run may take.
+        'timeouts' => [
+            'task_timeout' => (int) env('AI_ORCHESTRATION_TASK_TIMEOUT', 300),
+            'run_timeout' => (int) env('AI_ORCHESTRATION_RUN_TIMEOUT', 900),
+        ],
+
+        // Parallel waves: independent tasks of a wave are dispatched as jobs on the existing database queue. If no
+        // worker claims a task within claim_wait seconds the orchestrator runs it itself, so a missing worker slows a
+        // run down but never stalls it.
+        'parallel' => [
+            'enabled' => (bool) env('AI_ORCHESTRATION_PARALLEL', false),
+            'queue' => env('AI_ORCHESTRATION_QUEUE', 'orchestration'),
+            'claim_wait' => (int) env('AI_ORCHESTRATION_CLAIM_WAIT', 15),
+            'poll_ms' => (int) env('AI_ORCHESTRATION_POLL_MS', 500),
+        ],
+
+        // A queued/running run holds a lease that the worker renews at every checkpoint. A lease that has expired means
+        // the worker died; the run is resumed from its last checkpoint, up to max_attempts times.
+        'lease' => [
+            'seconds' => (int) env('AI_ORCHESTRATION_LEASE', 900),
+            'max_attempts' => (int) env('AI_ORCHESTRATION_MAX_ATTEMPTS', 3),
+        ],
+
+        // Goal mode (LLM planning + observe/decide/replan). Off by default: nothing autonomous starts until this is on.
+        'goal' => [
+            'enabled' => (bool) env('AI_ORCHESTRATION_GOAL_ENABLED', false),
+            'max_iterations' => (int) env('AI_ORCHESTRATION_GOAL_MAX_ITERATIONS', 3),
+            'max_tasks' => (int) env('AI_ORCHESTRATION_GOAL_MAX_TASKS', 12),
+            // Cap on extra work agents may ask for through the orchestrator in one run.
+            'max_delegations' => (int) env('AI_ORCHESTRATION_MAX_DELEGATIONS', 4),
+            'ai_module' => env('AI_ORCHESTRATION_GOAL_MODULE', 'agent_reasoning'),
+        ],
+
+        // Chat integration. 'off' = chat untouched; 'ticket' = previous bridge (queue + one line); 'run' = chat runs
+        // the orchestration itself and streams its progress. The legacy chat_bridge flag still means 'ticket'.
+        'chat_mode' => env('AI_ORCHESTRATION_CHAT_MODE', 'off'),
+        // Seconds a chat turn may orchestrate before it stops (the run stays resumable from its checkpoint).
+        'chat_timeout' => (int) env('AI_ORCHESTRATION_CHAT_TIMEOUT', 90),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Autonomous Development pilot
+    |--------------------------------------------------------------------------
+    | Seven agents that analyse, plan, code, test, fix, review and open a (recorded, never real) pull request inside an
+    | isolated sandbox copy of a sample repository. OFF by default: nothing runs, and the agents refuse to start, until
+    | AI_DEV_PILOT_ENABLED is set. Sensitive file changes, commits and pull requests always wait for an administrator.
+    */
+    'dev_pilot' => [
+        'enabled' => (bool) env('AI_DEV_PILOT_ENABLED', false),
+        'sandbox_root' => env('AI_DEV_PILOT_SANDBOX_ROOT'),
+        'seed_path' => env('AI_DEV_PILOT_SEED_PATH'),
+        'ai_module' => env('AI_DEV_PILOT_MODULE', 'agent_reasoning'),
+        'base_branch' => env('AI_DEV_PILOT_BASE_BRANCH', 'main'),
+        'max_file_bytes' => (int) env('AI_DEV_PILOT_MAX_FILE_BYTES', 200000),
+        'max_files' => (int) env('AI_DEV_PILOT_MAX_FILES', 300),
+        'command_timeout' => (int) env('AI_DEV_PILOT_COMMAND_TIMEOUT', 60),
+        'fix_attempts' => (int) env('AI_DEV_PILOT_FIX_ATTEMPTS', 2),
+        'test_command' => ['php', 'tests/run.php'],
+        // Comma-separated folders a registered repository's seed path must sit inside. Empty: the folder holding seed_path.
+        'seed_roots' => array_values(array_filter(explode(',', (string) env('AI_DEV_PILOT_SEED_ROOTS', '')))),
+        'max_tasks_per_requirement' => (int) env('AI_DEV_PILOT_MAX_TASKS', 25),
+        'max_subtasks_per_task' => (int) env('AI_DEV_PILOT_MAX_SUBTASKS', 10),
+        // An analysed plan waits for an administrator before the Development Manager delegates it. Keep this on.
+        'require_plan_approval' => (bool) env('AI_DEV_PILOT_REQUIRE_PLAN_APPROVAL', true),
+        // Seconds one start/advance call of the requirement-to-task workflow may run agents for; it stops resumably.
+        'run_timeout' => (int) env('AI_DEV_PILOT_RUN_TIMEOUT', 1800),
+    ],
+
 ];

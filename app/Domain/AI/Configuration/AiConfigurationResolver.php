@@ -769,6 +769,11 @@ final class AiConfigurationResolver
             return $model;
         }
 
+        $model = trim($model);
+        if (str_starts_with($model, 'models/')) {
+            $model = substr($model, strlen('models/'));
+        }
+
         return ((array) config('ai.retired_gemini_models', []))[$model] ?? $model;
     }
 

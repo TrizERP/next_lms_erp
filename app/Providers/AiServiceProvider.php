@@ -20,6 +20,17 @@ use App\Domain\AI\Workspace\OntologyViewResolver;
 use App\Domain\AI\Workspace\PageTypeResolver;
 use App\Domain\AI\Workspace\RouteMatcher;
 use App\Domain\GenerativeAI\GenerationService;
+use App\Domain\Intelligence\Auth\ServiceTokenIssuer;
+use App\Domain\Intelligence\Auth\ServiceTokenVerifier;
+use App\Domain\Intelligence\Generate\TaskRouter;
+use App\Domain\Intelligence\Metering\QuotaGuard;
+use App\Domain\Intelligence\Recommend\Adapters\CurriculumPlanningRecommendAdapter;
+use App\Domain\Intelligence\Recommend\Adapters\EngagementRecommendAdapter;
+use App\Domain\Intelligence\Recommend\Adapters\ExamAssessmentRecommendAdapter;
+use App\Domain\Intelligence\Recommend\Adapters\FeesRecommendAdapter;
+use App\Domain\Intelligence\Recommend\Adapters\PalRecommendAdapter;
+use App\Domain\Intelligence\Recommend\RecommendAdapterRegistry;
+use App\Http\Middleware\Intelligence\IntelligenceAuth;
 use App\Domain\GenerativeAI\OutputValidator;
 use App\Domain\GenerativeAI\SafetyChecker;
 use App\Domain\Governance\EsoBindingRule;
@@ -74,6 +85,7 @@ class AiServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->mergeConfigFrom(config_path('ai.php'), 'ai');
+        $this->mergeConfigFrom(config_path('intelligence.php'), 'intelligence');
 
         $this->registerFoundation();
         $this->registerGovernance();
@@ -84,18 +96,90 @@ class AiServiceProvider extends ServiceProvider
         $this->registerWorkspace();
         $this->registerLifecycle();
         $this->registerK12();
+        $this->registerIntelligenceGateway();
     }
 
     public function boot(): void
     {
         $this->loadRoutesFrom(base_path('routes/ai.php'));
 
+        // The v1 front door. Off with INTELLIGENCE_API_ENABLED=false, without a deploy.
+        if (config('intelligence.enabled', true)) {
+            $this->loadRoutesFrom(base_path('routes/intelligence_v1.php'));
+        }
         RateLimiter::for('ai', function (Request $request) {
             $limit = (int) config('ai.rate_limit.per_minute', 60);
             $auth = $request->attributes->get('mcp_auth', []);
 
             return Limit::perMinute($limit)->by($auth['user_id'] ?? $request->ip());
         });
+    }
+
+    // ---- Intelligence API v1 gateway ---------------------------------------
+
+    /** The retiring secrets: a list, or the comma-separated environment value; blanks are dropped. @return list<string> */
+    private static function previousSecrets(mixed $configured): array
+    {
+        $list = is_string($configured) ? explode(',', $configured) : (array) $configured;
+
+        return array_values(array_filter(array_map(static fn ($secret) => trim((string) $secret), $list), static fn (string $secret) => $secret !== ''));
+    }
+
+    private function registerIntelligenceGateway(): void
+    {
+        $products = fn (): array => array_keys((array) config('intelligence.products', []));
+
+        $this->app->singleton(ServiceTokenVerifier::class, fn () => new ServiceTokenVerifier(
+            config('intelligence.service_tokens.secret'),
+            (string) config('intelligence.service_tokens.issuer'),
+            (int) config('intelligence.service_tokens.max_ttl_seconds'),
+            (int) config('intelligence.service_tokens.leeway_seconds'),
+            $products(),
+            self::previousSecrets(config('intelligence.service_tokens.previous_secrets')),
+        ));
+
+        $this->app->singleton(ServiceTokenIssuer::class, fn () => new ServiceTokenIssuer(
+            config('intelligence.service_tokens.secret'),
+            (string) config('intelligence.service_tokens.issuer'),
+            (int) config('intelligence.service_tokens.max_ttl_seconds'),
+            $products(),
+        ));
+
+        $this->app->singleton(QuotaGuard::class, fn ($app) => new QuotaGuard(
+            $app->make(\Illuminate\Cache\RateLimiter::class),
+            (array) config('intelligence.quota'),
+        ));
+
+        $this->app->singleton(\App\Domain\Intelligence\Metering\BillingExport::class, fn ($app) => new \App\Domain\Intelligence\Metering\BillingExport(
+            $app->make(\App\Domain\Intelligence\Metering\UsageReport::class),
+            (array) config('intelligence.billing.unit_prices', []),
+            (string) config('intelligence.billing.currency', 'USD'),
+        ));
+
+        $this->app->when(IntelligenceAuth::class)->needs('$products')->give($products);
+
+        // The client a product backend uses to call a gateway. Built on first use, so an app that never calls one
+        // (including the gateway host itself) needs no client settings.
+        $this->app->singleton(\App\Domain\Intelligence\Client\IntelligenceClient::class, fn ($app) => new \App\Domain\Intelligence\Client\IntelligenceClient(
+            $app->make(\Illuminate\Http\Client\Factory::class),
+            \App\Domain\Intelligence\Client\IntelligenceClientConfig::fromArray((array) config('intelligence.client', [])),
+        ));
+
+        // task_type => AI capability, from config; the gateway holds no provider or model preference of its own.
+        $this->app->bind(TaskRouter::class, fn () => new TaskRouter((array) config('intelligence.task_capabilities', [])));
+
+        // Goals go through the existing orchestration queue; JobService only knows this narrow seam.
+        $this->app->bind(\App\Domain\Intelligence\Jobs\GoalEngine::class, \App\Domain\Intelligence\Jobs\OrchestrationGoalEngine::class);
+
+        // One adapter per product module, each wrapping the resolver that module's own screen already uses.
+        // bind, not singleton: the registry is cheap and holds no state worth keeping between requests.
+        $this->app->bind(RecommendAdapterRegistry::class, fn ($app) => new RecommendAdapterRegistry([
+            $app->make(FeesRecommendAdapter::class),
+            $app->make(PalRecommendAdapter::class),
+            $app->make(ExamAssessmentRecommendAdapter::class),
+            $app->make(CurriculumPlanningRecommendAdapter::class),
+            $app->make(EngagementRecommendAdapter::class),
+        ]));
     }
 
     // ---- Ontology, graph, audit -------------------------------------------
@@ -382,6 +466,39 @@ class AiServiceProvider extends ServiceProvider
             $app->make(RecommendationDrafter::class),
             $app->make(ContextGraphResolver::class)
         ));
+
+        // ---- Autonomous Development pilot (sandboxed, off by default) -------
+        $this->app->singleton(\App\Domain\AI\DevPilot\DevPilotPolicy::class);
+        $this->app->bind(\App\Domain\AI\DevPilot\Model\DevModel::class, \App\Domain\AI\DevPilot\Model\AiModelDevModel::class);
+        // The work model (projects, requirements, tasks) reads agents from the one shared registry.
+        $this->app->bind(\App\Domain\AI\DevPilot\Work\AgentDirectory::class, \App\Domain\AI\DevPilot\Work\RegistryAgentDirectory::class);
+
+        // ---- Centralized AI Orchestration Layer ----------------------------
+
+        $this->app->singleton(\App\Domain\AI\Orchestration\CentralAgentRegistry::class, fn ($app) => new \App\Domain\AI\Orchestration\CentralAgentRegistry(
+            $app->make(AgentRegistry::class),
+            $app
+        ));
+
+        $this->app->singleton(\App\Domain\AI\Orchestration\OrchestrationGraphService::class, function ($app) {
+            $neo4j = null;
+
+            try {
+                $neo4j = $app->make(Neo4jService::class);
+            } catch (Throwable) {
+                $neo4j = null;
+            }
+
+            return new \App\Domain\AI\Orchestration\OrchestrationGraphService($neo4j);
+        });
+
+        $this->app->singleton(\App\Domain\AI\Orchestration\AgentSelector::class);
+        $this->app->singleton(\App\Domain\AI\Orchestration\TaskDecomposer::class);
+        $this->app->singleton(\App\Domain\AI\Orchestration\AgentHandoffBus::class);
+        $this->app->singleton(\App\Domain\AI\Orchestration\ExistingAgentExecutor::class);
+        $this->app->singleton(\App\Domain\AI\Orchestration\OrchestrationRunStore::class);
+        $this->app->singleton(\App\Domain\AI\Orchestration\WorkflowOrchestrator::class);
+        $this->app->singleton(\App\Domain\AI\Orchestration\MasterOrchestrationAgent::class);
     }
 
     // ---- AI Workspace ------------------------------------------------------
@@ -537,7 +654,8 @@ class AiServiceProvider extends ServiceProvider
                 // Third and last: reads the module's own bound tools when neither of the
                 // two above can route the question, so an unmapped question on a module
                 // page answers from that module's data instead of halting the turn.
-                $app->make(\App\Domain\AI\Lifecycle\Plan\ModuleReadPlanner::class)
+                $app->make(\App\Domain\AI\Lifecycle\Plan\ModuleReadPlanner::class),
+                $app->make(\App\Domain\AI\Conversation\DataAnswerAgent::class)
             )
         );
 
@@ -575,7 +693,8 @@ class AiServiceProvider extends ServiceProvider
                 $app->make(\App\Domain\AI\Conversation\GeneralAnswerService::class),
                 $app->make(\App\Domain\AI\Workspace\ModuleSuggestions::class),
                 $app->make(\App\Domain\AI\Conversation\FollowUpComposer::class),
-                $app->make(\App\Domain\AI\Conversation\ConversationalNarrator::class)
+                $app->make(\App\Domain\AI\Conversation\ConversationalNarrator::class),
+                $app->make(\App\Domain\AI\Conversation\DataAnswerAgent::class)
             )
         );
 

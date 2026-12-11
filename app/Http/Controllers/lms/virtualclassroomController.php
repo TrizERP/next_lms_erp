@@ -37,9 +37,11 @@ class virtualclassroomController extends Controller
         $sub_institute_id = $request->session()->get('sub_institute_id');
         $data['content_data'] = array();
         $marking_period_id = session()->get('term_id');
-        $data['content_data'] = contentModel::select('content_master.*', 'standard.name as standard_name',
+        $data['content_data'] = contentModel::select(array_merge(contentModel::columnsWithoutVideoData(), [
+            'standard.name as standard_name',
             'academic_section.title as grade_name',
-            'subject_name', 'chapter_name', 'tm.name as topic_name', 'stm.name as sub_topic_name')
+            'subject_name', 'chapter_name', 'tm.name as topic_name', 'stm.name as sub_topic_name',
+        ]))
             ->join('standard',function($join) use($marking_period_id){
                 $join->on('standard.id', '=', 'content_master.standard_id');
                 // ->when($marking_period_id,function($query) use($marking_period_id){

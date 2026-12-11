@@ -134,6 +134,8 @@ Route::get('academic-terms', [ApiLoginController::class, 'academicTerms'])->name
 Route::middleware('api.session')->get('own-profile', [\App\Http\Controllers\api\OwnProfileApiController::class, 'show']);
 // Native mobile shell bootstrap: identity + role menu, all derived from the JWT.
 Route::middleware('api.session')->get('mobile/bootstrap', [\App\Http\Controllers\api\MobileBootstrapApiController::class, 'show']);
+// The app reports which screens fell back to a legacy call (one log line each; see the controller).
+Route::middleware(['api.session', 'throttle:60,1,mobile-client-log'])->post('mobile/client-log', [\App\Http\Controllers\api\MobileClientLogApiController::class, 'store']);
 // Menus ticked "Mobile" in web Roles & Access (tblgroupwise_rights / tblindividual_rights .is_mobile).
 Route::middleware('api.session')->get('mobile/role-menu', [\App\Http\Controllers\api\MobileRoleMenuApiController::class, 'show']);
 
@@ -1238,6 +1240,27 @@ Route::prefix('v1')->middleware('api.session')->group(function () {
     Route::get('audit', [\App\Http\Controllers\api\v1\DocumentController::class, 'audit']);
 });
 
+/*
+|--------------------------------------------------------------------------
+| Image Library API v1
+|--------------------------------------------------------------------------
+| Real, licensed K-12 pictures with descriptions agents and teachers can search. Hosted as an `Images` tab in the Document
+| Library UI but a separate system: own tables, storage and search (see ImageLibraryController). Staff only.
+*/
+Route::prefix('v1/image-library')->middleware(['api.session', 'staff.only'])->group(function () {
+    Route::get('assets', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'index']);
+    Route::post('assets', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'store']);
+    Route::get('assets/{id}', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'show'])->whereNumber('id');
+    Route::patch('assets/{id}', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'update'])->whereNumber('id');
+    Route::delete('assets/{id}', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'destroy'])->whereNumber('id');
+    Route::post('assets/{id}/review', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'reviewAction'])->whereNumber('id');
+
+    Route::get('facets', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'facets']);
+    Route::get('curriculum', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'curriculum']);
+    Route::get('topics', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'topics']);
+    Route::patch('topics/{topicId}', [\App\Http\Controllers\api\v1\ImageLibraryController::class, 'updateTopic'])->whereNumber('topicId');
+});
+
 // ------------------------------------------------------------------
 // Capture Class Attendance via photo (Next.js). Stateless counterpart of
 // front_desk\classFaceAttendanceController; the Blade routes are unchanged.
@@ -1283,6 +1306,29 @@ Route::prefix('live-chat')->middleware(['api.session', 'livechat.identity'])->gr
 // Centralized Conversational AI Settings (Voice & Language synchronization across LMS K12, Enterprise, Brain, G2G)
 Route::match(['get'], 'ai/conversation/settings', [\App\Http\Controllers\AI\ConversationalSettingsController::class, 'getSettings']);
 Route::match(['put', 'post'], 'ai/conversation/settings', [\App\Http\Controllers\AI\ConversationalSettingsController::class, 'saveSettings']);
+
+// Teacher Workspace > Video Generation (see VideoGenerationController): reads for staff, spend/publish behind the content-create gate.
+// The media route has no session: a <video> tag cannot send a token, so it opens by a signed, expiring address.
+Route::get('lms/video-generation/media/{id}/{kind}', [\App\Http\Controllers\api\lms\VideoGenerationController::class, 'media'])
+    ->whereNumber('id')->where('kind', 'video|vtt|srt|poster')->middleware('signed:relative')->name('video-generation.media');
+Route::get('lms/content-master/{id}/media', [\App\Http\Controllers\api\lms\VideoGenerationController::class, 'contentMasterMedia'])
+    ->whereNumber('id')->name('content-master.media');
+Route::middleware(['api.session', 'staff.only'])->prefix('lms/video-generation')->group(function () {
+    Route::get('history', [\App\Http\Controllers\api\lms\VideoGenerationController::class, 'history']);
+    Route::get('projects/{id}', [\App\Http\Controllers\api\lms\VideoGenerationController::class, 'show'])->whereNumber('id');
+});
+Route::middleware(['api.session', 'lms.auth', 'perm:lms.content,create'])->prefix('lms/video-generation')->group(function () {
+    $c = \App\Http\Controllers\api\lms\VideoGenerationController::class;
+    Route::post('generate-plan', [$c, 'generatePlan'])->middleware('throttle:10,1');
+    Route::post('projects/{id}/plan', [$c, 'updatePlan'])->whereNumber('id');
+    Route::post('projects/{id}/approve-plan', [$c, 'approvePlan'])->whereNumber('id');
+    Route::post('projects/{id}/reopen-plan', [$c, 'reopenPlan'])->whereNumber('id');
+    Route::post('projects/{id}/retry-plan', [$c, 'retryPlan'])->whereNumber('id')->middleware('throttle:10,1');
+    Route::post('projects/{id}/render', [$c, 'render'])->whereNumber('id')->middleware('throttle:10,1');
+    Route::post('projects/{id}/publish', [$c, 'publish'])->whereNumber('id');
+    Route::post('projects/{id}/unpublish', [$c, 'unpublish'])->whereNumber('id');
+    Route::post('projects/{id}/discard', [$c, 'discard'])->whereNumber('id');
+});
 
 // Course Presentation pilot: the two choices and a read-only source pre-flight. See CoursePresentationController.
 Route::middleware(['api.session', 'staff.only'])->prefix('lms/course-presentation')->group(function () {

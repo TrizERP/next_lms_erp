@@ -87,7 +87,8 @@ class ApiLmsCourseController extends Controller
     public function viewContent(int|string $id): \Illuminate\Http\Response
     {
         $id = (int) $id;
-        $content = DB::table('content_master')->where('id', $id)->first();
+        $content = DB::table('content_master')->where('id', $id)
+            ->first(\App\Models\lms\contentModel::columnsWithoutVideoData());
 
         if (!$content) {
             return response(
@@ -2718,7 +2719,8 @@ HTML;
                 $query->whereNull('content_master.topic_id')
                     ->orWhere('content_master.topic_id', '0');
             });
-        $contentRows = $this->applyVisibilityFilter($contentRows)->get();
+        $contentRows = $this->applyVisibilityFilter($contentRows)
+            ->get(\App\Models\lms\contentModel::columnsWithoutVideoData());
 
         $contentByChapter = [];
         foreach ($contentRows as $content) {
@@ -2898,7 +2900,10 @@ HTML;
         // content_master.* so the payload the client already reads is unchanged.
         $content_query = DB::table('content_master')
             ->leftJoin('lms_concept', 'lms_concept.id', '=', 'content_master.concept_id')
-            ->select('content_master.*', 'lms_concept.name as concept_name')
+            ->select(array_merge(
+                \App\Models\lms\contentModel::columnsWithoutVideoData(),
+                ['lms_concept.name as concept_name'],
+            ))
             ->where(function ($query) use ($getIsLms, $sub_institute_id) {
                 if ($getIsLms == 'Y') {
                     $query->where('content_master.sub_institute_id', '1')

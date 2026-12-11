@@ -11,6 +11,208 @@ use PhpOffice\PhpSpreadsheet\IOFactory;
 
 class ImportApiController extends Controller
 {
+    /**
+     * Tables imported by the generic row writer below: one plain insert per row, no
+     * lookups into other tables beyond a student check. `key` is the natural key used to
+     * find an existing row, so re-importing the same file does not create duplicates.
+     */
+    private const SIMPLE_IMPORT_TABLES = [
+        'calendar_events' => [
+            'columns' => ['syear', 'school_date', 'title', 'description', 'event_type', 'standard'],
+            'required' => ['school_date', 'title', 'event_type'],
+            'key' => ['syear', 'school_date', 'title'],
+            'dates' => ['school_date'],
+        ],
+        'attendance_student' => [
+            'columns' => ['syear', 'student_id', 'attendance_date', 'attendance_code', 'standard_id', 'section_id', 'term_id', 'teacher_id', 'created_by'],
+            'required' => ['student_id', 'attendance_date', 'attendance_code'],
+            'key' => ['syear', 'student_id', 'attendance_date'],
+            'dates' => ['attendance_date'],
+        ],
+        // Staff attendance. A row identifies the user by user_id or, more usefully for a
+        // spreadsheet, by employee_no; `requiredAny` means at least one of them.
+        'hrms_attendances' => [
+            'columns' => ['user_id', 'employee_no', 'day', 'punchin_time', 'punchout_time'],
+            'required' => ['day'],
+            'requiredAny' => ['user_id', 'employee_no'],
+            'key' => ['user_id', 'day'],
+            'dates' => ['day'],
+        ],
+    ];
+
+    /**
+     * Writes one row of a SIMPLE_IMPORT_TABLES import.
+     *
+     * sub_institute_id always comes from the session, never from the file: a file must
+     * not be able to write into another school. Existing rows are left alone unless the
+     * upload chose overwrite (is_skip = 2).
+     *
+     * @return array{status: string, reason: string} status is inserted|overwritten|skipped|failed;
+     *         reason says why a row was not written and is empty otherwise.
+     */
+    private function importSimpleRow(string $table, array $row, ?int $isSkip, $subInstituteId, $syear): array
+    {
+        $cfg = self::SIMPLE_IMPORT_TABLES[$table];
+
+        $values = [];
+        foreach ($cfg['columns'] as $col) {
+            if (isset($row[$col]) && trim((string) $row[$col]) !== '') {
+                $values[$col] = trim((string) $row[$col]);
+            }
+        }
+        foreach ($cfg['required'] as $col) {
+            if (!isset($values[$col])) {
+                return ['status' => 'failed', 'reason' => "Required value missing: {$col} is empty."];
+            }
+        }
+        foreach ($cfg['dates'] as $col) {
+            $date = $this->parseImportDate($values[$col]);
+            if ($date === null) {
+                return ['status' => 'failed', 'reason' => "Invalid date in {$col}: \"{$values[$col]}\". Use yyyy-mm-dd or dd-mm-yyyy."];
+            }
+            $values[$col] = $date;
+        }
+        if (in_array('syear', $cfg['columns'], true)) {
+            $values['syear'] = $values['syear'] ?? $syear;
+        }
+
+        if ($table === 'calendar_events') {
+            $values['event_type'] = strtolower($values['event_type']);
+            if (!in_array($values['event_type'], ['event', 'holiday', 'vacation'], true)) {
+                return ['status' => 'failed', 'reason' => "Invalid event_type \"{$values['event_type']}\". Use event, holiday or vacation."];
+            }
+            if (mb_strlen($values['title']) > 50) {
+                return ['status' => 'failed', 'reason' => 'Title is longer than 50 characters.'];
+            }
+            if (mb_strlen($values['description'] ?? '') > 500) {
+                return ['status' => 'failed', 'reason' => 'Description is longer than 500 characters.'];
+            }
+        } elseif ($table === 'hrms_attendances') {
+            $user = DB::table('tbluser')->where('sub_institute_id', $subInstituteId);
+            if (isset($values['user_id'])) {
+                $user->where('id', $values['user_id']);
+            } elseif (isset($values['employee_no'])) {
+                $user->where('employee_no', $values['employee_no']);
+            } else {
+                return ['status' => 'failed', 'reason' => 'Required value missing: user_id and employee_no are both empty.'];
+            }
+            $found = $user->get(['id', 'employee_no']);
+            if ($found->count() === 0) {
+                $who = isset($values['user_id']) ? "User ID {$values['user_id']}" : "Employee number {$values['employee_no']}";
+                return ['status' => 'failed', 'reason' => "{$who} was not found in this school."];
+            }
+            if ($found->count() > 1) {
+                return ['status' => 'failed', 'reason' => "Employee number {$values['employee_no']} belongs to more than one user. Use user_id instead."];
+            }
+            $values['user_id'] = $found[0]->id;
+            $values['employee_no'] = $found[0]->employee_no ?: ($values['employee_no'] ?? null);
+
+            foreach (['punchin_time', 'punchout_time'] as $col) {
+                if (isset($values[$col])) {
+                    $parsed = $this->parsePunchTime($values[$col], $values['day']);
+                    if ($parsed === null) {
+                        return ['status' => 'failed', 'reason' => "Invalid time in {$col}: \"{$values[$col]}\". Use hh:mm or yyyy-mm-dd hh:mm."];
+                    }
+                    $values[$col] = $parsed;
+                }
+            }
+            if (isset($values['punchin_time'], $values['punchout_time'])) {
+                $seconds = strtotime($values['punchout_time']) - strtotime($values['punchin_time']);
+                if ($seconds < 0) {
+                    return ['status' => 'failed', 'reason' => 'Punch-out time is earlier than punch-in time.'];
+                }
+                $values['timestamp_diff'] = gmdate('H:i:s', min($seconds, 86399));
+            }
+        } elseif ($table === 'attendance_student') {
+            $values['attendance_code'] = strtoupper($values['attendance_code']);
+            $studentExists = DB::table('tblstudent')
+                ->where('id', $values['student_id'])
+                ->where('sub_institute_id', $subInstituteId)
+                ->exists();
+            if (!$studentExists) {
+                return ['status' => 'failed', 'reason' => "Student ID {$values['student_id']} does not exist in this school."];
+            }
+            if (mb_strlen($values['attendance_code']) > 50) {
+                return ['status' => 'failed', 'reason' => 'Attendance code is longer than 50 characters.'];
+            }
+        }
+
+        $values['sub_institute_id'] = $subInstituteId;
+        $key = array_intersect_key($values, array_flip(array_merge($cfg['key'], ['sub_institute_id'])));
+        $existingQuery = DB::table($table)->where($key);
+        if ($table === 'hrms_attendances') {
+            $existingQuery->whereNull('deleted_at');
+        }
+        $existing = $existingQuery->first();
+
+        if ($existing) {
+            if ($isSkip !== 2) {
+                return ['status' => 'skipped', 'reason' => 'Already exists for the same date, so it was left unchanged.'];
+            }
+            if (in_array($table, ['calendar_events', 'hrms_attendances'], true)) {
+                $values['updated_at'] = now();
+            }
+            DB::table($table)->where('id', $existing->id)->update($values);
+            return ['status' => 'overwritten', 'reason' => ''];
+        }
+
+        if ($table === 'hrms_attendances') {
+            $values += [
+                'status' => 1,
+                'client_id' => session()->get('client_id') ?: 0,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ];
+        }
+        DB::table($table)->insert($values);
+        return ['status' => 'inserted', 'reason' => ''];
+    }
+
+    /**
+     * Punch time as Y-m-d H:i:s. A bare time (09:05, 9:05:30, or an Excel time fraction)
+     * is placed on `$day`; a full date-time is used as given.
+     */
+    private function parsePunchTime(string $value, string $day): ?string
+    {
+        if (is_numeric($value)) {
+            $number = (float) $value;
+            if ($number >= 0 && $number < 1) {
+                return $day . ' ' . gmdate('H:i:s', (int) round($number * 86400));
+            }
+            if ($number > 20000) {
+                return \PhpOffice\PhpSpreadsheet\Shared\Date::excelToDateTimeObject($number)->format('Y-m-d H:i:s');
+            }
+            return null;
+        }
+        if (preg_match('/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/', $value, $m) && (int) $m[1] < 24 && (int) $m[2] < 60) {
+            return sprintf('%s %02d:%02d:%02d', $day, $m[1], $m[2], $m[3] ?? 0);
+        }
+        foreach (['Y-m-d H:i:s', 'Y-m-d H:i', 'd-m-Y H:i:s', 'd-m-Y H:i', 'd/m/Y H:i:s', 'd/m/Y H:i'] as $format) {
+            $parsed = \DateTime::createFromFormat('!' . $format, $value);
+            $errors = \DateTime::getLastErrors();
+            if ($parsed && (!$errors || ($errors['warning_count'] === 0 && $errors['error_count'] === 0))) {
+                return $parsed->format('Y-m-d H:i:s');
+            }
+        }
+        return null;
+    }
+
+    /** Accepts Y-m-d, d-m-Y, d/m/Y and Excel serial numbers; returns Y-m-d or null. */
+    private function parseImportDate(string $value): ?string
+    {
+        if (is_numeric($value) && (float) $value > 20000) {
+            return \PhpOffice\PhpSpreadsheet\Shared\Date::excelToDateTimeObject((float) $value)->format('Y-m-d');
+        }
+        foreach (['Y-m-d', 'd-m-Y', 'd/m/Y'] as $format) {
+            $parsed = \DateTime::createFromFormat('!' . $format, $value);
+            $errors = \DateTime::getLastErrors();
+            if ($parsed && (!$errors || ($errors['warning_count'] === 0 && $errors['error_count'] === 0))) {
+                return $parsed->format('Y-m-d');
+            }
+        }
+        return null;
+    }
+
     public function tables(Request $request)
     {
         $getTables = DB::table('import_table_fields')
@@ -146,6 +348,7 @@ class ImportApiController extends Controller
         $totalInsertRecordCount = 0;
         $totalRecordCount = 0;
         $failedFields = [];
+        $rowIssues = [];
 
         $data = DB::table('csv_data')->find($request->csv_data_file_id);
         if (!$data) {
@@ -157,6 +360,22 @@ class ImportApiController extends Controller
 
         $match_fields = json_decode($data->match_fields, true);
         $csv_data = json_decode($data->csv_data, true);
+
+        // Fail up front rather than rejecting every row one by one.
+        if (isset(self::SIMPLE_IMPORT_TABLES[$request->table_name])) {
+            $mapped = array_values(array_filter((array) $request->fields, fn ($f) => $f !== 0 && $f !== '0' && $f !== null && $f !== ''));
+            $missing = array_values(array_diff(self::SIMPLE_IMPORT_TABLES[$request->table_name]['required'], $mapped));
+            $anyOf = self::SIMPLE_IMPORT_TABLES[$request->table_name]['requiredAny'] ?? [];
+            if ($anyOf && !array_intersect($anyOf, $mapped)) {
+                $missing[] = implode(' or ', $anyOf);
+            }
+            if (!empty($missing)) {
+                return response()->json([
+                    'status' => '0',
+                    'message' => 'Map these required fields before importing: ' . implode(', ', $missing) . '.',
+                ]);
+            }
+        }
 
         if (is_array($csv_data)) {
             $totalRecordCount = count($csv_data);
@@ -187,6 +406,33 @@ class ImportApiController extends Controller
                 if (isset($prepareData['user_profile_id'])) {
                     $user_profile_id = DB::table('tbluserprofilemaster')->select('id')->where([['name', $prepareData['user_profile_id']], ['sub_institute_id', session()->get('sub_institute_id')]])->first();
                     if ($user_profile_id) $prepareData['user_profile_id'] = $user_profile_id->id;
+                }
+
+                if (isset(self::SIMPLE_IMPORT_TABLES[$request->table_name])) {
+                    $outcome = $this->importSimpleRow(
+                        $request->table_name,
+                        $prepareData,
+                        isset($data->is_skip) ? (int) $data->is_skip : null,
+                        $sub_institute_id,
+                        $syear
+                    );
+                    // Spreadsheet row = data index + 2 (1-based, and the header is row 1).
+                    $sheetRow = $rowKey + 2;
+                    if ($outcome['status'] === 'inserted') {
+                        $totalInsertRecordCount++;
+                    } elseif ($outcome['status'] === 'overwritten') {
+                        $totalOverwiteRecordCount++;
+                        $totalOverwiteRecordArray[] = $rowKey + 1;
+                    } elseif ($outcome['status'] === 'skipped') {
+                        $totalSkipRecordCount++;
+                        $totalSkipRecordArray[] = $rowKey + 1;
+                        $rowIssues[] = ['row' => $sheetRow, 'status' => 'skipped', 'reason' => $outcome['reason']];
+                    } else {
+                        $totalFailedRecordCount++;
+                        $totalFailedRecordArray[] = $rowKey + 1;
+                        $rowIssues[] = ['row' => $sheetRow, 'status' => 'failed', 'reason' => $outcome['reason']];
+                    }
+                    continue;
                 }
 
                 if ($request->table_name == 'tbluser') {
@@ -430,6 +676,7 @@ class ImportApiController extends Controller
                 'totalOverwiteRecordArray' => $totalOverwiteRecordArray,
                 'totalSkipRecordArray' => $totalSkipRecordArray,
                 'successCount' => $successCount,
+                'rowIssues' => $rowIssues,
             ],
         ]);
     }
@@ -447,9 +694,40 @@ class ImportApiController extends Controller
             DB::table('csv_data')->where('id', $request->csv_file_id)->update(['match_fields' => $data]);
         }
 
+        // Auto-match: the page sends the file's headers (already slugged, so "school_date"
+        // arrives as "schooldate") and the table's fields; compare with punctuation removed.
+        $normalise = fn ($s) => preg_replace('/[^a-z0-9]/', '', strtolower((string) $s));
+        $matched = [];
+        $usedFields = [];
+        $unmatchedCsv = [];
+        foreach ((array) $request->input('csv_header_fields', []) as $index => $header) {
+            $hit = null;
+            foreach ((array) $request->input('table_fields', []) as $tableField) {
+                $field = $tableField['field'] ?? null;
+                if (!$field || isset($usedFields[$field])) {
+                    continue;
+                }
+                $needle = $normalise($header);
+                if ($needle !== '' && ($needle === $normalise($field) || $needle === $normalise($tableField['display_field'] ?? ''))) {
+                    $hit = $tableField;
+                    break;
+                }
+            }
+            if ($hit) {
+                $usedFields[$hit['field']] = true;
+                $matched[] = ['csv_index' => $index, 'field' => $hit['field'], 'display_field' => $hit['display_field'] ?? $hit['field']];
+            } else {
+                $unmatchedCsv[] = $index;
+            }
+        }
+
         return response()->json([
             'status' => '1',
             'message' => 'Fields updated.',
+            'data' => [
+                'matched_fields' => $matched,
+                'unmatched_csv' => $unmatchedCsv,
+            ],
         ]);
     }
 }

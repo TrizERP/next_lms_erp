@@ -18,6 +18,9 @@ Route::middleware('lms.auth')->group(function () {
     Route::post('/workflow/runs/{id}/{action}', [EngineController::class, 'actOnRun'])
         ->where(['id' => '[0-9]+', 'action' => 'approve|reject|delegate'])
         ->middleware('perm:platform.workflow,update');
+    // Same overdue-step pass the scheduler tick makes, for one chain of this school.
+    Route::post('/workflow/run-now', [EngineController::class, 'runWorkflowNow'])
+        ->middleware('perm:platform.workflow,update');
 
     Route::get('/notifications/log', [EngineController::class, 'notificationLog'])->middleware('perm:platform.notification,update');
     Route::get('/notifications/inbox', [EngineController::class, 'notificationInbox'])->middleware('perm:platform.notification,update');

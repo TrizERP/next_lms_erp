@@ -120,18 +120,53 @@ final class UsageTrackingModelClient implements ModelClient
         return $result;
     }
 
+    /** @var array<string, array{0: float|null, 1: float|null}> */
+    private static array $rates = [];
+
+    /** Cost from the per-1k rates saved on the model row, or null when the model has not been priced. */
+    private static function costFor(string $modelId, ?int $input, ?int $output): ?float
+    {
+        if (! array_key_exists($modelId, self::$rates)) {
+            $row = DB::table('ai_models')->where('model_id', $modelId)->first(['input_cost_per_1k', 'output_cost_per_1k']);
+            self::$rates[$modelId] = $row ? [
+                $row->input_cost_per_1k === null ? null : (float) $row->input_cost_per_1k,
+                $row->output_cost_per_1k === null ? null : (float) $row->output_cost_per_1k,
+            ] : [null, null];
+        }
+        [$in, $out] = self::$rates[$modelId];
+        if ($in === null || $out === null || $input === null || $output === null) {
+            return null;
+        }
+
+        return round(($input / 1000) * $in + ($output / 1000) * $out, 6);
+    }
+
     private function record(?string $model, string $outcome, float $startedAt, ?string $error = null): void
     {
         // Usage logging must never be the reason a real AI call fails or
         // looks slower than it is to the caller.
         try {
-            DB::table('ai_usage_events')->insert([
+            $modelId = $model ?? $this->inner->defaultModel();
+            $tokens = \App\Domain\AI\Orchestration\OrchestrationUsageContext::takeTokens();
+            $run = \App\Domain\AI\Orchestration\OrchestrationUsageContext::current();
+
+            // Empty unless this call came through the Intelligence API gateway, so outside it the row is exactly what
+            // it always was. Inside it, the row is found by trace id and charged to the calling product.
+            DB::table('ai_usage_events')->insert(\App\Domain\Intelligence\Gateway\CallContext::usageColumns() + [
                 'product' => 'k12',
                 'provider' => class_basename($this->inner),
-                'model' => $model ?? $this->inner->defaultModel(),
+                'model' => $modelId,
+                'source' => $run['source'] ?? null,
+                'input_tokens' => $tokens['input'] ?? null,
+                'output_tokens' => $tokens['output'] ?? null,
+                // Only when an administrator has priced this model in ai_models; otherwise unknown stays null.
+                'estimated_cost_usd' => $tokens === null ? null : self::costFor($modelId, $tokens['input'] ?? null, $tokens['output'] ?? null),
                 'outcome' => $outcome,
                 'error' => $error !== null ? mb_substr($error, 0, 500) : null,
                 'latency_ms' => (int) round((microtime(true) - $startedAt) * 1000),
+                'related_type' => ($run['run_id'] ?? null) !== null ? 'workflow_runs' : null,
+                'related_id' => $run['run_id'] ?? null,
+                'user_id' => $run['user_id'] ?? null,
                 'sub_institute_id' => $this->subInstituteId,
                 'created_at' => now(),
             ]);

@@ -56,6 +56,8 @@ class AiPipelineWorkerCommand extends Command
                     $active += app(AttendanceAgentPipelineService::class)->tickActive(BackgroundTick::GRACE_SECONDS);
                     $active += app(\App\Services\AI\Fees\FeesSequencePipeline::class)->tickActive(BackgroundTick::GRACE_SECONDS);
                     $active += app(\App\Services\AI\Exam\ExamSequencePipeline::class)->tickActive(BackgroundTick::GRACE_SECONDS);
+                    $active += app(\App\Services\lms\ExamAssessmentAgentPipelineService::class)->tickActive(BackgroundTick::GRACE_SECONDS);
+                    $active += app(\App\Services\AI\ExamAssessment\ExamAssessmentSequencePipeline::class)->tickActive(BackgroundTick::GRACE_SECONDS);
                     $active += app(\App\Services\AI\Timetable\TimetableSequencePipeline::class)->tickActive(BackgroundTick::GRACE_SECONDS);
                     $active += app(\App\Services\AI\Admission\AdmissionSequencePipeline::class)->tickActive(BackgroundTick::GRACE_SECONDS);
                     $active += app(\App\Services\AI\Transport\TransportSequencePipeline::class)->tickActive(BackgroundTick::GRACE_SECONDS);
@@ -83,7 +85,8 @@ class AiPipelineWorkerCommand extends Command
                     break;
                 }
 
-                sleep($sleep);
+                $fastNext = app(\App\Services\AI\ExamAssessment\ExamAssessmentSequencePipeline::class)->hasRunningQueues();
+                sleep($fastNext ? 1 : $sleep);
             }
         } finally {
             if ((string) Cache::get(BackgroundTick::HEARTBEAT_KEY) === $pid) {

@@ -12,6 +12,7 @@ use App\Models\lms\questionpaperModel;
 use App\Models\school_setup\sub_std_mapModel;
 use App\Models\school_setup\subjectModel;
 use App\Models\student\tblstudentEnrollmentModel;
+use App\Services\QuestionPapers\PaperChapterResolver;
 use App\Support\LearnerContentScope;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -45,6 +46,22 @@ class ApiQuestionPaperController extends Controller
             if ($value !== null && $value !== '') {
                 $query->where("question_paper.$column", $value);
             }
+        }
+
+        // A paper has no chapter column of its own; its chapters are those of the questions it lists in question_ids.
+        // This only narrows a result set the caller's own scope (tenant, year, teacher timetable) already produced.
+        $chapterIds = array_values(array_filter(
+            array_map('intval', (array) $request->input('chapter_id', [])),
+            fn ($id) => $id > 0
+        ));
+
+        if (!empty($chapterIds)) {
+            $query->whereExists(function ($sub) use ($chapterIds) {
+                $sub->select(DB::raw(1))
+                    ->from('lms_question_master as lqm')
+                    ->whereRaw("FIND_IN_SET(lqm.id, REPLACE(question_paper.question_ids, ' ', '')) > 0")
+                    ->whereIn('lqm.chapter_id', $chapterIds);
+            });
         }
 
         return $query;
@@ -247,6 +264,18 @@ class ApiQuestionPaperController extends Controller
             'exam_type' => $request->input('exam_type'),
         ];
 
+        // Homework and assignment papers must carry a valid chapter; nothing is saved otherwise.
+        $chapter = PaperChapterResolver::resolve(
+            $questionpaper['exam_type'], $request->input('chapter_id'), $request->input('question_ids'),
+            $questionpaper['standard_id'], $questionpaper['subject_id'], $sub_institute_id
+        );
+        if (! $chapter['ok']) {
+            return response()->json(['status_code' => 0, 'message' => $chapter['message'], 'code' => $chapter['code']], 422);
+        }
+        if ($chapter['chapter_id'] && PaperChapterResolver::columnExists()) {
+            $questionpaper['chapter_id'] = $chapter['chapter_id'];
+        }
+
         $questionpaper_id = questionpaperModel::insertGetId($questionpaper);
 
         // Render and store the paper's PDF, exactly as the legacy web create
@@ -343,6 +372,19 @@ class ApiQuestionPaperController extends Controller
             'exam_type' => $request->input('exam_type'),
         ];
 
+        // Keep the chapter mapping in step with the questions on every edit. An edit that switches a paper to a
+        // non-homework/assignment type leaves any stored chapter alone.
+        $chapter = PaperChapterResolver::resolve(
+            $questionpaper['exam_type'], $request->input('chapter_id'), $request->input('questions'),
+            $questionpaper['standard_id'], $questionpaper['subject_id'], $sub_institute_id
+        );
+        if (! $chapter['ok']) {
+            return response()->json(['status_code' => 0, 'message' => $chapter['message'], 'code' => $chapter['code']], 422);
+        }
+        if ($chapter['chapter_id'] && PaperChapterResolver::columnExists()) {
+            $questionpaper['chapter_id'] = $chapter['chapter_id'];
+        }
+
         $open_date = $request->input('open_date');
         if ($open_date) {
             $questionpaper['open_date'] = date('Y-m-d H:i:s', strtotime($open_date));
@@ -356,6 +398,15 @@ class ApiQuestionPaperController extends Controller
         $updated = questionpaperModel::where("id", $id)->update($questionpaper);
 
         if ($updated) {
+            try {
+                (new questionpaperController())->generatePDF([
+                    'sub_institute_id' => $sub_institute_id,
+                    'syear' => $syear,
+                ], $id);
+            } catch (\Throwable $e) {
+                Log::error("ApiQuestionPaperController::update PDF generation failed for paper {$id}: {$e->getMessage()}");
+            }
+
             return response()->json([
                 'status_code' => 1,
                 'message' => 'Question-Paper Updated Successfully'
@@ -745,8 +796,8 @@ class ApiQuestionPaperController extends Controller
         $path = $this->locateStoredPaper($filename);
         $renderError = null;
 
-        // Missing on this host: render it once, then look again.
-        if ($path === null) {
+        // Missing on this host or cached from an older render lacking Indic/Hindi font glyphs: render cleanly now.
+        if ($path === null || \App\Services\Lms\QuestionPaperPdfRenderer::needsRegeneration($paper, $path)) {
             $renderError = $this->renderMissingPaper($paper);
             $path = $this->locateStoredPaper($filename);
         }

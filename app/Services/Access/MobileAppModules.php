@@ -64,13 +64,34 @@ class MobileAppModules
         }
 
         $sections = [];
+        $labels = (array) config('mobile_app_modules.group_labels.'.strtolower(trim($profileName)), []);
+
         foreach ($order as $group) {
             if (! empty($byGroup[$group])) {
-                $sections[] = ['title' => $group, 'items' => $byGroup[$group]];
+                $sections[] = ['title' => $labels[$group] ?? $group, 'items' => $byGroup[$group]];
             }
         }
 
         return $sections;
+    }
+
+    /**
+     * The screens to put first under "Quick actions" on this role's home, when the config names them for the role
+     * (see `mobile_app_modules.quick`). Only keys the role actually has are returned, in the configured order; empty
+     * means "no preference", and the app falls back to menu order.
+     *
+     * @return list<string>
+     */
+    public static function quickKeysFor(int $tenant, int $profileId, string $profileName): array
+    {
+        $configured = (array) config('mobile_app_modules.quick.'.strtolower(trim($profileName)), []);
+        if ($configured === []) {
+            return [];
+        }
+
+        $granted = array_flip(self::grantedKeys($tenant, $profileId));
+
+        return array_values(array_filter($configured, fn ($k) => isset($granted[$k])));
     }
 
     /** A short fingerprint of what the role can open; the app re-fetches its menu when this changes. */

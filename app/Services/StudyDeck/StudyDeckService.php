@@ -49,6 +49,12 @@ class StudyDeckService
         // Generation waits for the picture search (the anonymous API takes 9-17 s); the Learn page keeps its short timeout.
         $search = ($search ?? app(ConceptImageSearchService::class))->forBatch();
         $imagePlanner = new ImagePlanner($search, $images, null, 2.0, new ImageRelevanceJudge($completer));
+        // The Image Library's approved pictures, offered ahead of web results. Off unless image_library.use_in_decks is set.
+        if (\App\Services\ImageLibrary\Integration\LibraryImageSearch::enabled()) {
+            $imagePlanner
+                ->withProviders(['library' => fn (string $q, int $n): array => app(\App\Services\ImageLibrary\Integration\LibraryImageSearch::class)->search($q, $n)])
+                ->useProviders(['library']);
+        }
 
         return new self(
             new ConceptContextBuilder(),

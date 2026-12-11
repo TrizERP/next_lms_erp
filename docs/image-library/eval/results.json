@@ -1,0 +1,304 @@
+{
+    "counts": {
+        "golden": 310,
+        "graded_both": 310,
+        "judged": 310
+    },
+    "agreement": {
+        "exact": 0.858,
+        "within_one": 0.997,
+        "weighted_kappa_0_3": 0.873,
+        "kappa_usable_vs_not": 0.819,
+        "grade_distribution_A": [
+            76,
+            160,
+            63,
+            11
+        ],
+        "grade_distribution_B": {
+            "1": 149,
+            "2": 72,
+            "0": 80,
+            "3": 9
+        },
+        "confusion_A_rows_B_cols": [
+            [
+                70,
+                5,
+                1,
+                0
+            ],
+            [
+                10,
+                137,
+                13,
+                0
+            ],
+            [
+                0,
+                7,
+                53,
+                3
+            ],
+            [
+                0,
+                0,
+                5,
+                6
+            ]
+        ]
+    },
+    "methods": {
+        "current rule": {
+            "setting": "unchanged",
+            "dev": {
+                "listed": 79,
+                "tp": 21,
+                "usable_total": 35,
+                "precision": 0.26582278481012656,
+                "recall": 0.6
+            },
+            "heldout": {
+                "listed": 72,
+                "tp": 19,
+                "usable_total": 32,
+                "precision": 0.2638888888888889,
+                "recall": 0.59375
+            },
+            "heldout_non_label_pictures": {
+                "listed": 42,
+                "tp": 11,
+                "usable_total": 16,
+                "precision": 0.2619047619047619,
+                "recall": 0.6875
+            },
+            "false_accept_ci": [
+                0.624,
+                0.824
+            ],
+            "beats_current_rule": false
+        },
+        "vision judge + OCR label check": {
+            "setting": "judge>=2, label coverage>=off",
+            "dev": {
+                "listed": 41,
+                "tp": 33,
+                "usable_total": 35,
+                "precision": 0.8048780487804879,
+                "recall": 0.9428571428571428
+            },
+            "heldout": {
+                "listed": 39,
+                "tp": 30,
+                "usable_total": 32,
+                "precision": 0.7692307692307693,
+                "recall": 0.9375
+            },
+            "heldout_non_label_pictures": {
+                "listed": 21,
+                "tp": 15,
+                "usable_total": 16,
+                "precision": 0.7142857142857143,
+                "recall": 0.9375
+            },
+            "false_accept_ci": [
+                0.126,
+                0.383
+            ],
+            "beats_current_rule": true
+        },
+        "textbook-caption matching": {
+            "setting": "textbook score>=0.05",
+            "dev": {
+                "listed": 66,
+                "tp": 23,
+                "usable_total": 35,
+                "precision": 0.3484848484848485,
+                "recall": 0.6571428571428571
+            },
+            "heldout": {
+                "listed": 61,
+                "tp": 24,
+                "usable_total": 32,
+                "precision": 0.39344262295081966,
+                "recall": 0.75
+            },
+            "heldout_non_label_pictures": {
+                "listed": 36,
+                "tp": 10,
+                "usable_total": 16,
+                "precision": 0.2777777777777778,
+                "recall": 0.625
+            },
+            "false_accept_ci": [
+                0.481,
+                0.719
+            ],
+            "beats_current_rule": true
+        }
+    },
+    "current_rule_per_topic": {
+        "heldout": {
+            "topics": 25,
+            "precision_at_3": 0.27999999999999997,
+            "topics_with_picks": 25,
+            "coverage_usable": 0.64,
+            "coverage_teach_ready": 0.08,
+            "covered": 16,
+            "misses": {
+                "2067": "the rule picked wrong ones",
+                "2095": "the rule picked wrong ones",
+                "2060": "a usable picture existed but the rule rejected it",
+                "24410": "the rule picked wrong ones",
+                "24420": "the rule picked wrong ones",
+                "24194": "a usable picture existed but the rule rejected it",
+                "24122": "the rule picked wrong ones",
+                "24117": "the rule picked wrong ones",
+                "24119": "the rule picked wrong ones"
+            }
+        },
+        "dev": {
+            "topics": 28,
+            "precision_at_3": 0.25925925925925924,
+            "topics_with_picks": 27,
+            "coverage_usable": 0.4642857142857143,
+            "coverage_teach_ready": 0.10714285714285714,
+            "covered": 13,
+            "misses": {
+                "2107": "a usable picture existed but the rule rejected it",
+                "2104": "the rule picked wrong ones",
+                "2134": "the rule picked wrong ones",
+                "2119": "the rule picked wrong ones",
+                "24451": "the rule picked wrong ones",
+                "24441": "the rule picked wrong ones",
+                "24434": "a usable picture existed but the rule rejected it",
+                "24203": "the rule picked wrong ones",
+                "24141": "a usable picture existed but the rule rejected it",
+                "24113": "the rule picked wrong ones",
+                "24395": "a usable picture existed but the rule rejected it",
+                "24298": "the rule picked wrong ones",
+                "24490": "the rule picked wrong ones",
+                "24495": "the rule picked wrong ones",
+                "24575": "the rule picked wrong ones"
+            }
+        }
+    },
+    "picks_by_subject": {
+        "Economics": {
+            "n": 12,
+            "usable": 1
+        },
+        "English": {
+            "n": 6,
+            "usable": 2
+        },
+        "English-2": {
+            "n": 6,
+            "usable": 1
+        },
+        "Health and PE": {
+            "n": 18,
+            "usable": 7
+        },
+        "Hindi-A": {
+            "n": 9,
+            "usable": 3
+        },
+        "Hindi-B": {
+            "n": 9,
+            "usable": 2
+        },
+        "Mathematics": {
+            "n": 20,
+            "usable": 3
+        },
+        "Science": {
+            "n": 44,
+            "usable": 12
+        },
+        "Social Science": {
+            "n": 6,
+            "usable": 0
+        },
+        "Social Sciences-2": {
+            "n": 12,
+            "usable": 7
+        },
+        "Social Sciences-3": {
+            "n": 9,
+            "usable": 2
+        }
+    },
+    "picks_by_kind": {
+        "apparatus_or_circuit": {
+            "n": 1,
+            "usable": 1
+        },
+        "artwork": {
+            "n": 13,
+            "usable": 3
+        },
+        "chart": {
+            "n": 7,
+            "usable": 1
+        },
+        "diagram": {
+            "n": 42,
+            "usable": 16
+        },
+        "map": {
+            "n": 7,
+            "usable": 0
+        },
+        "other": {
+            "n": 2,
+            "usable": 0
+        },
+        "photograph": {
+            "n": 79,
+            "usable": 19
+        }
+    },
+    "reason_codes_for_unusable_picks": {
+        "ADJACENT_ONLY": 66,
+        "NOT_A_TEACHING_PICTURE": 42,
+        "WRONG_CONCEPT": 29,
+        "WRONG_REGION": 25,
+        "LABEL_MISSING": 18,
+        "LEVEL_TOO_ADVANCED": 17,
+        "CLUTTERED": 17,
+        "LABEL_LANGUAGE": 11,
+        "WRONG_SUBJECT": 7,
+        "LOW_RESOLUTION": 4,
+        "UNSUITABLE_CONTENT": 4,
+        "LABEL_ILLEGIBLE": 3,
+        "SERIES_DUPLICATE": 2,
+        "OTHER": 2,
+        "LABEL_WRONG": 2,
+        "LEVEL_TOO_BASIC": 2,
+        "MAP_BOUNDARY": 2
+    },
+    "label_check_heldout_at_0.5": {
+        "labelled": 69,
+        "unusable": 58,
+        "caught": 53,
+        "usable": 11,
+        "wrongly_rejected": 10
+    },
+    "textbook_coverage": {
+        "pairs": 310,
+        "with_caption": 12,
+        "with_any_evidence": 310
+    },
+    "exploratory_depicts_tags": {
+        "pairs_with_tags": 106,
+        "of": 310,
+        "listed_when_tag_matches_topic": {
+            "listed": 31,
+            "tp": 15,
+            "usable_total": 33,
+            "precision": 0.4838709677419355,
+            "recall": 0.45454545454545453
+        }
+    }
+}

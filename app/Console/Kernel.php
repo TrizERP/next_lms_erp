@@ -20,6 +20,21 @@ class Kernel extends ConsoleKernel
     {
         // $schedule->command('check:broken-links')->everyMinute();
 
+        // Brain intelligence, refreshed every night from the day before's data, so the dashboards open on today's signals
+        // (new since yesterday, resolved since yesterday). Only schools the Brain already tracks, for their current year; the
+        // run is idempotent. A run takes minutes per school, so it goes in the background with a long lock.
+        // Dashboard figures, recorded late each evening so tomorrow's dashboard can say how each moved since today. The same figures
+        // are also recorded whenever a school-wide dashboard is opened; this makes sure a day is on file when nobody opened one.
+        $schedule->command('dashboards:snapshot')
+            ->dailyAt('23:50')
+            ->withoutOverlapping(60)
+            ->runInBackground();
+
+        $schedule->command('brain:intelligence --active')
+            ->dailyAt('01:00')
+            ->withoutOverlapping(240)
+            ->runInBackground();
+
         // Platform services: runs each school's due scheduled tasks, retries queued
         // notifications and escalates overdue approvals. withoutOverlapping(5) so a
         // run that dies cannot hold the lock for the default 24 hours.
@@ -27,6 +42,9 @@ class Kernel extends ConsoleKernel
 
         // AI generation queues (ai-docs / ai-decks): re-run or fail jobs whose worker died. Never touches a job whose worker is alive.
         $schedule->command('ai:queue-recover')->everyMinute()->withoutOverlapping(5);
+
+        // Frames kept to resume video renders: removes the ones that are stored, orphaned, 7 days idle or over the disk cap.
+        $schedule->command('video:sweep-frames')->dailyAt('03:30')->withoutOverlapping(60);
 
         // Course Catalogue Reader Agent: Continuous 5-tier content hierarchy validation
         // Validates: Standard -> Subject -> Chapter -> Topic -> Intelligence
@@ -58,6 +76,8 @@ class Kernel extends ConsoleKernel
             app(\App\Services\AI\Attendance\AttendanceAgentPipelineService::class)->tickActive();
             app(\App\Services\AI\Fees\FeesSequencePipeline::class)->tickActive();
             app(\App\Services\AI\Exam\ExamSequencePipeline::class)->tickActive();
+            app(\App\Services\lms\ExamAssessmentAgentPipelineService::class)->tickActive();
+            app(\App\Services\AI\ExamAssessment\ExamAssessmentSequencePipeline::class)->tickActive();
             app(\App\Services\AI\Timetable\TimetableSequencePipeline::class)->tickActive();
             app(\App\Services\AI\Admission\AdmissionSequencePipeline::class)->tickActive();
             app(\App\Services\AI\Transport\TransportSequencePipeline::class)->tickActive();
@@ -66,10 +86,16 @@ class Kernel extends ConsoleKernel
             // Also keep the long-lived worker running while any automation is active, so a cycle that takes longer than a
             // minute is never the only thing driving the sequence. A no-op while every automation is stopped.
             $active = \Illuminate\Support\Facades\Cache::get(\App\Services\AI\Pipeline\ModuleAgentPipeline::AUTO_INDEX, []);
-            if (is_array($active) && $active !== []) {
+            $eaQueueRunning = app(\App\Services\AI\ExamAssessment\ExamAssessmentSequencePipeline::class)->hasRunningQueues();
+            if ((is_array($active) && $active !== []) || $eaQueueRunning) {
                 \App\Services\AI\Pipeline\BackgroundTick::ensureWorker();
             }
         })->everyMinute()->name('users-attendance-agent-tick')->withoutOverlapping(15);
+
+        // Central AI orchestrator: runs queued orchestration requests, recovers stuck ones and watches the agent
+        // fleet. Off until AI_ORCHESTRATOR_TICK_ENABLED=true; ai:orchestrator-tick can always be run by hand.
+        $schedule->command('ai:orchestrator-tick')->everyMinute()->name('ai-orchestrator-tick')->withoutOverlapping(15)
+            ->when(fn () => (bool) config('ai.orchestration.tick_enabled', false));
 
         // MariaDB -> Neo4j outbox. Controllers flush inline so a change is
         // visible immediately; this is the safety net that catches anything the

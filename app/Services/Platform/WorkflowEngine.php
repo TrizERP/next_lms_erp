@@ -4,7 +4,9 @@ namespace App\Services\Platform;
 
 use App\Models\Platform\PlatformWorkflow;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use InvalidArgumentException;
+use Throwable;
 
 /**
  * Runs an approval chain against a real record.
@@ -57,6 +59,28 @@ class WorkflowEngine
             throw new InvalidArgumentException("There is no active approval chain for {$flowKey}. Activate one in Approval workflows first.");
         }
 
+        return $this->startOnChain($tenantId, $workflow, $entityType, $entityId, $requestedBy, $requestedByName, $title, $payload, $isSample);
+    }
+
+    /**
+     * Starts a run on ONE given chain — used by Run now's test request, which
+     * must go through the chain whose row was clicked, not whichever active
+     * chain on the same point happens to be newest (what start() picks).
+     *
+     * @return array<string,mixed> the run, with its steps
+     */
+    public function startOnChain(
+        int $tenantId,
+        PlatformWorkflow $workflow,
+        string $entityType,
+        string $entityId,
+        ?int $requestedBy,
+        ?string $requestedByName,
+        ?string $title = null,
+        array $payload = [],
+        bool $isSample = false
+    ): array {
+        $flowKey = (string) $workflow->flow_key;
         $steps = array_values((array) $workflow->steps);
         if ($steps === []) {
             throw new InvalidArgumentException('That approval chain has no steps.');
@@ -195,10 +219,44 @@ class WorkflowEngine
      * beyond the `escalated_at` stamp every breached step gets — there is
      * nothing further to automate for either today.)
      *
-     * @return int number of steps acted on
+     * @param  int|null  $tenantId  Null for the scheduler tick (every school); a
+     *                               school id for Run now, so one school's button
+     *                               never acts on another school's runs.
+     * @param  int|null  $workflowId  Limit the pass to one chain's runs (Run now on
+     *                                a single workflow row).
+     * @return int number of overdue steps processed (failed steps excluded)
      */
-    public function escalateOverdue(): int
+    public function escalateOverdue(?int $tenantId = null, ?int $workflowId = null): int
     {
+        $outcome = $this->escalateOverdueDetailed($tenantId, $workflowId);
+
+        return $outcome['processed'];
+    }
+
+    /**
+     * The same pass, reporting what REALLY happened to each overdue step, so
+     * Run now can say it rather than call every stamped step a success.
+     *
+     * One step failing no longer aborts the pass: its transaction rolls back,
+     * the failure is logged with the full error and counted, and the other
+     * steps (and, in the tick, the other schools' tasks) still run.
+     *
+     * @return array{
+     *     processed:int,
+     *     auto_approved:int, escalated:int, reassigned:int,
+     *     no_manager:int, marked_only:int,
+     *     failed:int, errors:list<string>
+     * }
+     */
+    public function escalateOverdueDetailed(?int $tenantId = null, ?int $workflowId = null): array
+    {
+        $outcome = [
+            'processed' => 0,
+            'auto_approved' => 0, 'escalated' => 0, 'reassigned' => 0,
+            'no_manager' => 0, 'marked_only' => 0,
+            'failed' => 0, 'errors' => [],
+        ];
+
         $due = DB::table('platform_workflow_run_steps as s')
             ->join('platform_workflow_runs as r', 'r.id', '=', 's.run_id')
             ->where('s.status', 'pending')
@@ -207,13 +265,40 @@ class WorkflowEngine
             ->whereNull('s.escalated_at')
             ->where('s.on_breach', '!=', 'none')
             ->where('r.status', 'pending')
+            ->when($tenantId !== null, fn ($q) => $q->where('r.sub_institute_id', $tenantId))
+            ->when($workflowId !== null, fn ($q) => $q->where('r.workflow_id', $workflowId))
             ->select('s.*', 'r.sub_institute_id as tenant', 'r.requested_by')
             ->get();
 
-        $count = 0;
         foreach ($due as $step) {
-            DB::transaction(function () use ($step, &$count) {
+            try {
+                $result = $this->escalateStep($step);
+                $outcome[$result]++;
+                $outcome['processed']++;
+            } catch (Throwable $e) {
+                Log::error('Workflow escalation failed', [
+                    'step_id' => $step->id, 'run_id' => $step->run_id, 'tenant' => $step->tenant,
+                    'on_breach' => $step->on_breach, 'error' => $e->getMessage(),
+                ]);
+                $outcome['failed']++;
+                // A safe sentence for the screen; the raw error stays in the log.
+                $outcome['errors'][] = "Step \"{$step->step_name}\" on request #{$step->run_id} could not be processed.";
+            }
+        }
+
+        return $outcome;
+    }
+
+    /**
+     * Applies one overdue step's on_breach action in its own transaction.
+     *
+     * @return 'auto_approved'|'escalated'|'reassigned'|'no_manager'|'marked_only'
+     */
+    private function escalateStep(object $step): string
+    {
+        return DB::transaction(function () use ($step): string {
                 $now = now();
+                $result = 'marked_only';
                 DB::table('platform_workflow_run_steps')->where('id', $step->id)->update([
                     'escalated_at' => $now,
                     'updated_at' => $now,
@@ -226,9 +311,11 @@ class WorkflowEngine
                         'acted_at' => $now,
                     ]);
                     $this->advance((int) $step->run_id, (int) $step->step_order, $now);
+                    $result = 'auto_approved';
                 } elseif ($step->on_breach === 'escalate') {
                     DB::table('platform_workflow_run_steps')->where('id', $step->id)->update(['status' => 'escalated']);
                     $this->advance((int) $step->run_id, (int) $step->step_order, $now);
+                    $result = 'escalated';
                 } elseif ($step->on_breach === 'escalate_to_manager') {
                     $manager = $step->assignee_user_id !== null && $this->approvers !== null
                         ? $this->approvers->resolve((int) $step->tenant, 'reporting_manager', ['requested_by' => (int) $step->assignee_user_id])
@@ -245,24 +332,27 @@ class WorkflowEngine
                         DB::table('platform_workflow_run_steps')->where('id', $step->id)->update([
                             'assignee_user_id' => $manager,
                         ]);
+                        $result = 'reassigned';
+                    } else {
+                        // No manager resolvable: same fallback as `escalate` above
+                        // minus the advance — the step stays pending, escalated_at
+                        // is already stamped, nothing is invented.
+                        $result = 'no_manager';
                     }
-                    // No manager resolvable: same fallback as `escalate` above
-                    // minus the advance — the step stays pending, escalated_at
-                    // is already stamped, nothing is invented.
                 }
+                // remind / auto_reject: only the escalated_at stamp — reported
+                // as `marked_only`, never as if a reminder or rejection happened.
 
                 if (class_exists(AuditTrail::class)) {
                     AuditTrail::record((int) $step->tenant, 'platform', 'workflow', 'escalated', [
                         'entity_type' => 'workflow_run',
                         'entity_id' => $step->run_id,
-                        'after' => ['step' => $step->step_name, 'on_breach' => $step->on_breach],
+                        'after' => ['step' => $step->step_name, 'on_breach' => $step->on_breach, 'result' => $result],
                     ]);
                 }
-                $count++;
-            });
-        }
 
-        return $count;
+                return $result;
+        });
     }
 
     /**

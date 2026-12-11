@@ -3,7 +3,7 @@
 **Date:** 2026-08-12
 **Scope:** Wire the PAL V4 Content Intelligence Layer (4-type content model, metadata schema, misconception library, Bloom's ladder, authoring workflow) into the live Laravel LMS and the existing PAL V4 engine.
 **Source spec:** `PAL_V4_Content_Intelligence_Layer.md` (v4.0, March 2026)
-**Builds on:** [`pal-migration.md`](../pal-migration.md) — every verified fact there about `pal.auth`, tenant resolution and the `/lms/*` vs `/api/pal/*` split carries forward unchanged.
+**Builds on:** [`pal-migration.md`](pal-migration.md) — every verified fact there about `pal.auth`, tenant resolution and the `/lms/*` vs `/api/pal/*` split carries forward unchanged.
 **Sequenced against:** [`neo4j-full-erp-graph-master-prompt.md`](./neo4j-full-erp-graph-master-prompt.md) — §7 of this doc may not start until that migration clears its Phase 0 freeze.
 
 ---
@@ -226,7 +226,7 @@ Laravel 12 / PHP 8.2 LMS+ERP (`c:\xampp\htdocs\next_lms_erp`, MariaDB `vivek_erp
 Read these first, in order, and treat them as authority over your own assumptions:
   docs/lms-pal-content-intelligence-master-prompt.md   (this plan — CONTENT LAW is in §3)
   PAL_V4_Content_Intelligence_Layer.md                 (the product spec)
-  pal-migration.md                                     (verified facts about the PAL engine)
+  docs/pal-migration.md                                (verified facts about the PAL engine)
   docs/neo4j-migration-status.md                       (why Neo4j is frozen)
 
 GROUND TRUTH — do not re-derive, do not contradict without new evidence

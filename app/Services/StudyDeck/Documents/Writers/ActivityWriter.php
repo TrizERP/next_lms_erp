@@ -214,7 +214,7 @@ class ActivityWriter extends DocumentWriter
         // fold the surplus ones into the others here, then judge the result by the same rules.
         // The same for the variety a set of six or more must have (a quiz or matching, say) when the model leaves one out every time.
         // A plan that leaves concepts out (18 of 42 in one run, every round) gets them added to activities that have room.
-        $merged = self::ensureVariety(self::fitToMax(self::coverMissing($plan, $scope, $map), $max));
+        $merged = self::ensureVariety(self::fitToMax(self::coverMissing(self::limitConcepts($plan), $scope, $map), $max));
         if ($merged !== $plan) {
             $mergedErrors = self::planProblems($merged, $scope, $map, $min, $max, $this->compact);
             if ($mergedErrors === []) {
@@ -329,6 +329,29 @@ class ActivityWriter extends DocumentWriter
         }
 
         return $plan;
+    }
+
+    /**
+     * Brings every activity within the 1..MAX_CONCEPTS concepts rule: one listing more than MAX_CONCEPTS keeps the first ones (the
+     * rest are given to another activity by coverMissing afterwards), and one left with no concept at all is dropped.
+     *
+     * @param array<int,array<string,mixed>> $plan
+     * @return array<int,array<string,mixed>>
+     */
+    public static function limitConcepts(array $plan): array
+    {
+        $out = [];
+        foreach (array_values($plan) as $a) {
+            $a['concept_ids'] = array_slice(array_values($a['concept_ids']), 0, self::MAX_CONCEPTS);
+            if ($a['concept_ids'] !== []) {
+                $out[] = $a;
+            }
+        }
+        foreach ($out as $i => $a) {
+            $out[$i]['id'] = 'a' . ($i + 1);
+        }
+
+        return $out;
     }
 
     /**

@@ -1149,6 +1149,11 @@ class ContentGenerationService
     {
         $tenant = (int) ($input['sub_institute_id'] ?? 1);
 
+        // The model work is over; what follows is writing to the database (reported to the background job's heartbeat, if there is one).
+        if (! $dryRun) {
+            $this->modelCallObserver?->__invoke('saving');
+        }
+
         return $this->withStudyDeckImages($tenant, fn () => $this->publishStudyDocumentNow($kind, $input, $document, $html, $dryRun, $authoredBy));
     }
 
@@ -1202,7 +1207,8 @@ class ContentGenerationService
         $chapter = $input['chapter'];
         $name = strtolower($kind->label());
 
-        $row = DB::table('content_master')->where('id', $contentId)->first();
+        $row = DB::table('content_master')->where('id', $contentId)
+            ->first(\App\Models\lms\contentModel::columnsWithoutVideoData());
         if (!$row || (int) $row->chapter_id !== (int) $chapter->id || (int) $row->sub_institute_id !== $tenant
             || $row->content_category !== $kind->category() || DocumentKind::fromFilename($row->filename) !== $kind) {
             return $this->fail('Content ' . $contentId . ' is not a ' . $name . ' of this chapter and school, so it was not updated.', 422);

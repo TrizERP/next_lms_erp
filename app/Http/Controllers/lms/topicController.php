@@ -82,7 +82,7 @@ class topicController extends Controller
 
         $hasContentUserProfile = Schema::hasColumn('content_master', 'user_profile');
 
-        $content_data = contentModel::select('content_master.*')
+        $content_data = contentModel::select(contentModel::columnsWithoutVideoData())
             ->where(function ($query) use ($getIsLms, $sub_institute_id) {
                 if ($getIsLms == 'Y') {
                     $query->where('content_master.sub_institute_id', '1')
@@ -286,14 +286,14 @@ class topicController extends Controller
         $sub_institute_id = $request->session()->get("sub_institute_id");
         $content_id = $id;
 
-        $content_data = contentModel::select('content_master.*')
+        $content_data = contentModel::select(contentModel::columnsWithoutVideoData())
             ->where(['content_master.sub_institute_id' => $sub_institute_id, 'content_master.id' => $content_id])
             ->get()->toArray();
             // echo "<pre>";print_r($content_data);exit;
             $data['status_code'] = 1;
             $data['message'] = "SUCCESS";
             if(empty($content_data)){
-                $content_data = contentModel::select('content_master.*')
+                $content_data = contentModel::select(contentModel::columnsWithoutVideoData())
                 ->where(['content_master.sub_institute_id' => 1, 'content_master.id' => $content_id])
                 ->get()->toArray();
                 if(empty($content_data)){

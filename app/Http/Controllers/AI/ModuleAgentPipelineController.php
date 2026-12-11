@@ -31,6 +31,7 @@ class ModuleAgentPipelineController extends AiController
         private readonly AttendanceAgentPipelineService $attendance,
         private readonly \App\Services\AI\Fees\FeesSequencePipeline $fees,
         private readonly \App\Services\AI\Exam\ExamSequencePipeline $exam,
+        private readonly \App\Services\AI\ExamAssessment\ExamAssessmentSequencePipeline $examAssessment,
         private readonly \App\Services\AI\Timetable\TimetableSequencePipeline $timetable,
         private readonly \App\Services\AI\Admission\AdmissionSequencePipeline $admission,
         private readonly \App\Services\AI\Transport\TransportSequencePipeline $transport,
@@ -40,6 +41,7 @@ class ModuleAgentPipelineController extends AiController
 
     public function state(Request $request, string $module): JsonResponse
     {
+        @set_time_limit(180);
         try {
             [$pipeline, $scope] = $this->resolve($request, $module, false);
 
@@ -85,9 +87,12 @@ class ModuleAgentPipelineController extends AiController
         try {
             [$pipeline, $scope] = $this->resolve($request, $module, true, true);
             $interval = $request->filled('interval_seconds') ? (int) $request->input('interval_seconds') : null;
+            $options = $pipeline instanceof \App\Services\AI\ExamAssessment\ExamAssessmentSequencePipeline
+                ? $request->only(['chapter_ids', 'easy_pct', 'hard_pct', 'auto_approve'])
+                : $request->only(['days', 'threshold', 'limit']);
 
             return $this->success(ucfirst($module) . ' automation started.', [
-                'automation' => $this->startAndKeepAlive($pipeline, $scope, $interval, $request->only(['days', 'threshold', 'limit'])),
+                'automation' => $this->startAndKeepAlive($pipeline, $scope, $interval, $options),
             ]);
         } catch (Throwable $e) {
             return $this->handle($e);
@@ -226,6 +231,71 @@ class ModuleAgentPipelineController extends AiController
         return app(\App\Services\AI\Operations\OperationsActionLedger::class);
     }
 
+    /** Exam & Assessment: the chapter queue that runs on the server (state, start, stop, approve). */
+    private function examAssessmentQueue(Request $request, string $module): array
+    {
+        [$pipeline, $scope] = $this->resolve($request, $module, true);
+        if (! $pipeline instanceof \App\Services\AI\ExamAssessment\ExamAssessmentSequencePipeline) {
+            throw new \RuntimeException('This pipeline has no chapter queue.');
+        }
+
+        return [$pipeline, $scope];
+    }
+
+    public function queueState(Request $request, string $module): JsonResponse
+    {
+        @set_time_limit(180);
+        try {
+            [$pipeline, $scope] = $this->examAssessmentQueue($request, $module);
+            $queue = $pipeline->queueState($scope->selectedInstituteId);
+            if ($queue !== null && $queue['status'] === 'running') {
+                \App\Services\AI\Pipeline\BackgroundTick::ensureWorker();
+            }
+
+            return $this->success('Chapter queue loaded.', ['queue' => $queue]);
+        } catch (Throwable $e) {
+            return $this->handle($e);
+        }
+    }
+
+    public function queueStart(Request $request, string $module): JsonResponse
+    {
+        @set_time_limit(180);
+        try {
+            [$pipeline, $scope] = $this->examAssessmentQueue($request, $module);
+            $queue = $pipeline->startQueue($scope->selectedInstituteId, $scope, (array) $request->input('chapter_ids', []), $request->only(['easy_pct', 'hard_pct', 'auto_approve']));
+            \App\Services\AI\Pipeline\BackgroundTick::ensureWorker();
+
+            return $this->success('Chapter queue started.', ['queue' => $queue]);
+        } catch (Throwable $e) {
+            return $this->handle($e);
+        }
+    }
+
+    public function queueStop(Request $request, string $module): JsonResponse
+    {
+        try {
+            [$pipeline, $scope] = $this->examAssessmentQueue($request, $module);
+
+            return $this->success('Chapter queue stopped.', ['queue' => $pipeline->stopQueue($scope->selectedInstituteId)]);
+        } catch (Throwable $e) {
+            return $this->handle($e);
+        }
+    }
+
+    public function queueApprove(Request $request, string $module): JsonResponse
+    {
+        try {
+            [$pipeline, $scope] = $this->examAssessmentQueue($request, $module);
+            $queue = $pipeline->approveQueue($scope->selectedInstituteId, (string) $request->input('kind'));
+            \App\Services\AI\Pipeline\BackgroundTick::ensureWorker();
+
+            return $this->success('Approved.', ['queue' => $queue]);
+        } catch (Throwable $e) {
+            return $this->handle($e);
+        }
+    }
+
     public function eso(Request $request, string $module): JsonResponse
     {
         try {
@@ -248,7 +318,7 @@ class ModuleAgentPipelineController extends AiController
     {
         try {
             [$pipeline, $scope] = $this->resolve($request, $module, true);
-            $options = $request->only(['step', 'run_id', 'academic_year', 'days', 'threshold', 'limit', 'persist', 'auto']);
+            $options = $request->only(['step', 'run_id', 'academic_year', 'days', 'threshold', 'limit', 'persist', 'auto', 'chapter_id', 'question_count', 'easy_pct', 'hard_pct', 'exam_type', 'paper_name', 'time_allowed', 'approve_generation', 'approve_publish', 'per_type']);
             $report = $pipeline->runPipeline($scope->selectedInstituteId, $scope, $options);
 
             if (! ($report['success'] ?? false)) {
@@ -275,6 +345,7 @@ class ModuleAgentPipelineController extends AiController
             'attendance' => $this->attendance,
             'fees-flow' => $this->fees,
             'exam-flow' => $this->exam,
+            'exam-assessment-flow' => $this->examAssessment,
             'timetable' => $this->timetable,
             'admission-flow' => $this->admission,
             'transport-flow' => $this->transport,

@@ -691,7 +691,7 @@ class ImagePlanner
             'selection' => 'first_acceptable',
             'review' => null,   // matched on title and tags only: not reviewed by a model or a person, and never said to be
             'purpose' => $purpose,
-        ];
+        ] + (isset($image['library_asset_id']) ? ['library_asset_id' => (int) $image['library_asset_id']] : []);   // lineage, so a takedown can find the decks that used a library picture
     }
 
     /** Fill gaps after the normal web, textbook and planned-diagram ladder, using the existing diagram renderer. */
@@ -1195,7 +1195,8 @@ class ImagePlanner
             foreach ($this->active as $name) {
                 $extra = ($this->providers[$name])($query, self::CANDIDATES);
                 $this->stats['searches']++;
-                $candidates = array_merge($candidates, $extra);
+                // The Image Library holds pictures a person approved, so they are offered ahead of whatever the web search found.
+                $candidates = $name === 'library' ? array_merge($extra, $candidates) : array_merge($candidates, $extra);
             }
         }
         if ($this->skip !== []) {

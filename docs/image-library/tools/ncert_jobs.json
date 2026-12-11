@@ -1,0 +1,17 @@
+{
+  "_note": "Std 10 NCERT chapters whose raw MinerU job folder still exists on D:\\pdf-extraction-keep\\backend\\output. job id -> chapter. Taken from document_extractions.extraction_metadata.job_id (standard_id 43, document_type Chapter); only a job the database itself records for a chapter is listed, never one guessed from its text. Science ch 1-11 and every other subject have no surviving job.",
+  "jobs": {
+    "2dbd3f4187b6": {"subject": "Science", "subject_id": 3975, "chapter_number": 12, "chapter_id": 1023, "title": "Magnetic Effects of Electric Current"},
+    "5b8a91b7f502": {"subject": "Science", "subject_id": 3975, "chapter_number": 13, "chapter_id": 1024, "title": "Our Environment"},
+    "queue-548903b03f": {"subject": "Mathematics", "subject_id": 3976, "chapter_number": 5, "chapter_id": 23197, "title": "Arithmetic Progressions"},
+    "142d1f170b58": {"subject": "Mathematics", "subject_id": 3976, "chapter_number": 6, "chapter_id": 23513, "title": "Triangles"},
+    "dc8040210a78": {"subject": "Mathematics", "subject_id": 3976, "chapter_number": 7, "chapter_id": 23512, "title": "Coordinate Geometry"},
+    "fc6669f8cfe1": {"subject": "Mathematics", "subject_id": 3976, "chapter_number": 8, "chapter_id": 23511, "title": "Introduction to Trigonometry"},
+    "63e975f74a31": {"subject": "Mathematics", "subject_id": 3976, "chapter_number": 9, "chapter_id": 23199, "title": "Some Applications of Trigonometry"},
+    "271f8e72bcfd": {"subject": "Mathematics", "subject_id": 3976, "chapter_number": 10, "chapter_id": 23198, "title": "Circles"},
+    "9be1063f9bc1": {"subject": "Mathematics", "subject_id": 3976, "chapter_number": 11, "chapter_id": 23196, "title": "Areas Related to Circles"},
+    "a14147cbdf78": {"subject": "Mathematics", "subject_id": 3976, "chapter_number": 12, "chapter_id": 22909, "title": "Surface Areas and Volumes"},
+    "2969c279babf": {"subject": "Mathematics", "subject_id": 3976, "chapter_number": 13, "chapter_id": 22908, "title": "Statistics"},
+    "c36f2138ca5e": {"subject": "Mathematics", "subject_id": 3976, "chapter_number": 14, "chapter_id": 22906, "title": "Probability"}
+  }
+}

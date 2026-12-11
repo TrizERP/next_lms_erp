@@ -158,7 +158,8 @@ class contentLibraryController extends Controller
         $res['material_type']=$this->getMapVals($request,'content_library_material');
         // echo "<pre>";print_r($res['content_type']);exit;
         $res['editData'] = contentLibraryModel::find($id);
-        $res['contentData'] = DB::table('content_master')->where(['sub_institute_id'=>$sub_institute_id,'content_library_id'=>$id])->first();
+        $res['contentData'] = DB::table('content_master')->where(['sub_institute_id'=>$sub_institute_id,'content_library_id'=>$id])
+            ->first(\App\Models\lms\contentModel::columnsWithoutVideoData());
 
         return is_mobile($type, 'lms/content_library/edit', $res, 'view');
     }
@@ -332,7 +333,8 @@ class contentLibraryController extends Controller
         }
 
         if($request->has('grade') && $request->has('standard') && $request->has('subject') && $request->has('chapter_id')){
-            $checkMaster = DB::table('content_master')->where(['sub_institute_id'=>$sub_institute_id,'content_library_id'=>$id])->first();
+            $checkMaster = DB::table('content_master')->where(['sub_institute_id'=>$sub_institute_id,'content_library_id'=>$id])
+                ->first(\App\Models\lms\contentModel::columnsWithoutVideoData());
             $masterData = [
                 'grade_id'=>$request->grade,
                 'standard_id'=>$request->standard,
