@@ -71,7 +71,8 @@ final class MathExpression
                 continue;
             }
             // "x + 2 = 13": a run that continues an expression with a variable or an operator in front of it is half of a bigger statement.
-            if (preg_match('/(?<![A-Za-z])[A-Za-z]$|[+\-*\/^(=]$/u', $before)) {
+            // A radical sign in front ("√25 = 5") makes the run the inside of a root, which this evaluator cannot read: skipped, never misjudged as "25 = 5".
+            if (preg_match('/(?<![A-Za-z])[A-Za-z]$|[+\-*\/^(=√∛∜]$/u', $before)) {
                 continue;
             }
             if (substr_count($run, '=') < 1 || str_contains($run, '==')) {
