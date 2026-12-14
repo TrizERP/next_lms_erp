@@ -309,6 +309,60 @@ class WorkflowEngine
         return $this->advance((int) $approval->run_id, $scope);
     }
 
+    /**
+     * Stop a run that is parked (not started, or waiting on an approval) and leave nothing pending behind it.
+     *
+     * A run that is mid-advance is not touched: advance() holds it, and closing it from here would be overwritten the
+     * moment the step returns. The conditional UPDATE is what makes this safe against that race; when it matches
+     * nothing the run's CURRENT status is reported and the caller decides what that means.
+     *
+     * @return array{run_id:int|null, status:string, message:string, current_step:string|null}
+     */
+    public function cancel(int $runId, McpRequestContext $scope, ?string $reason = null): array
+    {
+        $run = $this->findRun($runId, $scope);
+
+        if (! $run) {
+            return $this->result($runId, 'failed', 'No such workflow run in your scope.');
+        }
+
+        $closed = DB::table('workflow_runs')
+            ->where('id', $runId)
+            ->where('sub_institute_id', $scope->selectedInstituteId)
+            ->whereIn('status', ['pending', 'awaiting_approval'])
+            ->update([
+                'status' => 'cancelled',
+                'error_message' => $reason,
+                'finished_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+        if ($closed !== 1) {
+            $current = $this->findRun($runId, $scope);
+
+            return $this->result($runId, (string) ($current->status ?? 'failed'), 'This run can no longer be cancelled.', $current->current_step_key ?? null);
+        }
+
+        // Nothing may be approved on a run that no longer exists as live work.
+        if (Schema::hasTable('workflow_approvals')) {
+            DB::table('workflow_approvals')
+                ->where('run_id', $runId)
+                ->where('status', 'pending')
+                ->update(['status' => 'expired', 'updated_at' => now()]);
+        }
+
+        if (Schema::hasTable('workflow_steps')) {
+            DB::table('workflow_steps')
+                ->where('run_id', $runId)
+                ->where('status', 'awaiting_approval')
+                ->update(['status' => 'skipped', 'finished_at' => now(), 'updated_at' => now()]);
+        }
+
+        $this->recordTransition($runId, $run->current_step_key, 'cancelled', $scope, 'Workflow cancelled.');
+
+        return $this->result($runId, 'cancelled', 'Workflow cancelled.', $run->current_step_key);
+    }
+
     public function status(int $runId, McpRequestContext $scope): ?array
     {
         $run = $this->findRun($runId, $scope);

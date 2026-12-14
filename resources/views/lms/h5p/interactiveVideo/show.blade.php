@@ -634,13 +634,14 @@
     const closePopupBtn         = document.getElementById('closePopupBtn');
 
     // ─── Interactions Data ────────────────────────────────────────────────────
-    const interactions = @json($data['videos']->interactions);
+    // This classic player only knows choice questions and info cards; fill in the blanks, drag the words and
+    // match pairs are played by the Scholar Suite interactive video player.
+    const interactions = @json($data['videos']->interactions).filter(i => ['multiple_choice', 'true_false', 'text_input'].includes(i.interaction_type));
 
     // ─── State ────────────────────────────────────────────────────────────────
     let currentInteraction    = null;
     let selectedAnswer        = null;
     let isPopupOpen           = false;
-    let autoTriggerEnabled    = true;
 
     // ─── Helpers ──────────────────────────────────────────────────────────────
     function formatTime(seconds) {
@@ -822,7 +823,6 @@
         isPopupOpen        = false;
         currentInteraction = null;
         selectedAnswer     = null;
-        autoTriggerEnabled = true;
 
         if (resumeVideo) {
             video.play();
@@ -877,22 +877,34 @@
         buildTimelineMarkers();
     });
 
-    video.addEventListener('timeupdate', () => {
-        currentTimeSpan.textContent      = formatTime(video.currentTime);
-        timelineProgress.style.width     = `${(video.currentTime / video.duration) * 100}%`;
+    // A question opens when playback CROSSES its time. The old rule (within 0.5 s of it) paused up
+    // to half a second early, never fired if the viewer scrubbed past, and reopened a closed
+    // question a few seconds later because its "triggered" flag expired while the video was still
+    // inside the window.
+    let lastTime = -1;
+    const MAX_CONTINUOUS_JUMP = 1.5; // a bigger jump is a seek, not playback
 
-        // Auto-trigger interactions
-        if (!isPopupOpen && autoTriggerEnabled) {
-            interactions.forEach(interaction => {
-                if (interaction.answered) return;
-                if (Math.abs(video.currentTime - interaction.time) < 0.5 && !interaction.triggered) {
-                    interaction.triggered = true;
-                    autoTriggerEnabled    = false;
-                    setTimeout(() => openPopup(interaction), 300);
-                    setTimeout(() => { interaction.triggered = false; }, 3000);
-                }
-            });
+    video.addEventListener('seeked', () => { lastTime = video.currentTime; });
+
+    video.addEventListener('timeupdate', () => {
+        const current = video.currentTime;
+        currentTimeSpan.textContent      = formatTime(current);
+        timelineProgress.style.width     = `${(current / video.duration) * 100}%`;
+
+        const continuous = current >= lastTime && current - lastTime <= MAX_CONTINUOUS_JUMP;
+        if (!isPopupOpen && continuous) {
+            const due = interactions
+                .filter(i => !i.answered && Number(i.time) > lastTime && Number(i.time) <= current + 0.05)
+                .sort((a, b) => Number(a.time) - Number(b.time))[0];
+            if (due) {
+                video.pause();
+                video.currentTime = Number(due.time); // land exactly on the timestamp
+                lastTime = Number(due.time);
+                openPopup(due);
+                return;
+            }
         }
+        lastTime = current;
     });
 
     video.addEventListener('play',  updatePlayPauseButton);

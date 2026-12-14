@@ -6,6 +6,10 @@ class McpRequestContext
 {
     /**
      * @param  array<int, int>  $allowedInstituteIds
+     * @param  array<int, int>|null  $restrictedStudentIds  Student ids (`tblstudent.id`) this
+     *     caller may reach, or null for unrestricted (administrators). An empty array means
+     *     "reaches nobody" — see TeacherClassScopeService::allowedStudentIds() and
+     *     GraphBrowserController::restrictedStudentIds() for the originating convention.
      */
     public function __construct(
         public readonly int $userId,

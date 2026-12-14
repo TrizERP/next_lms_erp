@@ -20,6 +20,17 @@ use Illuminate\Support\Facades\Schema;
  */
 class EntityResolver
 {
+    /**
+     * Ontology entity keys that identify an individual student record, both of which
+     * map to `tblstudent.id`. Mirrors `GraphQueryService::STUDENT_ENTITY_KEYS` exactly
+     * (same literal value, kept in sync by convention — see that constant's docblock
+     * for the seed-data citation); duplicated here because this class has no shared
+     * base with `GraphQueryService` to hang one constant off of.
+     *
+     * @var string[]
+     */
+    private const STUDENT_ENTITY_KEYS = ['student', 'fee_student'];
+
     public function __construct(private readonly OntologyRegistry $registry)
     {
     }
@@ -178,6 +189,8 @@ class EntityResolver
                 $query->where($entity->tenantColumn, $context->selectedInstituteId);
             }
 
+            $this->applyStudentRestriction($query, $entity, $context);
+
             return;
         }
 
@@ -198,6 +211,32 @@ class EntityResolver
         // one they are allowed. McpContextResolver has already enforced that pairing.
         $query->where($column, $context->selectedInstituteId)
             ->whereIn($column, $allowed);
+
+        $this->applyStudentRestriction($query, $entity, $context);
+    }
+
+    /**
+     * Narrows a student-identity-bearing entity (`student`, `fee_student`) to
+     * `McpRequestContext::$restrictedStudentIds` when the caller is not unrestricted
+     * (`null`) — the decentralized-path equivalent of
+     * `GraphBrowserController::restrictedStudentIds()`'s narrowing on the centralized
+     * path, which this resolver previously had no counterpart for (K-01). An empty
+     * array (teacher with no assigned classes) correctly yields zero rows via
+     * Laravel's `whereIn`, not "no filter at all".
+     */
+    private function applyStudentRestriction($query, EntityDefinition $entity, McpRequestContext $context): void
+    {
+        if ($context->restrictedStudentIds === null) {
+            return;
+        }
+
+        if (! in_array($entity->key, self::STUDENT_ENTITY_KEYS, true)) {
+            return;
+        }
+
+        $column = $entity->primaryKeyColumn ?: 'id';
+
+        $query->whereIn($column, $context->restrictedStudentIds);
     }
 
     private function applyAcademicScope($query, EntityDefinition $entity, McpRequestContext $context): void

@@ -12,6 +12,7 @@ use App\Services\VideoGeneration\PlanCompleter;
 use App\Services\VideoGeneration\PlanValidator;
 use App\Services\VideoGeneration\ByteRange;
 use App\Services\VideoGeneration\VideoStore;
+use App\Services\VideoGeneration\VisualEngineV2;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -48,7 +49,7 @@ class VideoGenerationController extends Controller
         $projects = VideoProject::where('sub_institute_id', $tenant)->where('chapter_id', (int) $data['chapter_id'])
             ->orderByDesc('version_number')->limit(30)->get()->map->toSummary()->all();
 
-        return response()->json(['status_code' => 1, 'data' => $projects, 'render_available' => app(EngineReadiness::class)->ok() && app(\App\Services\VideoGeneration\StorageReadiness::class)->ok(), 'storage_problems' => app(\App\Services\VideoGeneration\StorageReadiness::class)->check()['problems'], 'cinematic_3d_enabled' => (bool) config('video_generation.cinematic_3d.enabled'),'render_problems' => array_values(array_merge(app(\App\Services\VideoGeneration\StorageReadiness::class)->check()['problems'], app(EngineReadiness::class)->check()['problems'])), 'key_configured' => PlanCompleter::configured($tenant), 'plan_key_name' => PlanCompleter::keyName(), 'voices' => array_map(fn ($v) => $v['label'], (array) config('video_generation.voice.voices')), 'voice_engine_ready' => (bool) (app(EngineReadiness::class)->check()['voice']['ok'] ?? false)]);
+        return response()->json(['status_code' => 1, 'data' => $projects, 'render_available' => app(EngineReadiness::class)->ok() && app(\App\Services\VideoGeneration\StorageReadiness::class)->ok(), 'storage_problems' => app(\App\Services\VideoGeneration\StorageReadiness::class)->check()['problems'], 'cinematic_3d_enabled' => (bool) config('video_generation.cinematic_3d.enabled'), 'visual_engine_v2' => VisualEngineV2::enabled() ? array_keys((array) config('video_generation.visual_engine_v2.styles', [])) : [], 'render_problems' => array_values(array_merge(app(\App\Services\VideoGeneration\StorageReadiness::class)->check()['problems'], app(EngineReadiness::class)->check()['problems'])), 'key_configured' => PlanCompleter::configured($tenant), 'plan_key_name' => PlanCompleter::keyName(), 'voices' => array_map(fn ($v) => $v['label'], (new \App\Services\VideoGeneration\LocalVoice())->voices()), 'voice_engine_ready' => (bool) (app(EngineReadiness::class)->check()['voice']['ok'] ?? false)]);
     }
 
     /** GET lms/video-generation/projects/{id} - the project with its plan (and, when a video exists, signed links to play it). */
@@ -151,6 +152,12 @@ class VideoGenerationController extends Controller
         } else {
             $plan['revision'] = ['scenes' => $revised, 'at' => now()->toIso8601String()];
         }
+        // A wrong calculation the teacher has now corrected stops blocking approval; every other blocking error stays until the plan is regenerated.
+        if (!empty($plan['validation']['blocking'])) {
+            $kept = array_values(array_filter($plan['validation']['blocking'], fn ($i) => ($i['code'] ?? '') !== 'math_error'));
+            $plan['validation']['blocking'] = array_merge($kept, app(PlanValidator::class)->mathIssues($scenes));
+            $plan['validation']['can_approve'] = $plan['validation']['blocking'] === [];
+        }
         $project->forceFill(['plan' => $plan, 'title' => mb_substr($plan['title'], 0, 255), 'scene_count' => count($scenes)])->save();
 
         return response()->json(['status_code' => 1, 'data' => $project->toSummary() + ['plan' => $project->plan]]);
@@ -167,6 +174,9 @@ class VideoGenerationController extends Controller
             return $this->fail('Only a plan that is waiting for review can be approved.', 409);
         }
         if ($blocked = $this->visualBlock($project)) {
+            return $blocked;
+        }
+        if ($blocked = $this->criticalBlock($project)) {
             return $blocked;
         }
         $plan = (array) $project->plan;
@@ -194,6 +204,10 @@ class VideoGenerationController extends Controller
             return $this->fail('Approve the plan before generating the video.', 409);
         }
         if ($blocked = $this->visualBlock($project)) {
+            return $blocked;
+        }
+        // Same gate as approval: a plan that still carries unresolved critical errors is never rendered, whatever its status says.
+        if ($blocked = $this->criticalBlock($project)) {
             return $blocked;
         }
         // A failed save step keeps the finished MP4 on the server: its retry only saves it, so it needs the database, not the render engine.
@@ -350,7 +364,7 @@ class VideoGenerationController extends Controller
                 return $this->fail('File not found.', 404);
             }
 
-            return $this->videoResponse($request, (int) $project->content_master_id, 'private, max-age=300');
+            return $this->videoResponse($request, (int) $project->content_master_id, 'private, max-age=300', $request->query('d') === '1');
         }
 
         $column = ['vtt' => 'vtt_path', 'srt' => 'srt_path', 'poster' => 'poster_path'][$kind] ?? null;
@@ -371,13 +385,15 @@ class VideoGenerationController extends Controller
     /** @return array<string,string|null> */
     private function mediaLinks(VideoProject $p): array
     {
-        $links = ['video' => null, 'subtitles' => null, 'srt' => null, 'poster' => null];
+        $links = ['video' => null, 'download' => null, 'subtitles' => null, 'srt' => null, 'poster' => null];
         if (!$p->content_master_id) {
             return $links;
         }
         $expires = now()->addHours(3);
         $sign = fn (string $kind) => URL::temporarySignedRoute('video-generation.media', $expires, ['id' => $p->id, 'kind' => $kind, 't' => $p->sub_institute_id], absolute: false);
         $links['video'] = $sign('video');
+        // Same file as an attachment. "d" is part of the signed address, so a play link cannot be turned into a download link by editing it.
+        $links['download'] = URL::temporarySignedRoute('video-generation.media', $expires, ['id' => $p->id, 'kind' => 'video', 't' => $p->sub_institute_id, 'd' => 1], absolute: false);
         $links['subtitles'] = $p->vtt_path ? $sign('vtt') : null;
         $links['srt'] = $p->srt_path ? $sign('srt') : null;
         $links['poster'] = $p->poster_path ? $sign('poster') : null;
@@ -385,7 +401,7 @@ class VideoGenerationController extends Controller
         return $links;
     }
 
-    private function videoResponse(Request $request, int $contentId, string $cacheControl): Response
+    private function videoResponse(Request $request, int $contentId, string $cacheControl, bool $download = false): Response
     {
         $size = (int) (DB::table('content_master')->where('id', $contentId)->value(DB::raw('LENGTH(video_data)')) ?? 0);
         if ($size <= 0) {
@@ -410,7 +426,7 @@ class VideoGenerationController extends Controller
             'Content-Length' => (string) $length,
             'Accept-Ranges' => 'bytes',
             'Cache-Control' => $cacheControl,
-            'Content-Disposition' => 'inline; filename="chapter-video.mp4"',
+            'Content-Disposition' => ($download ? 'attachment' : 'inline') . '; filename="chapter-video.mp4"',
             'X-Content-Type-Options' => 'nosniff',
         ];
         if ($status === 206) {
@@ -447,10 +463,26 @@ class VideoGenerationController extends Controller
         return $tenant > 0 && config('video_generation.enabled') ? VideoProject::where('id', $id)->where('sub_institute_id', $tenant)->first() : null;
     }
 
+    /**
+     * A plan the generator finished with critical errors still unresolved (a concept taught nowhere, a claim the textbook does not support,
+     * a wrong calculation, ...) is shown for review but never approved: the teacher regenerates it. Plans written before this check
+     * existed carry no "blocking" list and are not affected.
+     */
+    private function criticalBlock(VideoProject $project): ?JsonResponse
+    {
+        $blocking = array_values((array) ($project->plan['validation']['blocking'] ?? []));
+        if ($blocking === []) {
+            return null;
+        }
+
+        return response()->json(['status_code' => 0, 'message' => 'This plan still has ' . count($blocking) . ' problem(s) that must be fixed before approval: ' . ($blocking[0]['message'] ?? 'see the validation report') . ' Edit the narration to fix it, or discard this plan and generate it again.', 'issues' => $blocking], 422);
+    }
+
     /** A plan with a visual the engine cannot draw (or with invalid params) is never approved or rendered; the teacher gets the list. */
     private function visualBlock(VideoProject $project): ?JsonResponse
     {
-        $gate = app(PlanValidator::class)->visuals(array_values((array) ($project->plan['scenes'] ?? [])));
+        $config = (array) $project->config;
+        $gate = app(PlanValidator::class)->visuals(array_values((array) ($project->plan['scenes'] ?? [])), VisualEngineV2::active($config) ? VisualEngineV2::modes($config) : null);
         $errors = array_values(array_filter($gate['issues'], fn ($i) => $i['severity'] === 'error'));
         if ($errors === []) {
             return null;
@@ -491,13 +523,16 @@ class VideoGenerationController extends Controller
         return [
             'config' => 'required|array',
             'config.videoType' => ['required', Rule::in(['full_chapter', 'concept_deep_dive', 'quick_revision'])],
-            'config.language' => ['required', Rule::in(['en-IN'])],
+            'config.language' => ['required', Rule::in(\App\Services\VideoGeneration\LocalVoice::supportedLanguages())],
             'config.durationMode' => ['required', Rule::in(['auto', 'concise', 'standard', 'detailed'])],
             'config.visualStyle' => ['required', Rule::in($this->visualStyles())],
-            'config.voice' => ['required', Rule::in(['en-IN-female', 'en-IN-male'])],
+            'config.voice' => ['required', Rule::in(array_keys((new \App\Services\VideoGeneration\LocalVoice())->voices()))],
             'config.narrationTone' => ['required', Rule::in(['dynamic', 'calm_clear', 'storytelling'])],
             'config.subtitlesEnabled' => 'required|boolean',
             'config.realLifeExamplesEnabled' => 'required|boolean',
+            // Optional so an older client keeps working; only the v2 planner reads them, and absent means on.
+            'config.solvedExamplesEnabled' => 'sometimes|boolean',
+            'config.practiceQuestionsEnabled' => 'sometimes|boolean',
             'config.teacherNotes' => 'nullable|string|max:1000',
         ];
     }
@@ -509,6 +544,7 @@ class VideoGenerationController extends Controller
             'videoType' => $c['videoType'], 'language' => $c['language'], 'durationMode' => $c['durationMode'], 'visualStyle' => $c['visualStyle'],
             'voice' => $c['voice'], 'narrationTone' => $c['narrationTone'], 'subtitlesEnabled' => (bool) $c['subtitlesEnabled'],
             'realLifeExamplesEnabled' => (bool) $c['realLifeExamplesEnabled'], 'teacherNotes' => trim((string) ($c['teacherNotes'] ?? '')),
-        ];
+        ] + (array_key_exists('solvedExamplesEnabled', $c) ? ['solvedExamplesEnabled' => (bool) $c['solvedExamplesEnabled']] : [])
+          + (array_key_exists('practiceQuestionsEnabled', $c) ? ['practiceQuestionsEnabled' => (bool) $c['practiceQuestionsEnabled']] : []);
     }
 }

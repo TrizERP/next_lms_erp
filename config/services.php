@@ -81,6 +81,20 @@ return [
     ],
 
     /*
+    | Unified KG Phase 1 — EB's identity-links lookup
+    | (GET identity-links/organization|person), used by EbIdentityLinkClient
+    | to resolve "which G2G institute is this K-12 institute" before calling
+    | G2GCompetencyGraphClient. EB_API_TOKEN must be a service-account JWT
+    | from EB's `service-credential:issue` command — see that class's
+    | docblock.
+    */
+    'eb' => [
+        'base_url' => env('EB_API_BASE_URL'),
+        'token' => env('EB_API_TOKEN'),
+        'timeout' => env('EB_API_TIMEOUT', 8),
+    ],
+
+    /*
     | Meta WhatsApp Cloud API callbacks (delivery receipts). Both are required and neither has a default, so an
     | unconfigured server accepts nothing: see WhatsappWebhookController.
     |   WHATSAPP_WEBHOOK_VERIFY_TOKEN  any secret string; the same one is typed into Meta's webhook settings.

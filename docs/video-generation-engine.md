@@ -31,7 +31,7 @@ An unsupported visual is never replaced by a plain slide. The plan validator rep
 | ffmpeg / ffprobe | Installed by Remotion (compositor package). Nothing else to install. |
 | CPU / RAM | Measured on a 4-core i3 with 12 GB: about 2.2 x real time with 3 workers (2.3 min of video took 5 min). Plan about 3 GB RAM per concurrent worker (`VIDEO_ENGINE_CONCURRENCY`). A 10 minute chapter takes roughly 25 to 45 minutes. |
 | Disk | Per project: audio (about 2 MB a minute), subtitles/poster and the shared speech cache (`storage/app/video-generation/cache/audio`). The MP4 is temporary and is not retained under `storage/app`. |
-| Queue | `php artisan queue:work ai_docs --queue=ai-video --sleep=3 --tries=1 --timeout=7200`. Restart after deploys. |
+| Queue | `php artisan queue:work ai_video --queue=ai-video --sleep=3 --tries=1 --timeout=7200` (connection `ai_video`, queue `ai-video`; `ai_docs` is the separate study-document queue and never carries video jobs). Restart after deploys. |
 | AI provider | Add an active Gemini credential for `ai_module=video_generation` in AI & Intelligence → AI Providers. Video plan calls use the selected module model/key and are logged with `ai_module=video_generation`; before generation, the selected model is checked against that key for text, structured JSON and the plan's output-token requirement. No video-specific API key is read from `.env`. The voice needs no key. |
 | Python | 3.10+ with `VOICE_ENGINE_DIR/requirements.txt` (numpy, onnxruntime, praat-parselmouth) and the model weights (about 90 MB). Voice speed on a 4-core CPU: about 8 minutes of audio per minute of compute. |
 | Licence | Remotion needs a paid Company License for for-profit organisations with more than 3 employees: https://www.remotion.dev/docs/license (confirm the current terms and price before production). |
@@ -52,6 +52,36 @@ The local Indic Tiny TTS package is maintained in `lms_k12/voice-engine/` and ru
 - If narration is edited after approval (`reopen-plan`, then Save), the changed scenes are flagged (`plan.revision`), the teacher approves the revised narration, and only those scenes get new voice, subtitles and timings.
 
 Setup: create a Python 3.10+ virtual environment and install `VOICE_ENGINE_DIR/requirements.txt`; put the weights in `VOICE_ENGINE_DIR/models/indic-tiny-tts-english` (CC-BY-4.0; credit IISc LIMMITS/SYSPIN). `VOICE_ENGINE_PYTHON` / `VOICE_MODEL_DIR` override the defaults. `php artisan video:voice <project>` runs only the voice stage.
+
+## Universal video engine, Phase 1 (feature flags, all off by default)
+
+With every flag below off, video generation behaves exactly as before. Turn them on one at a time, in `.env` on the queue worker (and the web server for the plan validator).
+
+| Env | Config (`config/video_generation.php`) | What it does |
+|---|---|---|
+| `VIDEO_VOICE_MULTILINGUAL_ENABLED` | `features.multilingual_voice` | The project's narration `language` (`en-IN`, `hi-IN`, `gu-IN`) is read and the video is spoken with that language's voice model. While off, the option is ignored and only `en-IN` is accepted. |
+| `VIDEO_MATH_SPEECH_ENABLED` | `features.math_speech` | Maths in the narration is spoken as words (edu-core); the subtitles keep the symbols. |
+| `VIDEO_MATH_VERIFY_ENABLED` | `features.math_verify` | `PlanValidator` checks every maths claim in the narration, scene title, on-screen text and visual texts with exact arithmetic. |
+
+**Per-language voice models.** `VOICE_MODEL_DIR` stays the English model folder. Add `VOICE_MODEL_DIR_HI` and `VOICE_MODEL_DIR_GU` (`voice.models`). A language with no folder cannot be spoken: the voice step fails with a short message naming the language (for example "The voice model for Hindi (hi-IN) is not installed on this server."). Voices `hi-IN-female` and `gu-IN-female` are listed only while the multilingual flag is on; a project that chose an English voice keeps the same gender in the new language. Hindi and Gujarati wording needs review by a native-speaking teacher before the languages are offered to schools.
+
+**What changes in the voice step.** The "new path" is: multilingual flag on and a language other than `en-IN`, or maths speech on. Only then does `analyze.mjs` get `language` and `features` in its input, the scene cache key include the language, the features and a hash of edu-core, and the stored timings carry the manifest's extra sentence fields (`spoken`, `lang`, `mapping`, `tokens`, `cues`). The legacy input and cache key are not touched. `engineVersion()` also hashes `models.json` and the engine's `lang/` folder when they exist, so deploying the new `render.py` re-voices existing English scenes once.
+
+**edu-core deployment.** `lms_k12/edu-core/` (pure JavaScript, no install step, Node 20+) must be deployed beside the voice engine, or at `EDU_CORE_DIR`, on every host that runs a flagged feature: the queue worker (voice) and the web/queue host that validates plans (maths check). With a feature on and edu-core missing, the voice step fails with a short message, the readiness check lists the problem, and the plan validator skips the maths check (an info note, never a failure). With the flags off edu-core is not needed.
+
+**Maths verification (`MathVerifier`).** Runs `node edu-core/bin/math-verify.mjs` (Node from `VIDEO_ENGINE_NODE`/PATH, the same lookup as the render) with one JSON request batch on stdin and strict JSON back; a timeout (`VIDEO_MATH_VERIFY_TIMEOUT`, 20 s) or a bad answer is a short error and the plan is validated without the maths check. Only a claim that exact arithmetic proves false (`refuted`) becomes a `wrong_maths` error, in plain words, naming the claim and what the exact value is; the generator's repair round then fixes it. `unknown` (for example irrational results) and "not a claim" are never reported. No new plan fields.
+
+### Local development Gemini key
+
+A developer machine cannot read the keys saved in AI Providers: they are encrypted with the APP_KEY of the server that saved them, and that production key must never be copied to a laptop. Use a separate, development-only Gemini key instead:
+
+1. In your own `.env` set `APP_ENV=local`, `VIDEO_LOCAL_GEMINI_ENABLED=true` and `VIDEO_LOCAL_GEMINI_API_KEY=<your development key>`. `.env` and `.env.*` are gitignored (only `.env.example` is tracked).
+2. Run `php artisan video:gemini-check`. It refuses to run outside `APP_ENV=local`, shows the key only as a masked preview, lists the models, makes one one-token request on the planning model, and prints the HTTP status class, whether the model is available and a category for a failure (400 invalid key, 403 permission or API disabled, 404 model not found, 429 quota or rate limit). It never prints the key or a response body.
+3. Plan a video. The local key replaces the database key lookup for video planning only (`PlanCompleter`); no other AI feature reads it, and it never rotates to database keys.
+
+The local key is ignored unless the environment is exactly `local`, the switch is on and the key is not empty. Production and staging ignore it completely.
+
+If a stored key still starts with `enc:` after lookup, its decryption failed. Video planning no longer sends that ciphertext to Google; it stops with "The stored Gemini key could not be decrypted with this environment's APP_KEY. Use a local development key (VIDEO_LOCAL_GEMINI_ENABLED) or run the planning on the server where the key was saved."
 
 ## Sample
 

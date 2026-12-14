@@ -11,6 +11,7 @@ use App\Models\lms\questionpaperModel;
 use App\Models\lms\questiontypeModel;
 use App\Models\lms\chapterModel;
 use App\Models\lms\topicModel;
+use App\Services\QuestionPapers\PaperChapterResolver;
 use App\Models\school_setup\sub_std_mapModel;
 use App\Models\school_setup\subjectModel;
 use App\Models\student\tblstudentEnrollmentModel;
@@ -258,7 +259,23 @@ class questionpaperController extends Controller
             'syear'            => $syear,
             'exam_type'        => $request['exam_type'],
         );
-        // echo ('<pre>');print_r($questionpaper);die;
+
+        // Homework and assignment papers must carry a valid chapter; nothing is saved otherwise.
+        $chapter = PaperChapterResolver::resolve(
+            $request['exam_type'], $request['chapter_id'] ?? null, $request['question_ids'] ?? [],
+            $request['standard'], $request['subject'], $sub_institute_id
+        );
+        if (! $chapter['ok']) {
+            if (in_array($request['type'] ?? null, ['API', 'JSON'], true)) {
+                return is_mobile($request['type'], 'question_paper.index', ['status_code' => 0, 'message' => $chapter['message']], 'redirect');
+            }
+
+            return back()->with('failed', $chapter['message'])->withInput();
+        }
+        if ($chapter['chapter_id'] && PaperChapterResolver::columnExists()) {
+            $questionpaper['chapter_id'] = $chapter['chapter_id'];
+        }
+
         $query = questionpaperModel::insertGetId($questionpaper);
         $questionpaper_id = DB::getPDO()->lastInsertId();
         // send notification
@@ -592,6 +609,18 @@ public function edit(Request $request, $id)
             'syear'            => $syear,
             'exam_type'        => $request->get('exam_type'),
         );
+        // Keep the chapter mapping in step with the questions on every edit.
+        $chapter = PaperChapterResolver::resolve(
+            $questionpaper['exam_type'], $request->get('chapter_id'), $request->get('questions'),
+            $questionpaper['standard_id'], $questionpaper['subject_id'], $sub_institute_id
+        );
+        if (! $chapter['ok']) {
+            return is_mobile($request->input('type'), 'question_paper.index', ['status_code' => 0, 'message' => $chapter['message']], 'redirect');
+        }
+        if ($chapter['chapter_id'] && PaperChapterResolver::columnExists()) {
+            $questionpaper['chapter_id'] = $chapter['chapter_id'];
+        }
+
         $open_date = $close_date = "";
         if ($_REQUEST['open_date'] != "") {
             $open_date = date('Y-m-d H:i:s', strtotime($_REQUEST['open_date']));
@@ -868,6 +897,8 @@ if(isset($request->paper_name) && isset($request->attempt_allowed) && isset($req
             'sub_institute_id' => $sub_institute_id,
             'syear'            => $syear,
             'type'             => $type,
+            // The chapter picked on the form, else the one chapter the search was narrowed to.
+            'chapter_id'       => $request->get('chapter_id') ?: (is_array($search_chapter) && count($search_chapter) === 1 ? reset($search_chapter) : null),
     );
         // return $array;
         return $this->store($array);
@@ -1674,8 +1705,14 @@ public function search_question($all_data){
         $openDate = !empty($open_date) ? date('Y-m-d H:i:s', strtotime($open_date)) : null;
         $closeDate = !empty($close_date) ? date('Y-m-d 23:59:59', strtotime($close_date)) : null;
         
+        // Homework and assignment papers must carry a valid chapter; nothing is saved otherwise.
+        $chapter = PaperChapterResolver::resolve($exam_type, $request->input('chapter_id'), $question_ids, $standard_id, $subject_id, $sub_institute_id);
+        if (! $chapter['ok']) {
+            return is_mobile($type, 'question_paper.index', ['status_code' => 0, 'message' => $chapter['message']], 'redirect');
+        }
+
         // Create question paper
-        $questionpaper = questionpaperModel::create([
+        $questionpaper = questionpaperModel::create(($chapter['chapter_id'] && PaperChapterResolver::columnExists() ? ['chapter_id' => $chapter['chapter_id']] : []) + [
             'grade_id' => $grade_id,
             'standard_id' => $standard_id,
             'subject_id' => $subject_id,

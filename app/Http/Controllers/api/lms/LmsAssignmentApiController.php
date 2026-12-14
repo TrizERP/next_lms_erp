@@ -110,13 +110,13 @@ class LmsAssignmentApiController extends Controller
     private function paperExamType(Request $request): string
     {
         $explicit = strtolower(trim((string) $request->input('exam_type')));
-        if (in_array($explicit, ['worksheet', 'project', 'offline'], true)) {
+        if (in_array($explicit, ['worksheet', 'project', 'offline', 'assignment'], true)) {
             return $explicit;
         }
 
         $workType = $this->workType($request);
 
-        return $workType === 'assignment' ? 'offline' : $workType;
+        return $workType;
     }
 
     /** Whether this deployment has run the work_type migration. */
@@ -298,6 +298,8 @@ class LmsAssignmentApiController extends Controller
             ->where('sub_institute_id', $sub_institute_id)
             ->where('exam_type', $exam_type)
             ->where('subject_id', $subject_id)
+            // A subject id can be shared by several standards, so the class's standard narrows the list too.
+            ->when($request->filled('standard_id'), fn ($q) => $q->where('standard_id', $request->input('standard_id')))
             ->orderBy('id', 'DESC')
             ->get()->toArray();
 

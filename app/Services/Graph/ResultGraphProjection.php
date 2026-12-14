@@ -38,9 +38,21 @@ use RuntimeException;
  * Separately (same audit): 149,051 :Result nodes carry no sub_institute_id at all — a
  * G1 gap, not related to D10. 116,799 are safely backfillable from their connected
  * :Student's own tenant (see g1_result_tenant_backup_execute.php in that audit's
- * working files). The remaining 32,252 have no HAS_RESULT edge from any :Student
- * whatsoever, so there is nothing to derive a tenant from — these are orphaned k12-ingest
- * rows with no safe fix, accepted as a known, permanent gap rather than guessed at.
+ * working files). The remaining 32,252 were previously believed to have no
+ * HAS_RESULT edge from any :Student whatsoever, and were accepted as a permanent,
+ * unrecoverable gap on that basis.
+ *
+ * CORRECTED 2026-12-07: that premise was factually wrong, not just outdated. A
+ * live trace of a 10-record sample of these dark/untagged :Result nodes found
+ * every one of their underlying students has a valid sub_institute_id in
+ * tblstudent/tblstudent_enrollment, AND the bridging :Student node this
+ * docblock claimed didn't exist is in fact already live in the graph for all
+ * 10 sampled nodes. These rows ARE tenant-recoverable — via the existing
+ * :Student bridge (same path as the 116,799 above), or independently via
+ * question_paper_id — and should no longer be treated as a permanent gap.
+ * This comment-only correction does not change any sync/backfill logic; an
+ * actual backfill of these 32,252 rows is a separate, not-yet-approved
+ * data-write action.
  */
 class ResultGraphProjection implements GraphProjection
 {

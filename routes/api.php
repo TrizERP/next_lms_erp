@@ -1219,7 +1219,14 @@ Route::prefix('attendance')->group(function () {
 Route::prefix('v1')->middleware('api.session')->group(function () {
     Route::get('documents', [\App\Http\Controllers\api\v1\DocumentController::class, 'index']);
     Route::post('documents', [\App\Http\Controllers\api\v1\DocumentController::class, 'store']);
+    Route::get('documents/curriculum', [\App\Http\Controllers\api\v1\DocumentController::class, 'curriculumIndex']);
+    Route::get('documents/{id}/curriculum', [\App\Http\Controllers\api\v1\DocumentController::class, 'showCurriculum']);
+    Route::post('documents/{id}/curriculum/approve', [\App\Http\Controllers\api\v1\DocumentController::class, 'approveCurriculum']);
+    Route::get('documents/extractions/status', [\App\Http\Controllers\api\v1\DocumentController::class, 'extractionStatusBatch']);
     Route::get('documents/{id}', [\App\Http\Controllers\api\v1\DocumentController::class, 'show']);
+    Route::get('documents/{id}/extraction', [\App\Http\Controllers\api\v1\DocumentController::class, 'showExtraction']);
+    Route::post('documents/{id}/extraction/cancel', [\App\Http\Controllers\api\v1\DocumentController::class, 'cancelExtraction']);
+    Route::post('documents/{id}/extraction/retry', [\App\Http\Controllers\api\v1\DocumentController::class, 'retryExtraction']);
     Route::patch('documents/{id}', [\App\Http\Controllers\api\v1\DocumentController::class, 'update']);
     Route::delete('documents/{id}', [\App\Http\Controllers\api\v1\DocumentController::class, 'destroy']);
     Route::get('trash/documents', [\App\Http\Controllers\api\v1\DocumentController::class, 'trash']);

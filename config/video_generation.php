@@ -9,6 +9,50 @@ return [
     // Off switch for the whole feature: false answers every route with "not enabled" and queues nothing.
     'enabled' => (bool) env('VIDEO_GENERATION_ENABLED', true),
 
+    // Universal video engine, Phase 1. Every flag defaults to off; with all of them off the pipeline behaves exactly as before.
+    'features' => [
+        // Narration language other than Indian English (the project's `language` option is read only while this is on), with its own voice model.
+        'multilingual_voice' => (bool) env('VIDEO_VOICE_MULTILINGUAL_ENABLED', false),
+        // Maths in the narration is spoken as words (edu-core) while the subtitles keep the symbols.
+        'math_speech' => (bool) env('VIDEO_MATH_SPEECH_ENABLED', false),
+        // The plan validator checks maths claims in narration and on-screen text with exact arithmetic (edu-core/bin/math-verify.mjs, run with Node).
+        'math_verify' => (bool) env('VIDEO_MATH_VERIFY_ENABLED', false),
+        // Universal visual engine v2 (Phase 2): the manifest carries the spoken-token and cue times so scenes can follow the narration word by word.
+        // Scenes only use v2 visuals when the plan asks for the scene_v2 template; this flag does not change any legacy scene.
+        'visual_engine_v2' => (bool) env('VIDEO_VISUAL_ENGINE_V2_ENABLED', false),
+    ],
+
+    // Universal visual engine v2, planner side. A project uses the v2 engine only while features.visual_engine_v2 is on AND its visual style is listed
+    // here: style => the drawing modes its scenes may use. Any other style plans and renders as before.
+    'visual_engine_v2' => [
+        'styles' => [
+            'diagram_whiteboard' => ['whiteboard', '2d'],
+            'hybrid_2d_3d' => ['whiteboard', '2d', '3d'],
+        ],
+        // Panels in one scene: more than this and each panel gets too small to read at 1080p.
+        'max_panels' => (int) env('VIDEO_V2_MAX_PANELS', 4),
+        // Seconds one planner-side engine call (catalogue, check, word binding) may take.
+        'timeout_seconds' => (int) env('VIDEO_V2_TIMEOUT', 60),
+        // Longest thinking pause a practice question may ask for after its question (milliseconds); other scenes keep the usual 1500.
+        'max_think_pause_ms' => (int) env('VIDEO_V2_THINK_PAUSE_MS', 9000),
+        // Stage every v2 scene is drawn on (paper, board, dark, plain). "dark" is the cinematic night stage; empty lets the planner choose per scene.
+        'background' => (string) env('VIDEO_V2_BACKGROUND', 'dark'),
+    ],
+
+    // Seconds the maths checker (one Node process, batched) may take for one validation pass before the plan is validated without it.
+    'math_verify_timeout_seconds' => (int) env('VIDEO_MATH_VERIFY_TIMEOUT', 20),
+
+    // The shared maths and language package (lms_k12/edu-core), a sibling of the voice engine by default. Used only while a feature above is on.
+    'edu_core_dir' => env('EDU_CORE_DIR', dirname((string) env('VOICE_ENGINE_DIR', dirname(base_path()) . DIRECTORY_SEPARATOR . 'lms_k12' . DIRECTORY_SEPARATOR . 'voice-engine')) . DIRECTORY_SEPARATOR . 'edu-core'),
+
+    // LOCAL DEVELOPMENT ONLY. A separate Gemini key kept in this machine's .env that replaces the AI Providers key for video planning calls, so a
+    // developer never needs the production key or the production APP_KEY. Honoured only when APP_ENV is exactly "local", the switch is on and a
+    // key is set; in any other environment it is ignored. Never put a production key here.
+    'local_gemini' => [
+        'enabled' => (bool) env('VIDEO_LOCAL_GEMINI_ENABLED', false),
+        'key' => env('VIDEO_LOCAL_GEMINI_API_KEY'),
+    ],
+
     // Audio, subtitles and posters are project work files; the rendered MP4 is temporary and stored in content_master.
     'work_disk' => env('VIDEO_GENERATION_WORK_DISK', 'local'),
     'work_dir' => 'video-generation',
@@ -70,6 +114,13 @@ return [
         'python' => env('VOICE_ENGINE_PYTHON', ''),
         // Empty = VOICE_ENGINE_DIR/models/indic-tiny-tts-english (CC-BY-4.0 weights, not committed: see its README.md).
         'model_dir' => env('VOICE_MODEL_DIR', ''),
+        // Model folder per narration language, used only while features.multilingual_voice is on. en-IN falls back to model_dir above (the legacy
+        // setting) when empty. Another language needs its own folder: a language without one cannot be spoken and fails with a short message.
+        'models' => [
+            'en-IN' => env('VOICE_MODEL_DIR', ''),
+            'hi-IN' => env('VOICE_MODEL_DIR_HI', ''),
+            'gu-IN' => env('VOICE_MODEL_DIR_GU', ''),
+        ],
         'threads' => (int) env('VOICE_ENGINE_THREADS', 4),
         'timeout_seconds' => (int) env('VOICE_ENGINE_TIMEOUT', 1800),
         // Silence before the first word and after the last word of a scene.
@@ -79,6 +130,12 @@ return [
         'voices' => [
             'en-IN-female' => ['engine' => 'female', 'base_speed' => 0.95, 'label' => 'Indian female teacher'],
             'en-IN-male' => ['engine' => 'male', 'base_speed' => 0.88, 'label' => 'Indian male teacher'],
+        ],
+        // Voices of other languages, added to the list above only while features.multilingual_voice is on (LocalVoice::voices()). Kept apart so the
+        // legacy list stays exactly as it was. Base speeds are a starting point to tune by ear with a native-speaking teacher.
+        'language_voices' => [
+            'hi-IN-female' => ['engine' => 'female', 'base_speed' => 0.95, 'label' => 'Hindi female teacher'],
+            'gu-IN-female' => ['engine' => 'female', 'base_speed' => 0.95, 'label' => 'Gujarati female teacher'],
         ],
     ],
     // Plan size per duration choice: [min scenes, max scenes, seconds per scene on average]. 'auto' is chosen from the concept count.

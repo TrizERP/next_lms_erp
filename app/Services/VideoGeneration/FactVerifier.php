@@ -26,6 +26,10 @@ class FactVerifier
 
     private const CHUNK = 4;
 
+    /** The subject and standard being checked, so the checker reads claims the way a teacher of that subject would. Set by verify(). */
+    private string $subject = '';
+    private string $grade = '';
+
     /** @var array<string,list<array<string,mixed>>> claims by scene fingerprint, so a scene that did not change is never sent to the model twice */
     private array $checked = [];
 
@@ -40,6 +44,8 @@ class FactVerifier
      */
     public function verify(array $plan, array $brief): array
     {
+        $this->subject = trim((string) ($brief['subject'] ?? ''));
+        $this->grade = trim((string) ($brief['grade'] ?? ''));
         $byId = [];
         foreach ($brief['concepts'] as $c) {
             $byId[$c['id']] = $c;
@@ -86,24 +92,36 @@ class FactVerifier
         }
 
         $scenes = [];
-        $sum = ['claims' => 0, 'supported' => 0, 'extension' => 0, 'unverified' => 0, 'unsupported' => 0, 'scenes_with_issues' => 0, 'scenes_unchecked' => 0];
+        $sum = ['claims' => 0, 'supported' => 0, 'math_verified' => 0, 'extension' => 0, 'unverified' => 0, 'unsupported' => 0, 'scenes_with_issues' => 0, 'scenes_unchecked' => 0];
         foreach ($plan['scenes'] as $s) {
             $claims = [];
             foreach ($out[$s['id']] ?? [] as $c) {
                 $verdict = in_array($c['verdict'] ?? '', ['supported', 'extension', 'unsupported'], true) ? $c['verdict'] : 'unverified';
                 $source = is_string($c['source'] ?? null) ? trim($c['source']) : null;
+                $note = (string) ($c['note'] ?? '');
+                // A written calculation is judged by exact arithmetic, never by the model and never by whether its numbers appear in the textbook.
+                if (($c['kind'] ?? '') === 'math' && is_string($c['expression'] ?? null) && is_string($c['stated_result'] ?? null)) {
+                    $want = MathExpression::evaluate($c['expression']);
+                    $got = MathExpression::evaluate($c['stated_result']);
+                    if ($want !== null && $got !== null) {
+                        $right = MathExpression::same($want, $got);
+                        $verdict = $right ? 'math_verified' : 'unsupported';
+                        $note = $right ? 'Arithmetic checked exactly: ' . $c['expression'] . ' = ' . MathExpression::format($want) . '.' : 'Wrong calculation: ' . $c['expression'] . ' works out to ' . MathExpression::format($want) . ', not ' . $c['stated_result'] . '.';
+                        $source = null;
+                    }
+                }
                 // The checker's own judgement is only believed when its quote is really in the textbook.
                 if ($verdict === 'supported' && !$this->found((string) $source, $truth)) {
                     $verdict = 'unverified';
                 }
-                $claims[] = ['claim' => mb_substr((string) ($c['claim'] ?? ''), 0, 240), 'verdict' => $verdict, 'source' => $source ? mb_substr($source, 0, 300) : null, 'note' => mb_substr((string) ($c['note'] ?? ''), 0, 240)];
+                $claims[] = ['claim' => mb_substr((string) ($c['claim'] ?? ''), 0, 240), 'verdict' => $verdict, 'source' => $source ? mb_substr($source, 0, 300) : null, 'note' => mb_substr($note, 0, 240)];
             }
             $counts = array_count_values(array_column($claims, 'verdict'));
             $scenes[$s['id']] = ['claims' => $claims, 'unsupported' => $counts['unsupported'] ?? 0, 'unverified' => $counts['unverified'] ?? 0, 'unchecked' => $claims === []];
             if ($claims === []) {
                 $sum['scenes_unchecked']++;
             }
-            foreach (['supported', 'extension', 'unverified', 'unsupported'] as $k) {
+            foreach (['supported', 'math_verified', 'extension', 'unverified', 'unsupported'] as $k) {
                 $sum[$k] += $counts[$k] ?? 0;
             }
             $sum['claims'] += count($claims);
@@ -128,7 +146,8 @@ class FactVerifier
     /** What the checker reads of a scene: narration, visual content and the concepts it teaches. A change to any of them is a new check. */
     private function fingerprint(array $scene): string
     {
-        return md5(json_encode([$scene['narration'] ?? '', $scene['visual']['params'] ?? [], $scene['concept_ids'] ?? []], JSON_UNESCAPED_UNICODE));
+        // The file's own hash is part of the key: a changed checking prompt never reuses a verdict given under the old one.
+        return md5(json_encode([(string) @md5_file(__FILE__), $this->subject, $scene['narration'] ?? [], $scene['visual']['params'] ?? [], $scene['concept_ids'] ?? []], JSON_UNESCAPED_UNICODE));
     }
 
     /**
@@ -137,15 +156,18 @@ class FactVerifier
      */
     private function ask(array $items): array
     {
-        $prompt = "Check the claims in these video scenes against the SOURCE given with each scene (textbook passages, concept definitions, textbook evidence). Use nothing else, not even what you know to be true.\n"
-            . 'For each scene list every factual claim and every example in the narration and in visual_content (numbers, names, definitions, causes, comparisons, experiments, formulas). For each give a verdict: '
+        $subject = $this->subject !== '' ? mb_strtolower($this->subject) : 'school';
+        $prompt = "Check the claims in these {$subject} video scenes" . ($this->grade !== '' ? " (standard {$this->grade})" : '') . " against the SOURCE given with each scene (textbook passages, concept definitions, textbook evidence). Use nothing else, not even what you know to be true.\n"
+            . $this->claimKinds($subject)
+            . $this->mathRule()
+            . 'For each scene list every factual claim and every example in the narration and in visual_content (numbers, names, dates, definitions, rules, causes, comparisons, steps, experiments, formulas, calculations). For each give a verdict: '
             . '"supported" (the source states it or directly entails it; give "source" = a sentence copied EXACTLY from the source), '
-            . '"extension" (an everyday example, analogy, or illustrative sample numbers clearly chosen to demonstrate a textbook method without inventing false scientific claims), '
+            . '"extension" (an everyday example, analogy, or illustrative sample numbers clearly introduced as an example, chosen to demonstrate a textbook method without inventing false claims; every step of an illustrative calculation must still be arithmetically correct, otherwise it is "unsupported"), '
             . '"unsupported" (a factual claim or false textbook rule the source does not contain, or that contradicts it; say why in "note"). '
             . "Be strict: if the source does not say it, it is not supported. Every scene has at least one claim.\n"
             . 'Scenes: ' . json_encode($items, JSON_UNESCAPED_UNICODE) . "\n"
-            . 'JSON: {"scenes":[{"id":"s1","claims":[{"claim":"short paraphrase","verdict":"supported|extension|unsupported","source":"exact quote or null","note":""}]}]}';
-        $system = 'You are a careful science editor fact-checking an educational script against its textbook. Reply with one valid JSON object {"scenes":[...]} only, no markdown, no code fences.';
+            . 'JSON: {"scenes":[{"id":"s1","claims":[{"claim":"short paraphrase","kind":"fact|math","verdict":"supported|extension|unsupported","source":"exact quote or null","note":"","expression":"math only: the calculation as digits, e.g. -2/3 + 5/7","stated_result":"math only: the result the script states, e.g. 1/21"}]}]}';
+        $system = 'You are a careful ' . $subject . ' editor fact-checking an educational script against its textbook. Reply with one valid JSON object {"scenes":[...]} only, no markdown, no code fences.';
         try {
             $reply = $this->extractJsonSalvaging($this->completer->complete($system, $prompt, 14000));
         } catch (\RuntimeException) {
@@ -183,6 +205,37 @@ class FactVerifier
         }
 
         return $issues;
+    }
+
+    /** Mathematics is checked in two separate ways: the arithmetic by the program, the ideas by the source. */
+    private function mathRule(): string
+    {
+        if (!preg_match('/math|arithmetic|algebra|geometry|statistics|physic|chemi|science/', mb_strtolower($this->subject))) {
+            return '';
+        }
+
+        return "Two separate checks apply to numbers. (1) A written calculation (kind \"math\"): do NOT judge the arithmetic yourself and do NOT look for its numbers in the source; copy the calculation into \"expression\" (digits and + - * / ( ) ^ %, fractions as 3/4, negatives as -3/4) and the result the script gives into \"stated_result\"; a program recomputes it exactly. Illustrative sample numbers are welcome when they demonstrate a textbook method. "
+            . "(2) Everything else (kind \"fact\"): a rule, definition, property, formula or explanation of WHY a step works must match the source; an example that does not actually illustrate the concept it is used for, or an explanation that is misleading or false, is \"unsupported\". Never mark a claim \"unsupported\" because its example numbers are not in the textbook, and never write a verdict that contradicts your own note.\n";
+    }
+
+    /** What counts as a claim in this kind of subject, so a maths scene is checked step by step and a history scene by date, name and cause. */
+    private function claimKinds(string $subject): string
+    {
+        $s = mb_strtolower($subject);
+        $kinds = [
+            '/math|arithmetic|algebra|geometry|statistics/' => 'In this subject the claims are definitions, formulas, rules and every written calculation: recompute each step; a wrong result or a step that does not follow is "unsupported".',
+            '/history|civics|political|social|geograph|econom|polity|democra/' => 'In this subject the claims are dates, names, places, events, causes, effects and comparisons: each must match the source exactly.',
+            '/english|hindi|gujarati|sanskrit|language|grammar|literature/' => 'In this subject the claims are grammar rules, word meanings, example sentences and what a text says or means: each must match the source.',
+            '/comput|informatics|coding|\bit\b|ict/' => 'In this subject the claims are definitions, the steps a process takes, what a command or program does and what its output is: each must match the source.',
+            '/physic|chemi|science|biolog|environment|evs/' => 'In this subject the claims are definitions, facts, causes, processes, experiments, measured values, formulas and calculations: each must match the source.',
+        ];
+        foreach ($kinds as $pattern => $text) {
+            if (preg_match($pattern, $s)) {
+                return $text . "\n";
+            }
+        }
+
+        return "The claims are the facts, definitions, rules, steps and examples the script states; each must match the source.\n";
     }
 
     /** The textbook paragraphs that share the most content words with the scene, within a size budget. */

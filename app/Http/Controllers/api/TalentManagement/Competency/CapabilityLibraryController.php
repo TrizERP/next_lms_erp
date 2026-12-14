@@ -2092,8 +2092,27 @@ class CapabilityLibraryController extends Controller
             return $this->badRequest('Unknown KASBA facet. Expected skill, knowledge, ability, attitude or behaviour.', 404);
         }
 
+        // Unified KG Phase 1 — resolve which G2G institute this K-12
+        // institute is confirmed to be, via EB's identity-links lookup,
+        // before calling hp_erp at all. No resolved id, no call: there is
+        // nothing honest to send as X-On-Behalf-Of-Institute-Id otherwise.
+        $ebClient = new \App\Services\Integrations\EbIdentityLinkClient();
+        $linkResult = $ebClient->resolveG2gInstituteId((int) $context['sub_institute_id']);
+
+        if ($linkResult['g2gSubInstituteId'] === null) {
+            return response()->json([
+                'status' => 0,
+                'message' => $linkResult['ok']
+                    ? 'No confirmed cross-product organization link for this institute.'
+                    : 'Could not resolve the linked G2G institute: '.$linkResult['error'],
+                'source' => $linkResult['source'],
+                'type' => $type,
+                'data' => [],
+            ]);
+        }
+
         $client = new G2GCompetencyGraphClient();
-        $result = $client->fetchKasbaFacet($type);
+        $result = $client->fetchKasbaFacet($type, $linkResult['g2gSubInstituteId']);
 
         return response()->json([
             'status' => $result['ok'] ? 1 : 0,

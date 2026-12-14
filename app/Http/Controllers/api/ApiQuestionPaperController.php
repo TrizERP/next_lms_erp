@@ -12,6 +12,7 @@ use App\Models\lms\questionpaperModel;
 use App\Models\school_setup\sub_std_mapModel;
 use App\Models\school_setup\subjectModel;
 use App\Models\student\tblstudentEnrollmentModel;
+use App\Services\QuestionPapers\PaperChapterResolver;
 use App\Support\LearnerContentScope;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -263,6 +264,18 @@ class ApiQuestionPaperController extends Controller
             'exam_type' => $request->input('exam_type'),
         ];
 
+        // Homework and assignment papers must carry a valid chapter; nothing is saved otherwise.
+        $chapter = PaperChapterResolver::resolve(
+            $questionpaper['exam_type'], $request->input('chapter_id'), $request->input('question_ids'),
+            $questionpaper['standard_id'], $questionpaper['subject_id'], $sub_institute_id
+        );
+        if (! $chapter['ok']) {
+            return response()->json(['status_code' => 0, 'message' => $chapter['message'], 'code' => $chapter['code']], 422);
+        }
+        if ($chapter['chapter_id'] && PaperChapterResolver::columnExists()) {
+            $questionpaper['chapter_id'] = $chapter['chapter_id'];
+        }
+
         $questionpaper_id = questionpaperModel::insertGetId($questionpaper);
 
         // Render and store the paper's PDF, exactly as the legacy web create
@@ -358,6 +371,19 @@ class ApiQuestionPaperController extends Controller
             'syear' => $syear,
             'exam_type' => $request->input('exam_type'),
         ];
+
+        // Keep the chapter mapping in step with the questions on every edit. An edit that switches a paper to a
+        // non-homework/assignment type leaves any stored chapter alone.
+        $chapter = PaperChapterResolver::resolve(
+            $questionpaper['exam_type'], $request->input('chapter_id'), $request->input('questions'),
+            $questionpaper['standard_id'], $questionpaper['subject_id'], $sub_institute_id
+        );
+        if (! $chapter['ok']) {
+            return response()->json(['status_code' => 0, 'message' => $chapter['message'], 'code' => $chapter['code']], 422);
+        }
+        if ($chapter['chapter_id'] && PaperChapterResolver::columnExists()) {
+            $questionpaper['chapter_id'] = $chapter['chapter_id'];
+        }
 
         $open_date = $request->input('open_date');
         if ($open_date) {

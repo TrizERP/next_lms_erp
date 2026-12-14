@@ -86,7 +86,7 @@ return [
         ],
         'knowledge_check' => [
             'use' => 'A short question with options for the learner to think about before the answer is given.',
-            'params' => ['question' => 'string', 'options' => 'list', 'answer_index' => 'int'],
+            'params' => ['question' => 'string', 'options' => 'list', 'answer_index' => 'int', 'explanation' => 'string?'],
             'engine_ready' => true,
         ],
         'animated_illustration' => [
@@ -94,11 +94,23 @@ return [
             'params' => ['subject' => 'string', 'items' => 'pairs'],
             'engine_ready' => true,
         ],
+        'math_model' => [
+            'use' => 'Numbers placed where they live: a NUMBER LINE (kind "number_line": each item is a number such as -3/4, 0.5 or 2 that drops onto the line while it is spoken; use for order, position, betweenness, negatives, opposites) or FRACTION BARS (kind "fraction_bar": each item is a proper or simple fraction such as 3/4 shown as a shaded bar; use to compare, add or show equivalent fractions). Item label = the number only, note = a few words.',
+            'params' => ['kind' => 'string', 'items' => 'pairs'],
+            'engine_ready' => true,
+        ],
         'recap' => [
             'use' => 'Closing summary of the chapter or a topic: the key ideas, once each.',
             'params' => ['points' => 'list'],
             'engine_ready' => true,
         ],
+    ],
+
+    // The list a beat's optional "items" numbers (1-based) for each template, so a sentence can reveal exactly the objects, steps or labels it talks about.
+    // Must match ITEM_SLOT_OFFSET in video-engine/src/lib/beat-items.ts. cause_effect: item 0 is the cause, items 1.. are its effects.
+    'item_lists' => [
+        'process_flow' => 'steps', 'cycle' => 'steps', 'timeline' => 'events', 'labeled_diagram' => 'parts', 'recap' => 'points',
+        'equation_walkthrough' => 'terms', 'animated_illustration' => 'items', 'math_model' => 'items', 'knowledge_check' => 'options', 'cause_effect' => 'effects',
     ],
 
     // Templates that may repeat concepts already taught (they revisit, they do not teach).

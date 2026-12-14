@@ -37,6 +37,8 @@ class CacheApiResponse
         'export', 'download', 'print', 'pdf', 'upload', 'stream', 'poll', 'heartbeat', 'notification',
         'webhook', 'callback', 'cron', 'sync', 'generate', 'chat', 'mcp', 'brain', 'alumni-portal',
         'payment', 'pay', 'receipt', 'handoff', 'bootstrap',
+        // The Intelligence API: a cached hit would skip its auth, quota and metering, and its key has no tenant in it.
+        'intelligence/v1/',
     ];
 
     public function handle(Request $request, Closure $next, $ttl = 60)

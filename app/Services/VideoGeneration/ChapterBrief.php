@@ -103,6 +103,9 @@ class ChapterBrief
             }
         }
 
+        // The curriculum tags every outcome of the year with this chapter, so which ones really belong to it is decided from the chapter's own concepts.
+        $outcomes = OutcomeRelevance::classify($outcomes, $concepts, $topics, (string) $chapter['chapter_name']);
+
         $grade = $this->grade((string) ($chapter['standard_name'] ?? ''));
 
         return [

@@ -31,6 +31,18 @@ use Throwable;
 class GraphQueryService
 {
     /**
+     * Ontology entity keys that identify an individual student record, both of
+     * which map to `tblstudent.id` (see `database/migrations/2026_08_20_000007_seed_core_ontology.php`
+     * and `..._seed_fees_ontology.php`'s `student`/`fee_student` rows — same
+     * `source_table`/`primary_key_column`). Used by `applyScope()` to decide when
+     * `McpRequestContext::$restrictedStudentIds` applies, and shared with the
+     * pre-existing `resolveGraphStartIds()` check below so the two never drift.
+     *
+     * @var string[]
+     */
+    private const STUDENT_ENTITY_KEYS = ['student', 'fee_student'];
+
+    /**
      * Neo4j "from" label overrides, keyed by [ontology entity key][graph
      * relationship type]. `graphLabelFor()`'s naive transform is right for
      * almost every entity, but `fee_student` (sourceTable `tblstudent`, same
@@ -347,6 +359,12 @@ class GraphQueryService
      * node being expanded, arrow direction reversed: `(a)-[:TYPE]->(b)`
      * where `b` is this node, returning real `a` nodes.
      *
+     * NOT YET ENFORCED HERE: `McpRequestContext::$restrictedStudentIds` (K-01).
+     * Harmless today only because learner-side edges are all SQL (see class
+     * docblock); needs a Cypher-side `WHERE a.<studentKey> IN $restrictedStudentIds`
+     * clause (mirroring the `$tenantId IS NULL OR ...` pattern just below) once
+     * Phase 7/8 migration work puts a student-identity edge through here.
+     *
      * @return array<int, GraphNode>|null
      */
     private function expandIncomingViaGraph(
@@ -581,6 +599,10 @@ class GraphQueryService
      * not answer, so the caller knows to fall back to SQL instead of concluding
      * "no neighbours".
      *
+     * NOT YET ENFORCED HERE: `McpRequestContext::$restrictedStudentIds` (K-01), same
+     * gap and same reason as `expandIncomingViaGraph()` above — add the equivalent
+     * Cypher-side `WHERE` clause before Phase 7/8 migration work lands.
+     *
      * @return array<int, GraphNode>|null
      */
     private function expandViaGraph(
@@ -718,7 +740,7 @@ class GraphQueryService
      */
     private function resolveGraphStartIds(GraphNode $node, string $fromLabel, McpRequestContext $context): ?array
     {
-        if (! in_array($node->entityKey, ['student', 'fee_student'], true) || $fromLabel !== 'Student' || $node->id === null) {
+        if (! in_array($node->entityKey, self::STUDENT_ENTITY_KEYS, true) || $fromLabel !== 'Student' || $node->id === null) {
             return [is_numeric($node->id) ? (int) $node->id : $node->id];
         }
 
@@ -895,6 +917,8 @@ class GraphQueryService
                 $query->where($table . '.' . $entity->tenantColumn, $context->selectedInstituteId);
             }
 
+            $this->applyStudentRestriction($query, $entity, $context);
+
             return;
         }
 
@@ -916,6 +940,32 @@ class GraphQueryService
             && Schema::hasColumn($table, $entity->academicYearColumn)) {
             $query->where($table . '.' . $entity->academicYearColumn, $context->academicYear);
         }
+
+        $this->applyStudentRestriction($query, $entity, $context);
+    }
+
+    /**
+     * Narrows a student-identity-bearing entity (`student`, `fee_student` — both
+     * `tblstudent.id`, see `STUDENT_ENTITY_KEYS`) to `McpRequestContext::$restrictedStudentIds`
+     * when the caller is not unrestricted (`null`). Mirrors the centralized Knowledge
+     * Graph path's `GraphBrowserController::restrictedStudentIds()`/`TeacherClassScopeService`
+     * narrowing, which this SQL-side ontology path previously had no equivalent of. An
+     * empty array (teacher with no assigned classes) correctly yields zero rows via
+     * Laravel's `whereIn`, not "no filter at all".
+     */
+    private function applyStudentRestriction($query, EntityDefinition $entity, McpRequestContext $context): void
+    {
+        if ($context->restrictedStudentIds === null) {
+            return;
+        }
+
+        if (! in_array($entity->key, self::STUDENT_ENTITY_KEYS, true)) {
+            return;
+        }
+
+        $column = $entity->primaryKeyColumn ?: 'id';
+
+        $query->whereIn($entity->sourceTable . '.' . $column, $context->restrictedStudentIds);
     }
 
     private function labelFor(array $data, EntityDefinition $entity): string

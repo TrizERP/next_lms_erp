@@ -2,12 +2,19 @@
 
 namespace App\Http\Resources\Documents;
 
+use App\Models\Documents\DocumentPdfExtraction;
+use App\Services\Documents\Extraction\PdfEngine\CurriculumPdfPipelineService;
 use Illuminate\Http\Resources\Json\JsonResource;
 
 class DocumentResource extends JsonResource
 {
     public function toArray($request)
     {
+        $extraction = $this->resource->getAttribute('latest_pdf_extraction');
+        if (!$extraction instanceof DocumentPdfExtraction && $this->resource instanceof \App\Models\Documents\DocumentMaster) {
+            $extraction = app(CurriculumPdfPipelineService::class)->latestForDocument($this->resource);
+        }
+
         return [
             'id' => $this->id,
             'title' => $this->title,
@@ -16,6 +23,7 @@ class DocumentResource extends JsonResource
             'size' => $this->size,
             'current_version' => $this->current_version,
             'document_type' => $this->document_type,
+            'declared_type' => $this->declared_type ?? null,
             'category' => $this->category,
             'department_id' => $this->department_id,
             'department_name' => $this->department ? $this->department->department : null,
@@ -38,6 +46,7 @@ class DocumentResource extends JsonResource
             'processing_status' => $this->processing_status,
             'processing_error' => $this->processing_error,
             'warnings' => $this->warnings ?: [],
+            'pdf_extraction' => $extraction instanceof DocumentPdfExtraction ? $extraction->toApiSummary() : null,
             'logical_location' => [
                 'root' => 'Documents',
                 'department' => $this->department ? $this->department->department : 'General',

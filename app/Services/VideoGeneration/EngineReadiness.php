@@ -42,9 +42,12 @@ class EngineReadiness
         $video = $this->runVideo();
         $voice = (new LocalVoice($this))->check();
 
+        // The flag is on but the planner side of the visual engine v2 was not deployed with the engine: say so now, not when a plan fails to check.
+        $v2Missing = VisualEngineV2::enabled() && !(new VisualEngineV2($this))->available();
+
         return array_merge($video, [
-            'ok' => (bool) $video['ok'] && (bool) ($voice['ok'] ?? false),
-            'problems' => array_values(array_merge($video['problems'], array_map(fn ($p) => 'Voice: ' . $p, $voice['problems'] ?? []))),
+            'ok' => (bool) $video['ok'] && (bool) ($voice['ok'] ?? false) && !$v2Missing,
+            'problems' => array_values(array_merge($video['problems'], array_map(fn ($p) => 'Voice: ' . $p, $voice['problems'] ?? []), $v2Missing ? ['Visual engine v2 is enabled but its planner files (scripts/v2-plan.mjs, src/v2) are missing from VIDEO_ENGINE_DIR.'] : [])),
             'voice' => $voice,
         ]);
     }

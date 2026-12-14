@@ -14,6 +14,7 @@ class questionpaperModel extends Model
         'grade_id',
         'standard_id',
         'subject_id',
+        'chapter_id',
         'paper_name',
         'paper_desc',
         'open_date',
