@@ -2,16 +2,16 @@
 
 namespace App\Services\StudyDeck\Story;
 
-use App\Domain\AI\Support\GeminiClient;
+use App\Domain\AI\Support\SupportsVisionAnalysis;
 use App\Services\StudyDeck\ExtractsJson;
 
 /**
  * Looks at a candidate photograph and says whether it really shows what a story scene needs.
  *
  * The picture search ranks by title and tags, and the existing relevance judge reads the same text, so a wrong picture with a plausible
- * title gets through (a coat of arms for a vernier caliper, a speech bubble for a balloon). This reads the pixels with the estate's own
- * Gemini client (the same key and model configuration as the story itself; no other provider, no image generation) and answers
- * strictly: a picture is kept only when it plainly shows the subject in a way that helps a 14 to 15 year old understand the scene.
+ * title gets through (a coat of arms for a vernier caliper, a speech bubble for a balloon). This reads the pixels with a vision-capable
+ * provider client (Gemini, Anthropic Claude, or a FallbackChainModelClient) and answers strictly: a picture is kept only when it plainly
+ * shows the subject in a way that helps a 14 to 15 year old understand the scene.
  *
  * Fails closed: a reply that cannot be read, or a call that fails, rejects the picture. A scene without a picture is acceptable; a wrong
  * picture is not.
@@ -26,7 +26,7 @@ class StoryPixelJudge
     /** When set, a picture check never waits longer than the time left before this moment (a unix time). */
     public ?float $deadline = null;
 
-    public function __construct(private readonly GeminiClient $client)
+    public function __construct(private readonly SupportsVisionAnalysis $client)
     {
     }
 

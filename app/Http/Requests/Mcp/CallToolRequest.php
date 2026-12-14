@@ -17,6 +17,7 @@ class CallToolRequest extends FormRequest
             'tool' => ['required', 'string', 'max:150'],
             'arguments' => ['nullable', 'array'],
             'confirmation_token' => ['nullable', 'string', 'uuid'],
+            'idempotency_key' => ['nullable', 'string', 'max:128'],
             'meta' => ['nullable', 'array'],
             'meta.institute_id' => ['nullable', 'integer'],
             'meta.academic_year' => ['nullable', 'integer'],

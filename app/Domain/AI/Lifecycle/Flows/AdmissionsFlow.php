@@ -151,18 +151,19 @@ class AdmissionsFlow
             return $this->confirm($context, $pending);
         }
 
+        // Field values were shown to the person and are waiting on their yes. Only that yes writes them, with the token the preview issued.
+        if (($pending['state'] ?? '') === 'fields_pending' && $this->looksLikeYes($context->question)) {
+            return $this->applyConfirmedFields($context, $pending);
+        }
+
         $missing = $this->missingFieldNames($pending);
         $supplied = $missing === []
             ? []
             : $this->extractFields($context->question, $missing, $context);
 
         if ($supplied !== []) {
-            $this->mcp->call(
-                $context,
-                'admissions.updateEnquiry',
-                ['enquiry_id' => $enquiryId, 'updates' => $supplied],
-                'Fill in the admission fields the user just supplied.'
-            );
+            // Nothing is written yet: the person is shown exactly what would change and must say yes.
+            return $this->proposeFields($context, $enquiryId, $supplied, $missing);
         }
 
         $validation = $this->validate($context, $enquiryId);
@@ -223,6 +224,91 @@ class AdmissionsFlow
             'supplied' => [],
             'pending' => null,
         ];
+    }
+
+    /**
+     * Preview the field changes and wait. Writes nothing.
+     *
+     * @param  array<string, string>  $supplied
+     * @param  array<int, string>  $missing
+     * @return array<string, mixed>
+     */
+    private function proposeFields(StageContext $context, int $enquiryId, array $supplied, array $missing): array
+    {
+        $preview = $this->mcp->confirmable(
+            $context,
+            'admissions.updateEnquiry',
+            ['enquiry_id' => $enquiryId, 'updates' => $supplied],
+            'Show the admission field values the user just supplied, before writing them.'
+        );
+
+        $shown = is_array($preview['preview'] ?? null) ? $preview['preview'] : [];
+
+        if (($preview['token'] ?? null) === null || ($shown['success'] ?? true) !== true) {
+            return $this->blocked(
+                (string) ($shown['message'] ?? $preview['error'] ?? 'Those details could not be checked, so nothing was recorded.'),
+                ['kind' => self::KIND, 'state' => 'collecting', 'enquiry_id' => $enquiryId, 'missing' => $missing]
+            );
+        }
+
+        $changes = is_array($shown['data']['changes'] ?? null) ? $shown['data']['changes'] : [];
+
+        return [
+            'state' => 'fields_pending',
+            'enquiry_id' => $enquiryId,
+            'message' => 'Please check these changes. Nothing has been written yet.',
+            'data' => ['changes' => $changes],
+            'missing' => [],
+            'supplied' => [],
+            'pending' => [
+                'kind' => self::KIND,
+                'state' => 'fields_pending',
+                'enquiry_id' => $enquiryId,
+                'missing' => $missing,
+                'updates' => $supplied,
+                'token' => $preview['token'],
+            ],
+        ];
+    }
+
+    /**
+     * The person said yes to the previewed changes: write exactly those, then re-check what is still missing.
+     *
+     * @param  array<string, mixed>  $pending
+     * @return array<string, mixed>
+     */
+    private function applyConfirmedFields(StageContext $context, array $pending): array
+    {
+        $enquiryId = (int) $pending['enquiry_id'];
+        $updates = is_array($pending['updates'] ?? null) ? $pending['updates'] : [];
+        $token = is_string($pending['token'] ?? null) ? $pending['token'] : null;
+
+        if ($updates === [] || $token === null) {
+            return $this->blocked('Those changes are no longer waiting for approval. Please send the details again.', ['kind' => self::KIND, 'state' => 'collecting', 'enquiry_id' => $enquiryId, 'missing' => $pending['missing'] ?? []]);
+        }
+
+        $written = $this->mcp->call(
+            $context,
+            'admissions.updateEnquiry',
+            ['enquiry_id' => $enquiryId, 'updates' => $updates],
+            'Write the admission field values the user approved.',
+            confirmationToken: $token
+        );
+
+        if (! is_array($written) || ($written['success'] ?? false) !== true) {
+            return $this->blocked(
+                (string) (is_array($written) ? ($written['message'] ?? 'The details could not be saved.') : 'The details could not be saved.'),
+                ['kind' => self::KIND, 'state' => 'collecting', 'enquiry_id' => $enquiryId, 'missing' => $pending['missing'] ?? []]
+            );
+        }
+
+        $validation = $this->validate($context, $enquiryId);
+
+        if ($validation === null) {
+            return $this->blocked('That admission enquiry could not be re-read.', $pending);
+        }
+
+        return $this->fromValidation($context, $enquiryId, $validation, $updates);
     }
 
     // ------------------------------------------------------------- internals

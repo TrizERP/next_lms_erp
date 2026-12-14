@@ -159,8 +159,12 @@ class ProviderKeyResolver
                         continue;
                     }
                     $inst = $hasTenantColumn ? ($r->sub_institute_id ?? null) : null;
+                    $plain = (string) self::decryptIfEncrypted($raw);
+                    if ($plain === '') {
+                        continue;
+                    }
                     $out[] = [
-                        'api_key' => (string) self::decryptIfEncrypted($raw),
+                        'api_key' => $plain,
                         'api_limit' => isset($r->api_limit) ? (int) $r->api_limit : null,
                         'id' => $r->id ?? null,
                         'scope' => $inst === null || $inst === '' ? 'platform' : 'institute',
@@ -179,6 +183,9 @@ class ProviderKeyResolver
 
             $rawKey = trim((string) $row->api_key);
             $apiKey = self::decryptIfEncrypted($rawKey);
+            if ($apiKey === null || $apiKey === '') {
+                return null;
+            }
 
             $rowInstitute = $hasTenantColumn ? ($row->sub_institute_id ?? null) : null;
 
@@ -205,18 +212,20 @@ class ProviderKeyResolver
             return null;
         }
         $trimmed = trim($value);
+        // A value that cannot be decrypted (wrong APP_KEY, damaged) is "no key", never the ciphertext: sending it to a provider
+        // would hand a third party the stored blob and could only ever fail. Callers treat '' as no credential.
         if (str_starts_with($trimmed, 'enc:v1:')) {
             try {
                 return \Illuminate\Support\Facades\Crypt::decryptString(substr($trimmed, 7));
             } catch (Throwable) {
-                return $trimmed;
+                return '';
             }
         }
         if (str_starts_with($trimmed, 'enc:')) {
             try {
                 return \Illuminate\Support\Facades\Crypt::decryptString(substr($trimmed, 4));
             } catch (Throwable) {
-                return $trimmed;
+                return '';
             }
         }
 

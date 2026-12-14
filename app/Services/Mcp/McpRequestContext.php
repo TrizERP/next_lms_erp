@@ -22,7 +22,8 @@ class McpRequestContext
         public readonly ?int $termId,
         public readonly bool $isAdmin,
         public readonly bool $isStudent,
-        public readonly ?array $restrictedStudentIds = null
+        /** The token's `is_admin` is 2: an operator of the whole platform, not an administrator of one school. */
+        public readonly bool $isPlatformAdmin = false
     ) {
     }
 
@@ -39,7 +40,7 @@ class McpRequestContext
             'term_id' => $this->termId,
             'is_admin' => $this->isAdmin,
             'is_student' => $this->isStudent,
-            'restricted_student_ids' => $this->restrictedStudentIds,
+            'is_platform_admin' => $this->isPlatformAdmin,
         ];
     }
 }

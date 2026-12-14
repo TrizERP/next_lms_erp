@@ -42,7 +42,15 @@ final class ErrorFixingAgent extends AbstractDevAgent
                     6000
                 );
 
-                return $this->proposedFiles($workspace, $answer);
+                $proposed = $this->proposedFiles($workspace, $answer);
+                // The prompt says "never weaken the tests"; this enforces it. A fix may change code, not the checks that judge it.
+                foreach (array_keys($proposed) as $path) {
+                    if (preg_match('#(^|/)(tests?|spec|__tests__)(/|$)#i', $path) === 1) {
+                        throw new \App\Domain\AI\DevPilot\Sandbox\SandboxViolation("The fix agent may not change tests: {$path}");
+                    }
+                }
+
+                return $proposed;
             });
 
             $sensitive = $workspace->sensitiveSubset($files);
@@ -50,7 +58,7 @@ final class ErrorFixingAgent extends AbstractDevAgent
                 'file_change',
                 ArtifactHash::fileChange($sensitive),
                 sprintf('Fix attempt %d changes %d sensitive file(s): %s', $attempt, count($sensitive), implode(', ', array_keys($sensitive))),
-                ['files' => array_map(static fn (string $c) => mb_substr($c, 0, 6000), $sensitive)]
+                ['files' => array_map(static fn (string $c) => mb_substr($c, 0, 6000), $sensitive), 'diffs' => $workspace->diffFor($sensitive)]
             );
             $workspace->applyFiles($files, $proof);
 

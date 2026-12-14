@@ -36,6 +36,18 @@ class AdmissionsFlowTest extends TestCase
             /** @var array<int, string> */
             public array $calls = [];
 
+            /** @var array<int, array{tool: string, token: ?string}> */
+            public array $writes = [];
+
+            public function confirmable(StageContext $context, string $tool, array $arguments, string $why): array
+            {
+                $this->calls[] = $tool . ':preview';
+
+                return ['token' => 'tok-1', 'preview' => ['success' => true, 'message' => 'x', 'data' => ['changes' => [
+                    ['field' => 'enrollment_no', 'label' => 'Enrollment number', 'from' => null, 'to' => $arguments['updates']['enrollment_no'] ?? '?'],
+                ]]]];
+            }
+
             public function __construct(private readonly ?array $payload)
             {
             }
@@ -48,6 +60,10 @@ class AdmissionsFlowTest extends TestCase
                 ?string $confirmationToken = null
             ): ?array {
                 $this->calls[] = $tool;
+
+                if ($tool === 'admissions.updateEnquiry') {
+                    $this->writes[] = ['tool' => $tool, 'token' => $confirmationToken];
+                }
 
                 return $tool === 'admissions.validateConfirmation' ? $this->payload : ['success' => true];
             }
@@ -193,8 +209,77 @@ class AdmissionsFlowTest extends TestCase
             'missing' => ['enrollment_no'],
         ]);
 
-        $this->assertSame(['enrollment_no' => '2026-0481'], $result['supplied']);
-        $this->assertArrayNotHasKey('first_name', $result['supplied']);
+        $this->assertSame('fields_pending', $result['state']);
+        $this->assertSame(['enrollment_no' => '2026-0481'], $result['pending']['updates']);
+        $this->assertArrayNotHasKey('first_name', $result['pending']['updates']);
+    }
+
+    private function collectingPayload(): array
+    {
+        return ['success' => true, 'data' => [
+            'ready' => false,
+            'already_confirmed' => false,
+            'missing_fields' => [['field' => 'enrollment_no', 'label' => 'Enrollment number']],
+        ]];
+    }
+
+    private function callerOf(AdmissionsFlow $flow): object
+    {
+        return (new \ReflectionProperty(AdmissionsFlow::class, 'mcp'))->getValue($flow);
+    }
+
+    public function test_supplied_details_are_previewed_and_never_written_without_a_yes(): void
+    {
+        $flow = $this->flow($this->collectingPayload(), ['enrollment_no' => '2026-0481']);
+
+        $result = $flow->advance($this->context('enrollment number 2026-0481'), [
+            'kind' => AdmissionsFlow::KIND, 'state' => 'collecting', 'enquiry_id' => 21, 'missing' => ['enrollment_no'],
+        ]);
+
+        $this->assertSame('fields_pending', $result['state']);
+        $this->assertSame('2026-0481', $result['data']['changes'][0]['to'], 'the change is shown before it is written');
+        $this->assertSame('tok-1', $result['pending']['token']);
+        $this->assertSame([], $this->callerOf($flow)->writes, 'no write happened');
+    }
+
+    public function test_a_yes_writes_exactly_the_previewed_values_with_the_token(): void
+    {
+        $flow = $this->flow($this->collectingPayload());
+
+        $result = $flow->advance($this->context('yes'), [
+            'kind' => AdmissionsFlow::KIND, 'state' => 'fields_pending', 'enquiry_id' => 21, 'missing' => ['enrollment_no'],
+            'updates' => ['enrollment_no' => '2026-0481'], 'token' => 'tok-1',
+        ]);
+
+        $this->assertSame([['tool' => 'admissions.updateEnquiry', 'token' => 'tok-1']], $this->callerOf($flow)->writes);
+        $this->assertSame('collecting', $result['state'], 'it re-validates afterwards');
+    }
+
+    public function test_a_pending_preview_without_a_token_or_values_is_refused(): void
+    {
+        foreach ([['updates' => ['enrollment_no' => '1'], 'token' => null], ['updates' => [], 'token' => 'tok-1']] as $extra) {
+            $flow = $this->flow($this->collectingPayload());
+            $result = $flow->advance($this->context('yes'), [
+                'kind' => AdmissionsFlow::KIND, 'state' => 'fields_pending', 'enquiry_id' => 21, 'missing' => ['enrollment_no'],
+            ] + $extra);
+
+            $this->assertSame('blocked', $result['state']);
+            $this->assertSame([], $this->callerOf($flow)->writes);
+        }
+    }
+
+    public function test_other_text_while_a_preview_waits_replaces_it_instead_of_writing(): void
+    {
+        $flow = $this->flow($this->collectingPayload(), ['enrollment_no' => '9999']);
+
+        $result = $flow->advance($this->context('actually it is 9999'), [
+            'kind' => AdmissionsFlow::KIND, 'state' => 'fields_pending', 'enquiry_id' => 21, 'missing' => ['enrollment_no'],
+            'updates' => ['enrollment_no' => '1111'], 'token' => 'tok-old',
+        ]);
+
+        $this->assertSame('fields_pending', $result['state']);
+        $this->assertSame(['enrollment_no' => '9999'], $result['pending']['updates']);
+        $this->assertSame([], $this->callerOf($flow)->writes);
     }
 
     public function test_a_pending_task_is_only_recognised_when_it_is_this_flow(): void

@@ -92,6 +92,29 @@ final class AiModelClientFactory
         );
     }
 
+    /**
+     * A chain made of exactly these configurations, in this order (keyless ones dropped). For a caller that must put one provider first
+     * and still keep the module's others behind it.
+     *
+     * @param  array<int, ResolvedAiConfiguration>  $configurations
+     */
+    public function forConfigurations(
+        ?string $moduleKey,
+        array $configurations,
+        int|string|null $subInstituteId = null
+    ): FallbackChainModelClient {
+        $configurations = array_values(array_filter($configurations, fn (ResolvedAiConfiguration $c) => $c->hasKey()));
+
+        return new FallbackChainModelClient(
+            array_map(fn (ResolvedAiConfiguration $c) => ['config' => $c, 'client' => $this->leg($c, $subInstituteId)], $configurations),
+            $moduleKey,
+            fn (ResolvedAiConfiguration $c) => $this->leg($c, $subInstituteId),
+            $subInstituteId,
+            $configurations === [] ? $this->resolver->explainEmpty($moduleKey, $subInstituteId) : null,
+            $this->governor(),
+        );
+    }
+
     /** The configuration a module resolves to, without building a client for it. */
     public function configurationFor(
         ?string $moduleKey,

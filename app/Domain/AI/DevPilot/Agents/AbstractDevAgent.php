@@ -5,6 +5,7 @@ namespace App\Domain\AI\DevPilot\Agents;
 use App\Domain\AI\Agents\Agent;
 use App\Domain\AI\Agents\AgentContext;
 use App\Domain\AI\DevPilot\DevPilotPolicy;
+use App\Domain\AI\DevPilot\Approval\ArtifactHash;
 use App\Domain\AI\DevPilot\Model\DevModel;
 use App\Domain\AI\DevPilot\Sandbox\SandboxViolation;
 use App\Domain\AI\DevPilot\Sandbox\SandboxWorkspace;
@@ -192,6 +193,9 @@ abstract class AbstractDevAgent implements Agent
             if ($allowedPaths !== null && ! in_array($path, $allowedPaths, true)) {
                 throw new SandboxViolation("The model proposed a file outside the plan: {$path}");
             }
+            if ($workspace->exists($path) && strlen($f['content']) < strlen($workspace->read($path)) * 0.6) {
+                throw new RuntimeException("The model returned a much shorter {$path} than the current one; refused as it looks cut off.");
+            }
             $files[$path] = $f['content'];
         }
         if ($files === []) {
@@ -199,5 +203,113 @@ abstract class AbstractDevAgent implements Agent
         }
 
         return $files;
+    }
+
+    /**
+     * Turn the model's answer into whole new file contents: edits are applied to the current text, so the rest of the file is
+     * kept exactly; an edit that does not match exactly once is refused rather than guessed.
+     *
+     * @param  array<string, string>  $proposed
+     * @param  array<int, string>  $paths
+     * @return array<string, string>
+     */
+    protected function applyEdits(SandboxWorkspace $workspace, array $proposed, array $answer, array $paths): array
+    {
+        $out = [];
+        foreach ((array) ($answer['files'] ?? []) as $f) {
+            if (! is_array($f) || ! is_string($f['path'] ?? null)) {
+                continue;
+            }
+            $path = $workspace->guard()->clean($f['path']);
+            if (! in_array($path, $paths, true)) {
+                throw new SandboxViolation("The model proposed a file outside the plan: {$path}");
+            }
+            $exists = isset($proposed[$path]) || $workspace->exists($path);
+            if (isset($f['edits']) && is_array($f['edits'])) {
+                if (! $exists) {
+                    throw new RuntimeException("The model gave edits for {$path}, which does not exist yet.");
+                }
+                $text = $out[$path] ?? $proposed[$path] ?? $workspace->read($path);
+                foreach ($f['edits'] as $e) {
+                    $find = is_array($e) && is_string($e['find'] ?? null) ? $e['find'] : '';
+                    $replace = is_array($e) && is_string($e['replace'] ?? null) ? $e['replace'] : null;
+                    if ($find === '' || $replace === null) {
+                        throw new RuntimeException("An edit to {$path} had no \"find\" or no \"replace\".");
+                    }
+                    $text = $this->replaceOnce($text, $find, $replace, $path);
+                }
+                $out[$path] = $text;
+            } elseif (is_string($f['content'] ?? null)) {
+                if ($exists) {
+                    $old = $proposed[$path] ?? $workspace->read($path);
+                    if (strlen($f['content']) < strlen($old) * 0.6) {
+                        throw new RuntimeException("The model returned a much shorter {$path} than the current one; refused as it looks cut off.");
+                    }
+                }
+                $out[$path] = $f['content'];
+            }
+        }
+        if ($out === []) {
+            throw new RuntimeException('The model proposed no usable files.');
+        }
+
+        return $out;
+    }
+
+    /**
+     * Replace one piece of a file. The model copies text with "\n" line ends and may drop trailing spaces, while the file may
+     * use "\r\n": so match exactly first, then line by line ignoring line ends and surrounding spaces. Zero or several matches
+     * are refused (never guessed), with a message the model can act on.
+     */
+    protected function replaceOnce(string $text, string $find, string $replace, string $path): string
+    {
+        $eol = str_contains($text, "\r\n") ? "\r\n" : "\n";
+        $count = substr_count($text, $find);
+        if ($count === 1) {
+            return str_replace($find, $replace, $text);
+        }
+        if ($count > 1) {
+            throw new RuntimeException("The \"find\" text for {$path} appears {$count} times; include more surrounding lines so it is unique.");
+        }
+
+        $lines = explode("\n", str_replace("\r\n", "\n", $text));
+        $want = array_map('trim', explode("\n", trim(str_replace("\r\n", "\n", $find), "\n")));
+        $n = count($want);
+        $hits = [];
+        for ($i = 0; $i + $n <= count($lines); $i++) {
+            for ($j = 0; $j < $n; $j++) {
+                if (trim($lines[$i + $j]) !== $want[$j]) {
+                    continue 2;
+                }
+            }
+            $hits[] = $i;
+        }
+        if (count($hits) !== 1) {
+            throw new RuntimeException(count($hits) === 0
+                ? "The \"find\" text for {$path} was not found in the file; copy whole lines exactly from the current file."
+                : "The \"find\" text for {$path} matches " . count($hits) . ' places; include more surrounding lines so it is unique.');
+        }
+
+        $new = explode("\n", rtrim(str_replace("\r\n", "\n", $replace), "\n"));
+        array_splice($lines, $hits[0], $n, $new);
+
+        return implode($eol, $eol === "\r\n" ? array_map(static fn (string $l) => rtrim($l, "\r"), $lines) : $lines);
+    }
+
+    /** @param array<string, string> $files @return array<int, array{path: string, bytes: int, sensitive: bool}> */
+    protected function applyProposed(SandboxWorkspace $workspace, array $files): array
+    {
+        $sensitive = $workspace->sensitiveSubset($files);
+        $proof = null;
+        if ($sensitive !== []) {
+            $proof = $workspace->gate()->require(
+                'file_change',
+                ArtifactHash::fileChange($sensitive),
+                sprintf('Change %d sensitive file(s): %s', count($sensitive), implode(', ', array_keys($sensitive))),
+                ['files' => array_map(static fn (string $c) => mb_substr($c, 0, 6000), $sensitive), 'diffs' => $workspace->diffFor($sensitive)]
+            );
+        }
+
+        return $workspace->applyFiles($files, $proof);
     }
 }

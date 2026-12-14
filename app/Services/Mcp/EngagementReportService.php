@@ -44,6 +44,15 @@ class EngagementReportService
         $daysBack = (int) ($args['days_back'] ?? 30);
         $since = Carbon::now()->subDays($daysBack)->toDateString();
 
+        // A student of another school is answered exactly like one that does not exist: no signals, nothing read.
+        if ($studentId !== null && $this->ownedStudentIds((int) $tenant, [$studentId]) === []) {
+            return [
+                'sub_institute_id' => $tenant,
+                'student_id' => $studentId,
+                'note' => 'No student with this id was found in this school.',
+            ];
+        }
+
         if ($studentId === null) {
             return [
                 'sub_institute_id' => $tenant,
@@ -156,6 +165,7 @@ class EngagementReportService
         $assignments = $this->assignmentRate($tenant, $studentIds, $since);
 
         $names = DB::table('tblstudent')
+            ->where('sub_institute_id', $tenant)
             ->whereIn('id', $studentIds)
             ->pluck(DB::raw("CONCAT(first_name, ' ', last_name)"), 'id');
 
@@ -195,6 +205,24 @@ class EngagementReportService
     }
 
     /** @return array<int, float> student_id => percent P */
+    /**
+     * Which of these ids are students of this school. Every per-student read below is keyed by student id, so a caller-supplied id
+     * from another school is dropped here rather than trusted.
+     *
+     * @param  array<int, mixed>  $ids
+     * @return array<int, int>
+     */
+    private function ownedStudentIds(int $tenant, array $ids): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $ids), fn ($i) => $i > 0)));
+
+        if ($ids === []) {
+            return [];
+        }
+
+        return DB::table('tblstudent')->where('sub_institute_id', $tenant)->whereIn('id', $ids)->pluck('id')->map(fn ($i) => (int) $i)->all();
+    }
+
     private function attendanceRate(int $tenant, array $studentIds, string $since): array
     {
         $rows = DB::table('attendance_student')
@@ -218,6 +246,7 @@ class EngagementReportService
         }
 
         $rows = DB::table('homework')
+            ->where('sub_institute_id', $tenant)
             ->whereIn('student_id', $studentIds)
             ->where('date', '>=', $since)
             ->selectRaw("student_id, COUNT(*) as total, SUM(CASE WHEN completion_status <> 'N' THEN 1 ELSE 0 END) as done")
@@ -265,6 +294,9 @@ class EngagementReportService
             $studentIds = [(int) $args['student_id']];
         }
 
+        // Only this school's students are profiled, whatever ids the caller names.
+        $studentIds = $this->ownedStudentIds($tenant, $studentIds);
+
         if (empty($studentIds)) {
             return [
                 'sub_institute_id' => $tenant,
@@ -275,6 +307,7 @@ class EngagementReportService
         }
 
         $names = DB::table('tblstudent')
+            ->where('sub_institute_id', $tenant)
             ->whereIn('id', $studentIds)
             ->pluck(DB::raw("CONCAT(first_name, ' ', last_name)"), 'id');
 
@@ -395,7 +428,7 @@ class EngagementReportService
         $studentName = (string) ($args['student_name'] ?? '');
 
         if (!$studentName && $studentId > 0) {
-            $resolved = DB::table('tblstudent')->where('id', $studentId)->first();
+            $resolved = DB::table('tblstudent')->where('id', $studentId)->where('sub_institute_id', $tenant)->first();
             if ($resolved) {
                 $studentName = trim($resolved->first_name . ' ' . $resolved->last_name);
             }

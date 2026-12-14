@@ -99,6 +99,7 @@ class FollowUpComposer
         return match ((string) ($flow['state'] ?? '')) {
             'ready' => ['Yes, confirm the admission.', 'What information is missing?', 'Cancel.'],
             'collecting' => ['What information is missing?', 'Cancel.'],
+            'fields_pending' => ['Yes, save these details.', 'Cancel.'],
             'confirmed' => ['Show pending admission enquiries.'],
             default => [],
         };

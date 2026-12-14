@@ -59,7 +59,8 @@ class Neo4jService
             return 'Neo4j Connected Successfully';
         } catch (\Exception $e) {
             Log::error('Neo4j Connection Error: ' . $e->getMessage());
-            return $e->getMessage();
+            // Status only: the exception text names the Bolt URI and the credential that failed.
+            return 'Neo4j is not reachable. See the application log.';
         }
     }
 

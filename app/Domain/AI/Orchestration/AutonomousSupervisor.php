@@ -47,6 +47,10 @@ final class AutonomousSupervisor
     /** @var Closure(): bool */
     private Closure $workerAlive;
 
+    /** @var Closure(int, string): array<string, mixed> */
+    private Closure $resumeCycle;
+    private Closure $clearLease;
+
     private const FAIL_KEY = 'orch_fleet:failing:';
 
     /** A pipeline keeps retrying on its own schedule; it is escalated once it has failed this many checks in a row. */
@@ -73,7 +77,11 @@ final class AutonomousSupervisor
         ?Closure $repairIndex = null,
         ?Closure $workerAlive = null,
         private readonly ?GoalOrchestrator $goal = null,
+        ?Closure $resumeCycle = null,
+        ?Closure $clearLease = null,
     ) {
+        $this->clearLease = $clearLease ?? fn (int $inst, string $key): bool => $this->fleet->clearStaleLease($key, $inst);
+        $this->resumeCycle = $resumeCycle ?? fn (int $inst, string $key): array => $this->fleet->resumePipelineCycle($key, $inst);
         $this->diagnose = $diagnose ?? fn (int $inst, string $key): ?array => $this->fleet->diagnosePipeline($key, $inst);
         $this->repairIndex = $repairIndex ?? fn (int $inst, string $key): bool => $this->fleet->repairPipelineIndex($key, $inst);
         $this->workerAlive = $workerAlive ?? static function (): bool {
@@ -278,6 +286,26 @@ final class AutonomousSupervisor
             if ($decision['kind'] === 'wait') {
                 continue;
             }
+            if ($decision['kind'] === 'resume') {
+                $this->mode->recordAttempt($inst, $key);
+                try {
+                    $r = ($this->resumeCycle)($inst, $key);
+                    $actions[] = $base + ['action' => 'resume_cycle', 'status' => ! empty($r['resumed']) && ! empty($r['ok']) ? 'done' : (! empty($r['resumed']) ? 'failed' : 'no_change'),
+                        'from_stage' => $r['from_stage'] ?? null, 'stages_run' => $r['stages_run'] ?? [], 'finished' => $r['finished'] ?? false, 'error' => $r['error'] ?? ($r['reason'] ?? null)];
+                } catch (Throwable $t) {
+                    $actions[] = $base + ['action' => 'resume_cycle', 'status' => 'failed', 'error' => $t->getMessage()];
+                }
+                continue;
+            }
+            if ($decision['kind'] === 'clear_lease') {
+                $this->mode->recordAttempt($inst, $key);
+                try {
+                    $actions[] = $base + ['action' => 'clear_lease', 'status' => (bool) ($this->clearLease)($inst, $key) ? 'done' : 'no_change'];
+                } catch (Throwable $t) {
+                    $actions[] = $base + ['action' => 'clear_lease', 'status' => 'failed', 'error' => $t->getMessage()];
+                }
+                continue;
+            }
             if (in_array($decision['kind'], ['worker', 'reindex'], true)) {
                 $this->mode->recordAttempt($inst, $key);
                 $label = $decision['kind'] === 'worker' ? 'restart_worker' : 'repair_schedule_index';
@@ -325,10 +353,27 @@ final class AutonomousSupervisor
      * so the cycle and the dashboard preview can never disagree.
      *
      * @param array<string, mixed> $a a fleet row
-     * @return array{kind: 'run'|'wait'|'escalate'|'worker'|'reindex', reason: string}
+     * @return array{kind: 'run'|'wait'|'escalate'|'worker'|'reindex'|'resume', reason: string}
      */
     private function decide(int $inst, array $a): array
     {
+        $interrupted = $this->decideInterrupted($inst, $a);
+        if ($interrupted !== null) {
+            return $interrupted;
+        }
+        $x = (array) ($a['execution'] ?? []);
+        if (! empty($x['stale_lease']) && empty($x['opaque'])) {
+            // A lease held with no stage ever recorded: nothing is running. Releasing it lets the module's own schedule start the next cycle.
+            $recent = $this->mode->attempts($inst, $a['agent_key'], self::RECOVERY_WINDOW);
+            if (count($recent) >= self::RECOVERY_BUDGET) {
+                return ['kind' => 'escalate', 'reason' => sprintf('A lease has been held with no stage recorded and releasing it did not help (%d tries in %dh). Needs a person.', count($recent), self::RECOVERY_WINDOW / 3600)];
+            }
+            if ($recent !== [] && time() - max($recent) < self::RECOVERY_BACKOFF) {
+                return ['kind' => 'wait', 'reason' => 'Lease released recently; waiting for the next scheduled cycle.'];
+            }
+
+            return ['kind' => 'clear_lease', 'reason' => 'A lease is held but no stage has been recorded for a long time, so nothing is running. Would release it (nothing is run or written).'];
+        }
         if ($a['source'] === 'module_pipeline') {
             return $this->decidePipeline($inst, $a);
         }
@@ -345,6 +390,37 @@ final class AutonomousSupervisor
         }
 
         return ['kind' => 'run', 'reason' => 'Stalled stack with a safe entry point: would be re-run as a tracked run.'];
+    }
+
+    /**
+     * A cycle that was cut off part-way (worker killed, server restarted) is continued from the stage it stopped at,
+     * through the automation's own runStep(): finished stages are not repeated and no second cycle is started. Same
+     * attempt budget and back-off as every other recovery. Null when the agent has no interrupted cycle.
+     *
+     * @param array<string, mixed> $a
+     * @return array{kind: string, reason: string}|null
+     */
+    private function decideInterrupted(int $inst, array $a): ?array
+    {
+        $x = (array) ($a['execution'] ?? []);
+        if (empty($x['interrupted']) || ! empty($x['opaque'])) {
+            // A single-call automation keeps no stage checkpoint: nothing to continue, its own schedule decides.
+            return null;
+        }
+        $at = (int) ($x['current_stage'] ?? 0);
+        $where = sprintf('stage %d of %d (%s)', $at, (int) ($x['total'] ?? 0), (string) ($x['next_agent'] ?? 'next agent'));
+        if (empty($x['can_resume'])) {
+            return ['kind' => 'escalate', 'reason' => sprintf('The cycle was cut off before %s and cannot be continued unattended (no stored starter). Press Stop, then Start in the module.', $where)];
+        }
+        $recent = $this->mode->attempts($inst, $a['agent_key'], self::RECOVERY_WINDOW);
+        if (count($recent) >= self::RECOVERY_BUDGET) {
+            return ['kind' => 'escalate', 'reason' => sprintf('Cut off before %s; the resume budget is used (%d in %dh). Needs a person.', $where, count($recent), self::RECOVERY_WINDOW / 3600)];
+        }
+        if ($recent !== [] && time() - max($recent) < self::RECOVERY_BACKOFF) {
+            return ['kind' => 'wait', 'reason' => 'Resumed recently; waiting before trying again.'];
+        }
+
+        return ['kind' => 'resume', 'reason' => sprintf('The cycle was cut off before %s and has been idle %d min. Would continue it from that stage; finished stages are kept and not repeated.', $where, intdiv((int) ($x['idle_seconds'] ?? 0), 60))];
     }
 
     /**
@@ -423,7 +499,7 @@ final class AutonomousSupervisor
             $note = null;
             if (in_array($a['health'], ['stalled', 'failing'], true)) {
                 $d = $this->decide($inst, $a);
-                $plan = ['run' => 'would_run', 'worker' => 'would_repair', 'reindex' => 'would_repair', 'wait' => 'wait', 'escalate' => 'escalate'][$d['kind']];
+                $plan = ['run' => 'would_run', 'worker' => 'would_repair', 'reindex' => 'would_repair', 'resume' => 'would_repair', 'clear_lease' => 'would_repair', 'wait' => 'wait', 'escalate' => 'escalate'][$d['kind']];
                 $note = $d['reason'];
             }
             $counts[$plan]++;

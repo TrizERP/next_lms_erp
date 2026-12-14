@@ -38,6 +38,11 @@ abstract class AutonomousDevController extends AiController
             if ($scope->isStudent || ! $this->adminCheck->isAdministrator($scope)) {
                 return $this->failure('Autonomous Development is for administrators only.', 403);
             }
+            // The development agents accept only the admin role. An administrator whose token names another role (an administrator
+            // by profile, role 'staff') passed the check above, so the run carries the admin role; everything else in the scope stays.
+            if ($scope->role !== 'admin') {
+                $scope = new McpRequestContext($scope->userId, 'admin', $scope->selectedInstituteId, $scope->allowedInstituteIds, $scope->userProfileId, $scope->clientId, $scope->academicYear, $scope->termId, $scope->isAdmin, $scope->isStudent, $scope->isPlatformAdmin);
+            }
             // Agents can run for minutes; the workflow bounds itself with ai.dev_pilot.run_timeout.
             @set_time_limit($this->policy->runTimeout() + 120);
 

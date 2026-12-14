@@ -60,10 +60,135 @@ final class CommandRunner
             throw $e;
         }
 
-        $result = $checked['tool'] === 'php' ? $this->runPhp($checked['args']) : $this->runGit($checked['args']);
+        if ($checked['tool'] === 'php') {
+            $before = $this->snapshotSensitive();
+            $result = $this->runPhp($checked['args']);
+            $this->enforceAfterScript($before, $argv);
+        } else {
+            $result = $this->runGit($checked['args']);
+        }
         $this->audit->record('dev_pilot.command.ran', ['argv' => $argv, 'exit' => $result['exit'], 'timed_out' => $result['timed_out'], 'duration_ms' => $result['duration_ms']]);
 
         return $result;
+    }
+
+    /**
+     * Repo-relative path => content hash, for every file that needs an approval to change or that must never exist
+     * (credentials, anything under .git). Taken before a script runs so that what it did can be undone.
+     *
+     * @return array<string, array{hash: string, content: string}>
+     */
+    private function snapshotSensitive(): array
+    {
+        $out = [];
+        foreach ($this->walkRepo() as $rel => $abs) {
+            if ($this->guard->isSensitive($rel) && is_file($abs) && filesize($abs) <= 1048576) {
+                $content = (string) file_get_contents($abs);
+                $out[$rel] = ['hash' => sha1($content), 'content' => $content];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * A script runs with open_basedir pinned to the repo, which still lets it write any file inside it. Writes that the file API
+     * would have refused — a `.git` entry, a credential file, a link — or that change an approval-gated file are undone here,
+     * and the run is refused, so the approval gates and the path guard hold for scripts as well.
+     *
+     * @param  array<string, array{hash: string, content: string}>  $before
+     * @param  array<int, string>  $argv
+     */
+    private function enforceAfterScript(array $before, array $argv): void
+    {
+        $violations = [];
+        foreach ($this->walkRepo(true) as $rel => $abs) {
+            $segments = explode('/', $rel);
+            $isGit = in_array('.git', array_map('strtolower', $segments), true);
+            if ($isGit || is_link($abs) || $this->guard->isSecret($rel)) {
+                $this->removePath($abs);
+                $violations[] = $rel;
+                continue;
+            }
+            if ($this->guard->isSensitive($rel) && is_file($abs)) {
+                $now = (string) file_get_contents($abs);
+                if (! isset($before[$rel])) {
+                    @unlink($abs);
+                    $violations[] = $rel;
+                } elseif ($before[$rel]['hash'] !== sha1($now)) {
+                    file_put_contents($abs, $before[$rel]['content']);
+                    $violations[] = $rel;
+                }
+            }
+        }
+        foreach ($before as $rel => $snap) {
+            $abs = $this->repoPath . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $rel);
+            if (! file_exists($abs)) {
+                file_put_contents($abs, $snap['content']);
+                $violations[] = $rel;
+            }
+        }
+        if ($violations !== []) {
+            $this->audit->record('dev_pilot.command.reverted', ['argv' => $argv, 'paths' => array_values(array_unique($violations))]);
+            throw new SandboxViolation('The script changed files that need an approval or are never allowed (' . implode(', ', array_slice(array_unique($violations), 0, 5)) . '); the changes were undone.');
+        }
+    }
+
+    /** @return \Generator<string, string> repo-relative path => absolute path; `.git` entries and links included only on request */
+    private function walkRepo(bool $everything = false): \Generator
+    {
+        $it = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($this->repoPath, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::SELF_FIRST
+        );
+        // Collected first: the caller deletes entries while it works through them.
+        $found = [];
+        foreach ($it as $item) {
+            $rel = str_replace('\\', '/', substr($item->getPathname(), strlen($this->repoPath) + 1));
+            if (! $everything && ($item->isLink() || $item->isDir())) {
+                continue;
+            }
+            $found[$rel] = $item->getPathname();
+        }
+        foreach ($found as $rel => $abs) {
+            if (file_exists($abs) || is_link($abs)) {
+                yield $rel => $abs;
+            }
+        }
+    }
+
+    private function removePath(string $abs): void
+    {
+        if (is_link($abs) || is_file($abs)) {
+            @unlink($abs) || @rmdir($abs);
+
+            return;
+        }
+        if (is_dir($abs)) {
+            foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($abs, \FilesystemIterator::SKIP_DOTS), \RecursiveIteratorIterator::CHILD_FIRST) as $f) {
+                $f->isDir() && ! $f->isLink() ? @rmdir($f->getPathname()) : @unlink($f->getPathname());
+            }
+            @rmdir($abs);
+        }
+    }
+
+    /** Where git keeps its data: OUTSIDE the repo, so a script confined to the repo cannot edit .git/config or hooks. */
+    public function gitDir(): string
+    {
+        return $this->controlPath . DIRECTORY_SEPARATOR . 'git';
+    }
+
+    /** A workspace made before the git directory moved out of the repo is migrated on open; a stray `.git` inside the repo is removed. */
+    public function relocateGitDir(): void
+    {
+        $inside = $this->repoPath . DIRECTORY_SEPARATOR . '.git';
+        if (! file_exists($inside) && ! is_link($inside)) {
+            return;
+        }
+        if (is_dir($inside) && ! is_link($inside) && ! is_dir($this->gitDir())) {
+            @rename($inside, $this->gitDir());
+        }
+        $this->removePath($inside);
     }
 
     /** The staged diff, as a commit approval is bound to it. */
@@ -80,6 +205,7 @@ final class CommandRunner
     /** Create the repository for a fresh workspace. Not reachable through run(): `git init` is not on the allowlist. */
     public function initRepository(): void
     {
+        @mkdir($this->gitDir(), 0775, true);
         $init = $this->runGit(['init', '-q', '-b', 'main']);
         if ($init['exit'] !== 0) {
             throw new \RuntimeException('Could not initialise the sandbox repository: ' . $init['stderr']);
@@ -132,6 +258,8 @@ final class CommandRunner
         @mkdir($hooks, 0775, true);
         $cmd = [
             self::gitBinary(),
+            '--git-dir=' . $this->gitDir(),
+            '--work-tree=' . $this->repoPath,
             '-c', 'core.hooksPath=' . $hooks,
             '-c', 'user.name=Dev Pilot',
             '-c', 'user.email=dev-pilot@sandbox.invalid',

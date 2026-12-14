@@ -451,4 +451,97 @@ final class SandboxSecurityTest extends TestCase
             $this->assertFalse($this->ws->exists($path));
         }
     }
+
+    // ------------------------------------------------------------------------------------------- Phase 1 hardening
+
+    public function test_git_data_lives_outside_the_repo_so_a_script_cannot_reach_it(): void
+    {
+        $this->assertDirectoryDoesNotExist($this->ws->repoPath() . DIRECTORY_SEPARATOR . '.git');
+        $this->assertDirectoryExists($this->ws->controlPath() . DIRECTORY_SEPARATOR . 'git');
+        $this->assertSame('main', $this->ws->runner()->currentBranch());
+    }
+
+    public function test_a_script_that_plants_git_config_is_refused_and_the_planted_files_are_removed(): void
+    {
+        $script = '<?php @mkdir(".git"); file_put_contents(".git/config", "[filter \"x\"]\n\tclean = calc.exe\n"); '
+            . 'file_put_contents(".gitattributes", "* filter=x\n"); echo "done";';
+        $this->ws->applyFiles(['plant.php' => $script]);
+
+        try {
+            $this->ws->runner()->run(['php', 'plant.php']);
+            $this->fail('A script that writes under .git must be refused.');
+        } catch (SandboxViolation $e) {
+            $this->assertStringContainsString('undone', $e->getMessage());
+        }
+
+        $this->assertDirectoryDoesNotExist($this->ws->repoPath() . DIRECTORY_SEPARATOR . '.git');
+        $this->assertSame(0, $this->ws->runner()->run(['git', 'status', '--short'])['exit']);
+    }
+
+    public function test_a_script_cannot_leave_credential_files_behind(): void
+    {
+        $this->ws->applyFiles(['mk.php' => '<?php file_put_contents(".env", "APP_KEY=x"); file_put_contents("server.pem", "x");']);
+
+        $this->expectException(SandboxViolation::class);
+        try {
+            $this->ws->runner()->run(['php', 'mk.php']);
+        } finally {
+            $this->assertFileDoesNotExist($this->ws->repoPath() . DIRECTORY_SEPARATOR . '.env');
+            $this->assertFileDoesNotExist($this->ws->repoPath() . DIRECTORY_SEPARATOR . 'server.pem');
+        }
+    }
+
+    public function test_a_script_cannot_create_an_approval_gated_file_without_the_approval(): void
+    {
+        $this->ws->applyFiles(['mk2.php' => '<?php file_put_contents("composer.json", "{}");']);
+
+        try {
+            $this->ws->runner()->run(['php', 'mk2.php']);
+            $this->fail('Writing composer.json from a script must be refused.');
+        } catch (SandboxViolation) {
+        }
+
+        $this->assertFileDoesNotExist($this->ws->repoPath() . DIRECTORY_SEPARATOR . 'composer.json');
+    }
+
+    public function test_an_ordinary_test_script_still_runs_cleanly(): void
+    {
+        $this->assertSame(1, $this->ws->runner()->run(['php', 'tests/run.php'])['exit']);
+    }
+
+    public function test_a_workspace_with_an_old_style_git_dir_is_migrated_on_open(): void
+    {
+        $repo = $this->ws->repoPath();
+        rename($this->ws->controlPath() . DIRECTORY_SEPARATOR . 'git', $repo . DIRECTORY_SEPARATOR . '.git');
+
+        $reopened = SandboxWorkspace::open($this->policy, 259, 'sandbox-test-01');
+
+        $this->assertDirectoryDoesNotExist($repo . DIRECTORY_SEPARATOR . '.git');
+        $this->assertSame('main', $reopened->runner()->currentBranch());
+    }
+
+    public function test_credential_files_in_a_seed_repository_are_not_copied_into_the_workspace(): void
+    {
+        $seed = $this->root . DIRECTORY_SEPARATOR . 'seed-with-secret';
+        mkdir($seed . DIRECTORY_SEPARATOR . 'tests', 0775, true);
+        file_put_contents($seed . '/tests/run.php', '<?php echo 1;');
+        file_put_contents($seed . '/.env', 'APP_KEY=base64:should-not-travel');
+
+        $ws = SandboxWorkspace::create($this->policy, 259, 'sandbox-test-02', $seed);
+
+        $this->assertFileExists($ws->repoPath() . '/tests/run.php');
+        $this->assertFileDoesNotExist($ws->repoPath() . '/.env');
+    }
+
+    public function test_an_approver_is_shown_the_actual_diff_against_the_current_file(): void
+    {
+        $this->ws->applyFiles(['notes.txt' => "one\ntwo\nthree\n"]);
+
+        $diffs = $this->ws->diffFor(['notes.txt' => "one\nTWO\nthree\n", 'brand-new.txt' => "hello\n"]);
+
+        $this->assertStringContainsString("-two\n+TWO", $diffs['notes.txt']);
+        $this->assertStringContainsString(" one\n", $diffs['notes.txt']);
+        $this->assertStringContainsString('--- /dev/null', $diffs['brand-new.txt']);
+        $this->assertStringContainsString('+hello', $diffs['brand-new.txt']);
+    }
 }

@@ -59,6 +59,31 @@ class TeachLearnBranchingService
     }
 
     /**
+     * Configured clients from the central AI configuration (`content_generation` chain first, with automatic
+     * fallback across configured providers such as Claude and Gemini), falling back to explicit Gemini legs.
+     *
+     * @return list<array{client:\App\Domain\AI\Support\FallbackChainModelClient, model:?string}>
+     *
+     * @throws \RuntimeException when no usable AI configuration exists
+     */
+    public function configuredClients(int $subInstituteId): array
+    {
+        $factory = app(AiModelClientFactory::class);
+        try {
+            $chain = $factory->for('content_generation', $subInstituteId);
+            if ($chain->isConfigured()) {
+                $configs = $chain->configurations();
+
+                return [['client' => $chain, 'model' => $configs[0]->model ?? null]];
+            }
+        } catch (Throwable) {
+            // Fall through to explicit Gemini lookup.
+        }
+
+        return $this->geminiClients($subInstituteId);
+    }
+
+    /**
      * Every distinct usable Gemini model the configuration offers, best first, so an overloaded one (HTTP 503) can be
      * followed by the next instead of failing the run.
      *
@@ -150,7 +175,7 @@ class TeachLearnBranchingService
         $syear ??= app(ContentAgentService::class)->currentSyear($subInstituteId);
 
         try {
-            $clients = $this->geminiClients($subInstituteId);
+            $clients = $this->configuredClients($subInstituteId);
         } catch (Throwable $e) {
             return ['success' => false, 'error' => $e->getMessage()];
         }
@@ -159,26 +184,26 @@ class TeachLearnBranchingService
         @set_time_limit(900);
 
         $result = null;
-        $lastError = 'Gemini could not write the scenario.';
-        foreach ($clients as $gemini) {
+        $lastError = 'The AI provider could not write the scenario.';
+        foreach ($clients as $entry) {
             try {
-                $result = BranchingScenarioService::make(new GeminiCompleter($gemini['client']))->generate($chapterId, $subInstituteId, [
+                $result = BranchingScenarioService::make(new GeminiCompleter($entry['client']))->generate($chapterId, $subInstituteId, [
                     // 'short' (8-13 steps): keeps one synchronous Start Agents request within web time limits and is far
                     // less likely to overshoot the planner's node budget than 'standard' (Gemini wrote 21 against 11-17).
                     'length' => 'short',
                     'use_questions' => true,
                     'existing' => [],
                     'fix_rounds' => 3,
-                    'model' => $gemini['model'],
+                    'model' => $entry['model'],
                 ]);
                 break;
             } catch (InvalidArgumentException $e) {
                 return ['success' => false, 'error' => $e->getMessage()];
             } catch (Throwable $e) {
                 $lastError = $e->getMessage();
-                Log::warning('Teach/Learn branching generation (Gemini) failed', ['chapter_id' => $chapterId, 'model' => $gemini['model'], 'error' => $lastError]);
-                // Only an overloaded / rate-limited model is worth trying the next configured Gemini model for.
-                if (! preg_match('/busy|high demand|rate limit|temporarily|unavailable|429|503/i', $lastError)) {
+                Log::warning('Teach/Learn branching generation failed', ['chapter_id' => $chapterId, 'model' => $entry['model'], 'error' => $lastError]);
+                // Only an overloaded / rate-limited model is worth trying the next configured model for.
+                if (! preg_match('/busy|high demand|rate limit|temporarily|unavailable|429|503|529/i', $lastError)) {
                     return ['success' => false, 'error' => $lastError];
                 }
             }
@@ -189,7 +214,7 @@ class TeachLearnBranchingService
         }
 
         if (! ($result['report']['ok'] ?? false)) {
-            return ['success' => false, 'error' => 'The Gemini scenario failed validation and was not stored: ' . implode('; ', array_slice((array) ($result['report']['errors'] ?? []), 0, 3))];
+            return ['success' => false, 'error' => 'The generated scenario failed validation and was not stored: ' . implode('; ', array_slice((array) ($result['report']['errors'] ?? []), 0, 3))];
         }
 
         $scenario = $result['scenario'];

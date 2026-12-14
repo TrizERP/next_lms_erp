@@ -47,7 +47,8 @@ class AiProviderException extends RuntimeException
         $providerStatus = null;
         $json = $response->json();
         if (is_array($json) && is_array($json['error'] ?? null)) {
-            $providerStatus = is_string($json['error']['status'] ?? null) ? $json['error']['status'] : null;
+            $rawStatus = $json['error']['status'] ?? $json['error']['type'] ?? null;
+            $providerStatus = is_string($rawStatus) ? $rawStatus : null;
             foreach ((array) ($json['error']['details'] ?? []) as $detail) {
                 if (! is_array($detail)) {
                     continue;

@@ -106,11 +106,27 @@ class GenerateStudyDeckCommand extends Command
             return self::FAILURE;
         }
 
-        // A story lesson is always written by Gemini (the estate's own client and key pool): never the Anthropic key or the Claude CLI.
+        // Use GeminiStoryCompleter when --executor=gemini OR when content_generation resolves to Gemini (preserving existing parallel/quota behavior).
+        // When content_generation is configured to another provider (e.g. Anthropic Claude), route story generation + pixel judging through it.
         $story = $this->option('template') === \App\Services\StudyDeck\Story\StoryTemplate::KEY;
-        $gemini = $story || $executor === 'gemini';
-        $gemini = $story || $executor === 'gemini';
-        $this->line($story ? 'Model: <options=bold>gemini</> (story lessons always use Gemini)' : 'Executor: <options=bold>' . $executor . '</>' . ($executor === 'cli' ? ' (dev-only, tools disabled)' : ''));
+        $centralChain = null;
+        $centralHeadProvider = null;
+        if ($executor !== 'gemini' && $executor !== 'cli') {
+            try {
+                $factory = app(\App\Domain\AI\Configuration\AiModelClientFactory::class);
+                $chain = $factory->for('content_generation', $tenant);
+                if ($chain->isConfigured()) {
+                    $centralChain = $chain;
+                    $centralHeadProvider = strtolower((string) ($chain->configurations()[0]->provider ?? ''));
+                }
+            } catch (\Throwable) {
+            }
+        }
+        $useCentralForStory = $story && $centralChain !== null && $centralHeadProvider !== '' && $centralHeadProvider !== 'gemini';
+        $gemini = ($story && ! $useCentralForStory) || $executor === 'gemini';
+        $this->line($story
+            ? ($useCentralForStory ? 'Model: <options=bold>' . $centralHeadProvider . '</> (via centralised AI configuration)' : 'Model: <options=bold>gemini</> (story lessons default to Gemini)')
+            : 'Executor: <options=bold>' . $executor . '</>' . ($executor === 'cli' ? ' (dev-only, tools disabled)' : ''));
 
         try {
             $replay = (bool) $this->option('replay');
@@ -126,7 +142,8 @@ class GenerateStudyDeckCommand extends Command
                 $completer->setDeadline($startedAt + $limit);
             }
             $images = $this->pictureStore($tenant, $chapterId, $isolated);
-            $service = StudyDeckService::make($completer, $images);
+            $pixelJudgeClient = $centralChain !== null ? $centralChain : null;
+            $service = StudyDeckService::make($completer, $images, null, $pixelJudgeClient);
 
             $method = $this->option('teaching-method') ?: null;
             if ($method !== null && !in_array($method, TeachingMethodProfile::keys(), true)) {

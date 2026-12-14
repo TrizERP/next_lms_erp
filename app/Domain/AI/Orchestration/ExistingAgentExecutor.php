@@ -77,9 +77,9 @@ class ExistingAgentExecutor
         return match ($descriptor->source) {
             'ai_agents' => $this->runManifestAgent($descriptor, $scope, $input, $runReference),
             'code_agent' => $this->runCodeAgent($descriptor, $scope, $input),
-            'module_pipeline' => $this->runModulePipeline($descriptor, $scope, $input),
+            'module_pipeline' => $this->runModulePipeline($descriptor, $scope, $input, $runReference),
             'brain_intelligence' => $this->runBrainIntelligence($descriptor, $scope, $input),
-            'state_pipeline' => $this->container->make(StatePipelineCatalog::class)->run($descriptor->key, $scope, $input),
+            'state_pipeline' => $this->container->make(StatePipelineCatalog::class)->run($descriptor->key, $scope, $input, $runReference),
             default => throw new RuntimeException("Unsupported agent source '{$descriptor->source}'."),
         };
     }
@@ -165,7 +165,8 @@ class ExistingAgentExecutor
     private function runModulePipeline(
         AgentDescriptor $descriptor,
         McpRequestContext $scope,
-        array $input
+        array $input,
+        string $runReference = ''
     ): array {
         if ($descriptor->key === 'pipeline:users' && ! $this->adminCheck->isAdministrator($scope)) {
             return [
@@ -188,6 +189,23 @@ class ExistingAgentExecutor
             'min_attendance_rate' => $input['min_attendance_rate'] ?? null,
             'standard_id' => $input['standard_id'] ?? null,
         ], static fn ($v) => $v !== null);
+
+        // Inside an orchestration run, every module pipeline runs stage by stage through the pipeline's own runStep():
+        // a durable checkpoint per stage, a recorded hand-off between stages, a diagnosed failure and resume from the
+        // first unfinished stage. Without a run reference (or when its run state cannot be located) it is one call, as before.
+        $staged = $runReference !== '' ? PipelineStageRunner::definitionsFor($pipeline) : null;
+        if ($staged !== null) {
+            return $this->container->make(PipelineStageRunner::class)->run(
+                $descriptor->key,
+                $descriptor->name,
+                $pipeline,
+                $scope,
+                $options,
+                $runReference,
+                $staged['steps'],
+                $staged['defs']
+            );
+        }
 
         $out = $pipeline->runPipeline($scope->selectedInstituteId, $scope, $options);
         $ok = (bool) ($out['success'] ?? false);

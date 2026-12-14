@@ -382,8 +382,9 @@ class GenerationRun
             }
             if (($status['format'] ?? '') === 'branching_scenario') {
                 $args['--template'] = \App\Services\StudyDeck\Story\StoryTemplate::KEY;
+                $args['--executor'] = app(ModelAvailability::class)->slidesExecutor($tenant);
             } else {
-                // Slides: every concept slide must show a picture or diagram, and the model is the configured Claude one or else Gemini.
+                // Slides: every concept slide must show a picture or diagram, and the model comes from the central AI configuration (Claude, Gemini, etc.).
                 $args['--require-concept-visuals'] = true;
                 $args['--require-every-slide-image'] = true;
                 // The request is capped at 35 meaningful slides. Allow enough visuals for every teaching slide
@@ -391,7 +392,7 @@ class GenerationRun
                 // still rejects missing, unreadable or over-limit images.
                 $args['--max-visuals'] = 35;
                 $args['--repair-rounds'] = (int) config('course_presentation_pilot.generation.repair_rounds', 4);
-                $args['--executor'] = app(ModelAvailability::class)->slidesExecutor();
+                $args['--executor'] = app(ModelAvailability::class)->slidesExecutor($tenant);
                 if (config('course_presentation_pilot.generation.images.fast', true)) {
                     $args['--fast-images'] = true;
                 }

@@ -39,6 +39,24 @@ final class DevApprovalService
             throw new SandboxViolation('This workspace belongs to another institute.');
         }
 
+        // One decision at a time per workspace: the read-check-write below is not atomic on its own.
+        $lock = fopen($workspace->controlPath() . DIRECTORY_SEPARATOR . 'approvals.lock', 'c');
+        if ($lock !== false) {
+            flock($lock, LOCK_EX);
+        }
+        try {
+            return $this->decideLocked($workspace, $approvalId, $approve, $scope, $note);
+        } finally {
+            if ($lock !== false) {
+                flock($lock, LOCK_UN);
+                fclose($lock);
+            }
+        }
+    }
+
+    /** @return array<string, mixed> */
+    private function decideLocked(SandboxWorkspace $workspace, string $approvalId, bool $approve, McpRequestContext $scope, ?string $note): array
+    {
         $gate = new DevApprovalGate($workspace->controlPath(), $workspace->audit());
         $file = $gate->file($approvalId);
         $record = $gate->read($file);

@@ -5,6 +5,8 @@ namespace App\Domain\AI\Orchestration;
 use App\Services\Mcp\McpRequestContext;
 use Carbon\Carbon;
 use Illuminate\Contracts\Container\Container;
+use App\Domain\AI\ModuleAutomation\GeneratedAutomationRunner;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Throwable;
@@ -140,7 +142,13 @@ final class StatePipelineCatalog
     /** @return array{health: string, automation: array<string, mixed>|null, outputs: array<string, mixed>, detail: string|null} */
     public function observe(string $key, int $inst): array
     {
+        if (GeneratedAutomationRunner::moduleOf($key) !== null) {
+            return $this->observeGenerated($key, $inst);
+        }
         $rows = $this->rows($key, $inst);
+        if ($rows === [] && $key === 'pipeline:teach-learn') {
+            $rows = $this->rows('pipeline:course-catalogue', $inst);
+        }
         if ($rows === []) {
             return ['health' => 'idle', 'automation' => null, 'outputs' => [], 'detail' => null];
         }
@@ -173,6 +181,30 @@ final class StatePipelineCatalog
             ],
             'outputs' => is_array($summary) ? self::scalarOnly($summary) : [],
             'detail' => $health === 'failing' ? 'Last run status: ' . ($row['last_run_status'] ?? 'unknown') : null,
+        ];
+    }
+
+    /**
+     * A generated automation keeps no state table: what it is doing comes from its last orchestrated run (stage ledger).
+     *
+     * @return array{health: string, automation: array<string, mixed>|null, outputs: array<string, mixed>, detail: string|null}
+     */
+    private function observeGenerated(string $key, int $inst): array
+    {
+        $last = Cache::get('modauto:last:' . $inst . ':' . GeneratedAutomationRunner::moduleOf($key));
+        if (! is_array($last)) {
+            return ['health' => 'idle', 'automation' => null, 'outputs' => [], 'detail' => 'Active, but it has not run yet.'];
+        }
+        $health = match ($last['status'] ?? '') {
+            'failed' => 'failing', 'awaiting_input', 'awaiting_approval' => 'active', 'running' => 'running', default => 'active',
+        };
+
+        return [
+            'health' => $health,
+            'automation' => ['active' => true, 'interval_seconds' => null, 'last_cycle_at' => $last['at'] ?? null, 'last_cycle_status' => $last['status'] ?? null, 'next_run_at' => null, 'last_heartbeat_at' => null, 'rows' => 1, 'by_health' => [$health => 1]],
+            'outputs' => [],
+            'execution' => ['generated' => true, 'status' => $last['status'] ?? null, 'stages' => $last['stages'] ?? [], 'input_request' => $last['input_request'] ?? null, 'approval' => $last['approval'] ?? null, 'run_reference' => $last['run_reference'] ?? null],
+            'detail' => $health === 'failing' ? (string) ($last['summary'] ?? 'The last run failed.') : null,
         ];
     }
 
@@ -218,8 +250,11 @@ final class StatePipelineCatalog
      * @param  array<string, mixed>  $input
      * @return array{status: string, summary: string, result: array<string, mixed>, agent_run_id: null, counters: array<string, int>, error: string|null}
      */
-    public function run(string $key, McpRequestContext $scope, array $input): array
+    public function run(string $key, McpRequestContext $scope, array $input, ?string $runReference = null): array
     {
+        if (GeneratedAutomationRunner::moduleOf($key) !== null) {
+            return $this->container->make(GeneratedAutomationRunner::class)->run($key, $scope, $input, $runReference);
+        }
         $cfg = self::STACKS[$key] ?? null;
         if ($cfg === null) {
             throw new \RuntimeException("Unknown pipeline stack '{$key}'.");
@@ -246,6 +281,34 @@ final class StatePipelineCatalog
         ], static fn ($v) => $v !== null);
 
         $svc = $this->container->make($cfg['class']);
+
+        // Staged stacks (verified one module at a time) run stage by stage under the orchestrator: durable per-stage
+        // checkpoints, hand-offs, diagnosis and an honest approval status. Everything else keeps its single call.
+        if ($runReference !== null && $runReference !== '' && PipelineStageRunner::isStaged($key)
+            && $cfg['invoke'] === 'inst_ctx_options' && PipelineStageRunner::stateKey($svc, $inst, 'x') !== null) {
+            $def = PipelineStageRunner::STAGED[$key];
+            $defs = [];
+            foreach ($def['names'] as $n => $name) {
+                $defs[$n] = ['name' => $name] + (isset($def['approvals'][$n]) ? ['approval' => $def['approvals'][$n]] : []);
+            }
+
+            return $this->container->make(PipelineStageRunner::class)
+                ->run($key, $cfg['name'], $svc, $scope, $options + array_filter(['persist' => $input['persist'] ?? null], static fn ($v) => $v !== null), $runReference, (int) $def['steps'], $defs, $def['lease'] ?? null);
+        }
+
+        // Single-call stacks that have a real boundary inside them (a loop over agents or standards) are checkpointed at that
+        // boundary through the stack's own methods; the others (PAL, Engagement, Curriculum Planning) have none and stay one call.
+        $adapter = $runReference !== null && $runReference !== '' ? $this->sweepAdapter($key, $svc) : null;
+        if ($adapter !== null) {
+            $units = $adapter->units($inst, $scope, $options);
+            if ($units !== []) {
+                $defs = array_map(static fn (string $label): array => ['name' => $label], $units);
+
+                return $this->container->make(PipelineStageRunner::class)
+                    ->run($key, $cfg['name'], $adapter, $scope, $options + array_filter(['persist' => $input['persist'] ?? null], static fn ($v) => $v !== null), $runReference, count($units), $defs);
+            }
+        }
+
         $out = $cfg['invoke'] === 'inst_ctx_options'
             ? $svc->runPipeline($inst, $scope, $options)
             : $svc->runPipeline($inst, $options);
@@ -261,5 +324,49 @@ final class StatePipelineCatalog
             'counters' => ['steps_executed' => count((array) ($out['steps'] ?? $out['runs'] ?? []))],
             'error' => $ok ? null : (string) ($out['message'] ?? 'Pipeline run failed.'),
         ];
+    }
+
+    /**
+     * The checkpoint boundary of a single-call stack, when it truly has one. It calls the stack's own methods and adds no logic.
+     * Not offered (so the stack stays one call, restarted rather than resumed): PAL, Engagement and Curriculum Planning, whose
+     * three agents share in-memory state inside one method; LMS Exam Assessment; Course Catalogue (observe-only).
+     */
+    private function sweepAdapter(string $key, object $svc): ?SweepStageAdapter
+    {
+        if ($key === 'pipeline:fees-governed' && $svc instanceof \App\Services\AI\Fees\FeesAgentPipelineService) {
+            return new SweepStageAdapter(
+                'fees_governed',
+                static fn (int $inst, McpRequestContext $c, array $o): array => $svc->governedAgentKeys(),
+                static fn (int $inst, McpRequestContext $c, array $o, int $n, string $agent): array => $svc->runGovernedAgent($inst, $o, $agent),
+                static fn (int $inst, array $results): array => $svc->completeSweep($inst, self::byAgent($svc->governedAgentKeys(), $results)),
+                static fn (array $r): array => ['status' => $r['status'] ?? null, 'counters' => $r['counters'] ?? [], 'result' => self::scalarOnly((array) ($r['result'] ?? []))],
+            );
+        }
+        if ($key === 'pipeline:teach-learn' && $svc instanceof \App\Services\lms\TeachLearnAgentPipelineService) {
+            return new SweepStageAdapter(
+                'teach_learn',
+                static fn (int $inst, McpRequestContext $c, array $o): array => \Illuminate\Support\Facades\DB::table('standard')->where('sub_institute_id', $inst)->orderBy('id')->pluck('name', 'id')->map(static fn ($name, $id) => $id . '|' . $name)->values()->all(),
+                static function (int $inst, McpRequestContext $c, array $o, int $n, string $label) use ($svc): array {
+                    [$id, $name] = explode('|', $label, 2);
+
+                    return $svc->runSingleStandardPipeline($inst, array_merge($o, ['standard_id' => (int) $id, 'standard_name' => $name]));
+                },
+                static fn (int $inst, array $results): array => ['summary' => ['standards_processed' => count($results), 'standards_failed' => count(array_filter($results, static fn ($r) => ($r['success'] ?? true) === false))]],
+                static fn (array $r): array => ['success' => $r['success'] ?? null, 'status' => ($r['success'] ?? true) ? 'completed' : 'failed', 'gates' => array_map(static fn ($g) => $g['status'] ?? null, (array) ($r['pipeline_execution']['gates'] ?? [])), 'chapters' => $r['curriculum']['total_chapters'] ?? 0, 'activities' => $r['activity_timeline']['total_activities'] ?? 0],
+            );
+        }
+
+        return null;
+    }
+
+    /** @param array<int, string> $keys @param array<int, array<string,mixed>> $results @return array<string, array<string,mixed>> */
+    private static function byAgent(array $keys, array $results): array
+    {
+        $out = [];
+        foreach (array_values($keys) as $i => $k) {
+            $out[$k] = $results[$i + 1] ?? [];
+        }
+
+        return $out;
     }
 }

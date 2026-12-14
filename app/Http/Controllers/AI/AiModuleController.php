@@ -81,18 +81,98 @@ class AiModuleController extends AiController
             $scope = $this->scope($request);
             $institute = $scope->selectedInstituteId;
 
+            // Usage and cost is a staff screen; a student has no business reading what the school asked its AI.
+            if ($scope->isStudent) {
+                return $this->failure('Module usage is not available for this account.', 403);
+            }
+
             return $this->success('Module usage resolved.', [
                 'module' => $this->moduleIdentity($module, $institute),
                 'conversations' => $this->conversationUsage($module, $institute),
                 'generation' => $this->generationUsage($module, $institute),
                 'reports' => $this->reportUsage($module, $institute),
+                'calls' => $this->callUsage($module, $institute, max(1, min(365, (int) $request->query('days', 30)))),
                 'provider' => $this->providerUsage($module, $institute),
-                'recent_turns' => $this->recentTurns($module, $institute),
+                'recent_turns' => $this->recentTurns($module, $institute, app(\App\Services\Mcp\AdministratorCheck::class)->isAdministrator($scope) ? null : $scope->userId),
                 'daily' => $this->dailySeries($module, $institute),
             ]);
         } catch (Throwable $exception) {
             return $this->handle($exception);
         }
+    }
+
+    /**
+     * Every model call this school made for the module, from `ai_usage_events` — the table the fallback chain writes one row to per
+     * attempt, failed attempts included. Counts and latency are always real; tokens are only what providers reported; cost is only
+     * tokens times prices an administrator saved on the model, and is null (with the reason) when either is missing. Nothing is estimated.
+     *
+     * @return array<string, mixed>
+     */
+    private function callUsage(string $module, int|string|null $institute, int $days): array
+    {
+        if (! $this->schema->hasTable('ai_usage_events')) {
+            return ['available' => false, 'reason' => 'Call logging is not set up on this installation.', 'days' => $days];
+        }
+
+        $base = fn () => DB::table('ai_usage_events')
+            ->where('sub_institute_id', $institute)
+            ->where('ai_module', $module)
+            ->where('created_at', '>=', now()->subDays($days));
+
+        $t = $base()->selectRaw(
+            "COUNT(*) AS calls, SUM(CASE WHEN outcome = 'ok' THEN 1 ELSE 0 END) AS ok, "
+            . "SUM(CASE WHEN outcome = 'ok' THEN 0 ELSE 1 END) AS failed, "
+            . 'SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens, '
+            . 'SUM(CASE WHEN input_tokens IS NOT NULL THEN 1 ELSE 0 END) AS with_tokens, '
+            . 'SUM(CASE WHEN estimated_cost_usd IS NOT NULL THEN 1 ELSE 0 END) AS with_cost, '
+            . 'SUM(estimated_cost_usd) AS cost, AVG(latency_ms) AS avg_latency_ms, '
+            . 'SUM(CASE WHEN related_id IS NOT NULL THEN 1 ELSE 0 END) AS with_run'
+        )->first();
+
+        $calls = (int) ($t->calls ?? 0);
+        $withTokens = (int) ($t->with_tokens ?? 0);
+        $withCost = (int) ($t->with_cost ?? 0);
+
+        $byModel = $base()->selectRaw(
+            "provider, model, COUNT(*) AS calls, SUM(CASE WHEN outcome = 'ok' THEN 0 ELSE 1 END) AS failed, "
+            . 'SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens, SUM(estimated_cost_usd) AS cost'
+        )->groupBy('provider', 'model')->orderByDesc('calls')->limit(20)->get()->map(fn ($r) => [
+            'provider' => $r->provider,
+            'model' => $r->model,
+            'calls' => (int) $r->calls,
+            'failed' => (int) $r->failed,
+            'input_tokens' => $r->input_tokens === null ? null : (int) $r->input_tokens,
+            'output_tokens' => $r->output_tokens === null ? null : (int) $r->output_tokens,
+            'cost_usd' => $r->cost === null ? null : round((float) $r->cost, 6),
+        ])->all();
+
+        $costReason = null;
+        if ($calls === 0) {
+            $costReason = 'No model calls were recorded for this module in this period.';
+        } elseif ($withTokens === 0) {
+            $costReason = 'Providers reported no token counts for these calls, so a cost cannot be worked out.';
+        } elseif ($withCost === 0) {
+            $costReason = 'No price is saved for the models used (set input and output cost per 1k on the model), so cost is unavailable.';
+        } elseif ($withCost < $withTokens) {
+            $costReason = 'Cost covers only the calls whose model has a saved price.';
+        }
+
+        return [
+            'available' => true,
+            'days' => $days,
+            'calls' => $calls,
+            'ok' => (int) ($t->ok ?? 0),
+            'failed_attempts' => (int) ($t->failed ?? 0),
+            'avg_latency_ms' => $t->avg_latency_ms === null ? null : (int) round((float) $t->avg_latency_ms),
+            'input_tokens' => $withTokens > 0 ? (int) $t->input_tokens : null,
+            'output_tokens' => $withTokens > 0 ? (int) $t->output_tokens : null,
+            'calls_with_tokens' => $withTokens,
+            'cost_usd' => $withCost > 0 ? round((float) $t->cost, 6) : null,
+            'calls_with_cost' => $withCost,
+            'cost_note' => $costReason,
+            'calls_linked_to_a_run' => (int) ($t->with_run ?? 0),
+            'by_model' => $byModel,
+        ];
     }
 
     /**
@@ -583,7 +663,7 @@ class AiModuleController extends AiController
     }
 
     /** The module's most recent questions â€” the detail behind the counts. */
-    private function recentTurns(string $module, int|string|null $institute): array
+    private function recentTurns(string $module, int|string|null $institute, ?int $onlyUserId = null): array
     {
         if (! $this->schema->hasTable('ai_conversations') || ! $this->schema->hasTable('ai_conversation_turns')) {
             return [];
@@ -593,6 +673,8 @@ class AiModuleController extends AiController
             ->join('ai_conversations as c', 'c.id', '=', 't.conversation_id')
             ->where('c.sub_institute_id', $institute)
             ->where('c.module_key', $module)
+            // An administrator sees the school's turns; anyone else sees only their own questions.
+            ->when($onlyUserId !== null, fn ($q) => $q->where('t.user_id', $onlyUserId))
             ->orderByDesc('t.id')
             ->limit(self::RECENT)
             ->get([

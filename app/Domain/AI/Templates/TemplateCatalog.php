@@ -373,7 +373,13 @@ class TemplateCatalog
                         return $match[0];
                     }
 
-                    return mb_substr((string) $values[$key], 0, 8000);
+                    // A value may arrive as a nested array (the preview endpoint accepts any JSON); casting that to a string raised an error and a 500.
+                    $value = $values[$key];
+                    $text = is_scalar($value) || $value === null
+                        ? (string) $value
+                        : (string) json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PARTIAL_OUTPUT_ON_ERROR);
+
+                    return mb_substr($text, 0, 8000);
                 },
                 $text
             ) ?? $text;

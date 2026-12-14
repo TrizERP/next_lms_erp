@@ -19,11 +19,16 @@ class ToolsCallController extends McpController
         $toolName = (string) $request->input('tool');
 
         try {
+            [$client] = app(\App\Services\Mcp\McpClientPolicy::class)->identify(
+                $request->header('X-MCP-Client'), $request->header('X-MCP-Client-Timestamp'), $request->header('X-MCP-Client-Signature'), $request->bearerToken(),
+            );
             $result = $this->registry->execute(
                 $toolName,
                 $request->input('arguments', []),
                 $request->attributes->get('mcp_context'),
-                $request->input('confirmation_token')
+                $request->input('confirmation_token'),
+                $request->header('Idempotency-Key') ?: $request->input('idempotency_key'),
+                $client,
             );
 
             return $this->success($request, 'MCP tool executed successfully.', [
