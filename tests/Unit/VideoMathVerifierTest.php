@@ -178,12 +178,15 @@ class VideoMathVerifierTest extends VideoEngineTestCase
         return array_values(array_filter($validator->validate($plan, $this->brief())['issues'], fn ($i) => str_starts_with($i['code'], 'math') || $i['code'] === 'wrong_maths'));
     }
 
-    public function test_with_the_flag_off_the_checker_is_never_started_and_no_maths_issue_exists(): void
+    public function test_with_the_flag_off_the_checker_is_never_started_but_written_arithmetic_is_still_recomputed(): void
     {
-        $plan = ['scenes' => [$this->scene('s1', 'Here 2 + 3 = 6 is said in the narration of this scene and it goes on for a while longer than twenty words so that nothing else complains today.')]];
+        $plan = ['scenes' => [$this->scene('s1', 'Here 2 + 3 = 6 is said in the narration of this scene and it goes on for a while longer than twenty words so that nothing else complains today.'), $this->scene('s2', 'Here 2 + 3 = 5 is said in the narration of this scene and it goes on for a while longer than twenty words so that nothing else complains today.')]];
 
-        $this->assertSame([], $this->mathIssues($plan));
-        $this->assertSame([], $this->runs);
+        $issues = $this->mathIssues($plan);
+        $this->assertCount(1, $issues, 'only the wrong equation is reported, once');
+        $this->assertSame('math_error', $issues[0]['code']);
+        $this->assertSame('s1', $issues[0]['scene']);
+        $this->assertSame([], $this->runs, 'the claim checker (Node) is never started while its flag is off');
     }
 
     public function test_a_refuted_claim_is_an_error_in_plain_words_and_nothing_else_is_reported(): void

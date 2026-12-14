@@ -21,7 +21,8 @@ class VideoVisualEngineV2Test extends VideoEngineTestCase
     protected function setUp(): void
     {
         parent::setUp();
-        $engine = getenv('VIDEO_ENGINE_DIR') ?: self::ENGINE;
+        // The engine is a sibling checkout of this backend unless VIDEO_ENGINE_DIR says otherwise; never a path from one developer's machine.
+        $engine = getenv('VIDEO_ENGINE_DIR') ?: (is_dir(self::ENGINE) ? self::ENGINE : dirname(base_path()) . '/lms_k12/video-engine');
         config(['video_generation.engine.dir' => $engine, 'video_generation.features.visual_engine_v2' => true]);
     }
 

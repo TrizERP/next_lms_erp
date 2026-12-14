@@ -31,6 +31,10 @@ class PlanGenerator
 
     private const CHUNK = 3;
     private const REPAIR_ROUNDS = 2;
+    /** Extra repair rounds allowed after REPAIR_ROUNDS, each only while the previous round still reduced the number of errors (a converging plan, never a loop). */
+    private const EXTRA_REPAIR_ROUNDS = 2;
+    /** Times a group of scenes is asked for before a missing scene fails the run (whole group, the missing ones, then one by one). */
+    private const AUTHOR_ATTEMPTS = 3;
     /** Bumped when the prompts change meaning, so a checkpoint written by older prompts is not reused as if it were current. */
     private const PROMPT_VERSION = 3;
     /** A scene's narration is capped here: the teacher edit endpoint accepts 2500 characters, and a longer scene is better split. */
@@ -78,7 +82,7 @@ class PlanGenerator
         // The concepts' text is part of the signature: an edited concept or a new prompt version must not resume an older outline.
         $signature = md5(json_encode([self::PROMPT_VERSION, $this->codeFingerprint(), $chapter['id'] ?? null, $config, array_map(fn ($c) => [$c['id'], $c['name'], $c['definition'], $c['difficulty']], $brief['concepts'])]));
         $saved = $checkpoint?->load($signature) ?? ['outline' => null, 'scenes' => []];
-        $outline = $saved['outline'] ?? $this->outline($brief, $config);
+        $outline = $saved['outline'] ?? $this->orderedOutline($brief, $config);
         if ($saved['outline'] === null) {
             $checkpoint?->save($signature, $outline, []);
         }
@@ -108,6 +112,40 @@ class PlanGenerator
             $startRound = $saved['repaired']['round'] + 1;
         }
 
+        return $this->settle($brief, $config, $plan, $startRound, $progress, $checkpoint, $signature, $outline, $scenes, count($saved['scenes'] ?? []));
+    }
+
+    /**
+     * A stored plan checked again against today's rules, keeping every scene that passes: only the scenes with errors go back to the model
+     * (the same repair rounds and fact check a new plan gets). Used when the rules or the visual engine improved after the plan was written,
+     * so a good plan is never thrown away and paid for twice.
+     *
+     * @param array<string,mixed> $chapter SourceLoader::chapter()
+     * @param array<string,mixed> $config
+     * @param array<string,mixed> $plan    a stored plan (title, summary, scenes)
+     * @param null|callable(int,string):void $progress
+     * @return array<string,mixed> the plan, with its validation report rebuilt
+     */
+    public function revise(array $chapter, array $config, array $plan, ?callable $progress = null): array
+    {
+        $progress ??= static fn (int $p, string $s) => null;
+        $this->useEngine($config);
+        $progress(5, 'Reading the chapter sources');
+        $brief = $this->brief->build($chapter, $this->loader->load($chapter));
+        $brief['expected_checks'] = $this->sceneRange($brief, $config)['checks'];
+        $kept = ['title' => (string) ($plan['title'] ?? ''), 'summary' => (string) ($plan['summary'] ?? ''), 'scenes' => array_values((array) ($plan['scenes'] ?? []))];
+
+        return $this->settle($brief, $config, $kept, 1, $progress, null, '', [], [], 0);
+    }
+
+    /**
+     * Everything after the scenes are written: validate, repair only the scenes with errors, check the facts, and build the validation report.
+     *
+     * @param array<string,mixed> $plan {title, summary, scenes}
+     * @return array<string,mixed>
+     */
+    private function settle(array $brief, array $config, array $plan, int $startRound, callable $progress, ?PlanCheckpoint $checkpoint, string $signature, array $outline, array $scenes, int $resumedScenes): array
+    {
         $history = [];
         $check = $this->validator->validate($plan, $brief, $this->v2Modes);
         // A scene with no textbook quote often just needs the sentence it restates: found locally, verbatim, with no model call.
@@ -120,7 +158,14 @@ class PlanGenerator
             }
         }
         $history[] = ['round' => 0, 'errors' => $check['report']['errors'], 'warnings' => $check['report']['warnings'], 'local_grounded' => count($localGrounded)];
-        for ($round = $startRound; $round <= self::REPAIR_ROUNDS; $round++) {
+        for ($round = $startRound; $round <= self::REPAIR_ROUNDS + self::EXTRA_REPAIR_ROUNDS; $round++) {
+            if ($round > self::REPAIR_ROUNDS) {
+                $last = (int) ($history[count($history) - 1]['errors'] ?? 0);
+                $before = (int) ($history[count($history) - 2]['errors'] ?? $last);
+                if ($last >= $before) {
+                    break;
+                }
+            }
             // A plan over the scene limit is reported to the teacher, never 'repaired' by asking the model to drop or merge content.
             $errors = array_values(array_filter($check['issues'], fn ($i) => $i['severity'] === 'error' && ($i['code'] ?? '') !== 'too_many_scenes'));
             // Teaching-quality findings (a slide-like cue, a scene that sits still while narrated, a label never spoken) are sent back once, with the errors.
@@ -137,6 +182,16 @@ class PlanGenerator
             $history[] = ['round' => $round, 'errors' => $check['report']['errors'], 'warnings' => $check['report']['warnings']];
         }
 
+        // A repair cannot move a scene: when the order itself breaks the textbook's, whole topics are put back in order (nothing is rewritten).
+        $orderOf = [];
+        foreach ($brief['concepts'] as $idx => $c) {
+            $orderOf[$c['id']] = $idx;
+        }
+        $revisiting = (array) config('video_visuals.revisiting');
+        [$plan['scenes'], $moved] = SceneOrder::byTextbook($plan['scenes'], $orderOf, fn (array $s) => in_array($s['visual']['template'] ?? '', $revisiting, true) || VisualEngineV2::isRevisiting($s));
+        if ($moved !== []) {
+            $history[] = ['round' => 'order', 'errors' => 0, 'warnings' => 0, 'moved' => $moved];
+        }
         $plan['scenes'] = $this->renumber($plan['scenes']);
         $check = $this->validator->validate($plan, $brief, $this->v2Modes);
 
@@ -176,7 +231,7 @@ class PlanGenerator
         $usage = method_exists($this->completer, 'usage') ? $this->completer->usage()?->summary() : null;
         if ($usage !== null) {
             // Key ids and counts only, never a key. Stored with the plan and logged so the cost of a run can be compared with another.
-            $plan['usage'] = $usage + ['resumed_scenes' => count($saved['scenes'] ?? []), 'local_grounded_scenes' => count($localGrounded)];
+            $plan['usage'] = $usage + ['resumed_scenes' => $resumedScenes, 'local_grounded_scenes' => count($localGrounded)];
             \Illuminate\Support\Facades\Log::info('Video plan generated', ['usage' => $plan['usage']]);
         }
 
@@ -326,6 +381,10 @@ class PlanGenerator
             ? 'For this style, use only this selected chapter’s Curriculum, Textbook, Concept Intelligence evidence, and Learning Objectives. Teacher notes and everyday examples may guide emphasis but must not add unsupported facts. Keep narration simple, age-appropriate, and natural when spoken.'
             : '';
 
+        // Restored from 1b6069f0a: a merge dropped these two, so the prompt below read undefined variables and every plan failed.
+        $language = ['en-IN' => 'simple, natural Indian English'][$config['language'] ?? 'en-IN'] ?? ('the language with code ' . ($config['language'] ?? 'en-IN'));
+        $voice = str_contains((string) ($config['voice'] ?? ''), 'male') && !str_contains((string) ($config['voice'] ?? ''), 'female') ? 'a male' : 'a female';
+
         return "You are a master Indian school teacher and visual explainer director writing a chapter video script for standard {$brief['grade']} {$brief['subject']}. "
             . "Voice & persona: {$tone}. Reading level: {$brief['level']['style']} Target about {$brief['level']['avg_sentence_words']} words per sentence — crisp, natural spoken {$language}, written to be read by {$voice} voice and easy for a standard {$brief['grade']} child to follow. "
             . $this->subjectGuide($brief['subject'])
@@ -453,11 +512,71 @@ class PlanGenerator
         return implode("\n", $out);
     }
 
+    /**
+     * The outline, checked for the textbook's teaching order with the same rule the validator applies to the finished plan. A concept taught well before
+     * an earlier one used to surface only after every scene was written, where repair cannot merge or move scenes. The model gets ONE corrective re-ask
+     * naming the offending scenes; the better of the two outlines is kept, and no scene or concept is ever dropped here.
+     *
+     * @param array<string,mixed> $brief
+     * @param array<string,mixed> $config
+     * @return array{title:string,summary:string,scenes:list<array<string,mixed>>}
+     */
+    private function orderedOutline(array $brief, array $config): array
+    {
+        $outline = $this->outline($brief, $config);
+        $problems = $this->outlineOrderProblems($brief, $outline);
+        if ($problems === []) {
+            return $outline;
+        }
+        $feedback = "\n\nCORRECTION: your previous outline broke the textbook teaching order. " . implode(' ', $problems)
+            . ' Group only concepts that are neighbours in the list above; put every concept in the scene that matches its position in the list. Return the complete outline again.';
+        try {
+            $second = $this->outline($brief, $config, $feedback);
+        } catch (RuntimeException) {
+            return $outline;
+        }
+
+        return count($this->outlineOrderProblems($brief, $second)) < count($problems) ? $second : $outline;
+    }
+
+    /**
+     * @param array<string,mixed> $brief
+     * @param array<string,mixed> $outline
+     * @return list<string> one sentence per scene that teaches an earlier concept after a later one (same tolerance as PlanValidator)
+     */
+    private function outlineOrderProblems(array $brief, array $outline): array
+    {
+        $orderOf = [];
+        $names = [];
+        foreach ($brief['concepts'] as $idx => $c) {
+            $orderOf[$c['id']] = $idx;
+            $names[$c['id']] = (string) $c['name'];
+        }
+        $revisiting = (array) config('video_visuals.revisiting');
+        $maxSeen = -1;
+        $problems = [];
+        foreach (array_values((array) ($outline['scenes'] ?? [])) as $i => $s) {
+            if (in_array($s['template'] ?? '', $revisiting, true) || in_array($s['role'] ?? '', ['hook', 'worked_example', 'practice', 'recap'], true)) {
+                continue;
+            }
+            $idxs = array_values(array_filter(array_map(fn ($cid) => $orderOf[(int) $cid] ?? null, (array) ($s['concept_ids'] ?? [])), fn ($x) => $x !== null));
+            if ($idxs === []) {
+                continue;
+            }
+            if (min($idxs) < $maxSeen - 3) {
+                $late = array_search($maxSeen, $orderOf, true);
+                $problems[] = 'Scene ' . ($i + 1) . ' ("' . ($s['title'] ?? '') . '") teaches "' . ($names[array_search(min($idxs), $orderOf, true)] ?? '') . '" after "' . ($names[$late] ?? '') . '", which comes later in the list.';
+            }
+            $maxSeen = max($maxSeen, max($idxs));
+        }
+
+        return $problems;
+    }
     /** @return array{title:string,summary:string,scenes:list<array<string,mixed>>} */
-    private function outline(array $brief, array $config): array
+    private function outline(array $brief, array $config, string $feedback = ''): array
     {
         if ($this->v2Modes !== null) {
-            return $this->outlineV2($brief, $config);
+            return $this->outlineV2($brief, $config, $feedback);
         }
         $range = $this->sceneRange($brief, $config);
         $limit = (int) config('video_generation.max_scenes', 40);
@@ -498,7 +617,7 @@ class PlanGenerator
             . "- Pick for each scene the template that TEACHES that idea best (animated_illustration, model_simplification, whiteboard_sort, experiment_demo, equation_walkthrough, real_life_example, cycle, timeline, graph_trend, comparison, misconception_fix, labeled_diagram, process_flow), following the subject guide. Do not vary just for variety: repeat a template as often as it is the clearest way to teach. Use a template only for ideas it can really show (a cycle needs a loop, a timeline needs time order, an equation needs a formula in the chapter).\n"
             . 'JSON: {"title":"video title","summary":"one sentence","scenes":[{"title":"short title","concept_ids":[numbers],"outcome_codes":["codes"],"template":"name","revisits":[numbers]}]}';
 
-        $out = $this->ask($this->system($brief, $config), $prompt, 9000);
+        $out = $this->ask($this->system($brief, $config), $prompt . $feedback, 9000);
         $known = array_column($brief['concepts'], 'id');
         $scenes = [];
         foreach ((array) ($out['scenes'] ?? []) as $s) {
@@ -533,7 +652,7 @@ class PlanGenerator
     }
 
     /** @return array{title:string,summary:string,scenes:list<array<string,mixed>>} */
-    private function outlineV2(array $brief, array $config): array
+    private function outlineV2(array $brief, array $config, string $feedback = ''): array
     {
         $range = $this->sceneRange($brief, $config);
         $kind = ['full_chapter' => 'a full chapter explanation', 'concept_deep_dive' => 'a deep-dive that explains each concept slowly with a worked example', 'quick_revision' => 'a quick revision of definitions, key points and common mistakes'][$config['videoType'] ?? 'full_chapter'] ?? 'a chapter explanation';
@@ -558,7 +677,7 @@ class PlanGenerator
             . "- Do not choose visuals here; they are composed when each scene is written.\n"
             . 'JSON: {"title":"video title","summary":"one sentence","scenes":[{"title":"short title","role":"hook|teach|worked_example|practice|recap","concept_ids":[numbers],"outcome_codes":["codes"],"revisits":[numbers]}]}';
 
-        $out = $this->ask($this->system($brief, $config), $prompt, 9000);
+        $out = $this->ask($this->system($brief, $config), $prompt . $feedback, 9000);
         $known = array_column($brief['concepts'], 'id');
         $roles = ['hook', 'teach', 'worked_example', 'practice', 'recap'];
         $scenes = [];
@@ -682,41 +801,50 @@ TXT;
         }
         $after = $outline['scenes'][$offset + count($chunk)]['title'] ?? null;
         $flow .= 'Each scene ends with a sentence that leads into the next one' . ($after !== null ? '; the scene after this group is "' . $after . '"' : '; the last scene closes the whole video') . ".\n";
-        $prompt = "Video: {$outline['title']}. Full outline (for sequence, so you do not repeat what other scenes teach): " . json_encode(array_column($outline['scenes'], 'title'), JSON_UNESCAPED_UNICODE) . "\n"
+        $build = fn (array $subset): string => "Video: {$outline['title']}. Full outline (for sequence, so you do not repeat what other scenes teach): " . json_encode(array_column($outline['scenes'], 'title'), JSON_UNESCAPED_UNICODE) . "\n"
             . ($notes !== '' ? "Teacher guidance (follow it): {$notes}\n" : '')
             . ($passages !== '' ? "Actual textbook passages for this section (use its real stories, examples, activities, and exact facts):\n{$passages}\n\n" : '')
             . ($this->v2Modes !== null ? "Visual components (compose every scene from these only):\n" : "Visual templates:\n") . $this->catalogue($config) . "\n\n"
-            . 'Write ONLY these scenes (explain clearly step by step using the textbook passages, concept evidence, examples, and misconceptions): ' . json_encode($items, JSON_UNESCAPED_UNICODE) . "\n"
+            . $flow
+            . 'Write ONLY these scenes (explain clearly step by step using the textbook passages, concept evidence, examples, and misconceptions): ' . json_encode($subset, JSON_UNESCAPED_UNICODE) . "\n"
             . $this->sceneSpec($config) . "\n"
-            . 'Return {"scenes":[{"number":1, ...}]} with one object per scene above.';
+            . 'Return {"scenes":[{"number":N, ...}]} with exactly one object per scene above, each carrying the "number" it was given.';
 
-        $out = $this->ask($this->system($brief, $config), $prompt, 14000, true);
-        $byNumber = [];
-        foreach ((array) ($out['scenes'] ?? []) as $s) {
-            $byNumber[(int) ($s['number'] ?? 0)] = $s;
-        }
-        // A reply cut off part-way keeps the scenes it finished; only the missing ones are written again, not the whole group.
-        $missing = [];
-        foreach ($chunk as $i => $o) {
-            if (!isset($byNumber[$offset + $i + 1])) {
-                $missing[] = $offset + $i + 1;
+        // A reply may be cut off, numbered from 1, or hold fewer scenes than asked. Scenes already written are kept; only the missing ones are
+        // asked for again (the whole group, then smaller groups, then one by one), so one lost scene never costs the scenes around it.
+        $expected = array_map(fn ($it) => ['number' => $it['number'], 'title' => (string) $it['title']], $items);
+        $found = [];
+        $lastError = null;
+        for ($attempt = 0; $attempt < self::AUTHOR_ATTEMPTS; $attempt++) {
+            $pending = array_values(array_filter($items, fn ($it) => !isset($found[$it['number']])));
+            if ($pending === []) {
+                break;
             }
-        }
-        if ($missing !== [] && $byNumber !== []) {
-            $subset = array_values(array_filter($items, fn ($it) => in_array($it['number'], $missing, true)));
-            $again = $this->ask($this->system($brief, $config), str_replace(json_encode($items, JSON_UNESCAPED_UNICODE), json_encode($subset, JSON_UNESCAPED_UNICODE), $prompt), 14000, true);
-            foreach ((array) ($again['scenes'] ?? []) as $s) {
-                $byNumber[(int) ($s['number'] ?? 0)] = $s;
+            // The last attempts ask for a single scene per call: the smallest request that can still succeed.
+            $batches = $attempt >= 1 && count($pending) > 1 && $attempt === self::AUTHOR_ATTEMPTS - 1 ? array_map(fn ($it) => [$it], $pending) : [$pending];
+            foreach ($batches as $batch) {
+                try {
+                    $out = $this->ask($this->system($brief, $config), $build($batch), 14000, true);
+                } catch (RuntimeException $e) {
+                    // The first call keeps its clear failure; a later call that fails leaves the scenes already found untouched and is tried again.
+                    if ($attempt === 0) {
+                        throw $e;
+                    }
+                    $lastError = $e;
+
+                    continue;
+                }
+                $want = array_values(array_filter($expected, fn ($e) => in_array($e['number'], array_column($batch, 'number'), true)));
+                $found += SceneMatcher::match(SceneMatcher::scenesIn($out), $want)['matched'];
             }
         }
         $written = [];
         foreach ($chunk as $i => $o) {
             $n = $offset + $i + 1;
-            $s = $byNumber[$n] ?? null;
-            if ($s === null) {
-                throw new RuntimeException('The model skipped scene ' . $n . '.');
+            if (!isset($found[$n])) {
+                throw new RuntimeException('The model did not write scene ' . $n . ' after ' . self::AUTHOR_ATTEMPTS . ' attempts' . ($lastError !== null ? ' (' . mb_substr($lastError->getMessage(), 0, 160) . ')' : '') . '. The scenes before it are saved; retrying continues from here.');
             }
-            $written[] = $this->normalize($s, $o, 's' . $n);
+            $written[] = $this->normalize($found[$n], $o, 's' . $n);
         }
 
         return $written;
@@ -766,7 +894,20 @@ TXT;
         $beats = [];
         $maxPause = $v2 && $role === 'practice' ? max(1500, (int) config('video_generation.visual_engine_v2.max_think_pause_ms', 9000)) : 1500;
         foreach ($v2 ? [] : (array) ($visual['animation_sequence'] ?? []) as $b) {
-            $beats[] = ['at_sentence' => (int) ($b['at_sentence'] ?? 0), 'action' => mb_substr(trim((string) ($b['action'] ?? '')), 0, 240)];
+            $beat = ['at_sentence' => (int) ($b['at_sentence'] ?? 0), 'action' => mb_substr(trim((string) ($b['action'] ?? '')), 0, 240)];
+            // Optional synchronisation fields; a beat without them behaves exactly as before.
+            $items = array_values(array_unique(array_filter(array_map('intval', array_filter((array) ($b['items'] ?? []), 'is_numeric')), fn ($i) => $i >= 0 && $i <= 20)));
+            // Only templates with a main list can reveal items; for any other template the numbers could only be ignored, so they are not kept.
+            if (!isset(((array) config('video_visuals.item_lists'))[$template])) {
+                $items = [];
+            }
+            if ($items !== []) {
+                $beat['items'] = $items;
+            }
+            if (($b['reveal'] ?? false) === true) {
+                $beat['reveal'] = true;
+            }
+            $beats[] = $beat;
         }
         $dir = (array) ($raw['voice_direction'] ?? []);
         $pauses = [];
@@ -987,7 +1128,29 @@ TXT;
 
             $out = $this->ask($this->system($brief, $config), $prompt, 14000);
             $remove = array_flip(array_map('strval', (array) ($out['remove'] ?? [])));
-            foreach ((array) ($out['scenes'] ?? []) as $fix) {
+            // A correction that lost its "id" is paired by title, then by order when the counts agree, so a fix is never silently dropped.
+            $fixes = array_values(array_filter((array) ($out['scenes'] ?? []), 'is_array'));
+            $unpaired = array_values(array_filter($fixes, fn ($f) => !in_array($f['id'] ?? null, array_column($affected, 'id'), true)));
+            $free = array_values(array_filter($affected, fn ($a) => !in_array($a['id'], array_column($fixes, 'id'), true)));
+            foreach ($unpaired as $u => $fix) {
+                $title = mb_strtolower(trim((string) ($fix['title'] ?? '')));
+                foreach ($free as $f => $a) {
+                    if ($title !== '' && mb_strtolower(trim((string) $a['title'])) === $title) {
+                        $fixes[array_search($fix, $fixes, true)]['id'] = $a['id'];
+                        unset($free[$f], $unpaired[$u]);
+                        break;
+                    }
+                }
+            }
+            if ($unpaired !== [] && count($unpaired) === count($free) && ($remove === [] && ($out['add'] ?? []) === [])) {
+                foreach (array_values($unpaired) as $i => $fix) {
+                    $fixes[array_search($fix, $fixes, true)]['id'] = array_values($free)[$i]['id'];
+                }
+            }
+            foreach ($fixes as $fix) {
+                if (!SceneMatcher::usable($fix)) {
+                    continue; // a correction with no narration would erase the scene; the problem stays reported instead
+                }
                 foreach ($scenes as $k => $s) {
                     if ($s['id'] === ($fix['id'] ?? null)) {
                         $scenes[$k] = $this->normalize($fix, $s, $s['id']);
@@ -1022,10 +1185,39 @@ TXT;
     }
 
     /** One JSON answer from the model; a reply that is not valid JSON is asked for once more. */
+    /**
+     * Gemini sometimes answers a scene request with the scenes themselves, a bare JSON list, or nests them under one wrapper key, instead of {"scenes":[...]}.
+     * Every caller reads ['scenes'], so such a complete, valid reply used to look like "the model skipped scene N" and failed the whole plan. Only the shape is
+     * normalised here: no scene is invented, dropped or reordered, and every later check still runs.
+     *
+     * @param array<mixed> $reply
+     * @return array<mixed>
+     */
+    public static function normaliseReply(array $reply): array
+    {
+        $isSceneList = static fn ($v): bool => is_array($v) && $v !== [] && array_is_list($v)
+            && count(array_filter($v, static fn ($x) => is_array($x) && (isset($x['number']) || isset($x['title']) || isset($x['narration'])))) === count($v);
+        if (isset($reply['scenes'])) {
+            return $reply;
+        }
+        if ($isSceneList($reply)) {
+            return ['scenes' => $reply];
+        }
+        $lists = array_filter($reply, $isSceneList);
+        if (count($lists) === 1) {
+            return array_diff_key($reply, $lists) + ['scenes' => reset($lists)];
+        }
+        // One wrapper object holding the whole reply, e.g. {"plan": {"scenes": [...]}}.
+        if (count($reply) === 1 && is_array($only = reset($reply)) && isset($only['scenes'])) {
+            return $only;
+        }
+
+        return $reply;
+    }
     private function ask(string $system, string $prompt, int $maxTokens, bool $salvage = false): array
     {
         // $salvage keeps the finished part of a reply that was cut off (closed locally, no extra call); the callers that opt in re-ask only for what is missing.
-        $read = fn (string $reply): array => $salvage ? $this->extractJsonSalvaging($reply) : $this->extractJson($reply);
+        $read = fn (string $reply): array => self::normaliseReply($salvage ? $this->extractJsonSalvaging($reply) : $this->extractJson($reply));
         try {
             return $read($this->completer->complete($system, $prompt, $maxTokens));
         } catch (RuntimeException $first) {
