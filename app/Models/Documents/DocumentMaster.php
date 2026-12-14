@@ -26,6 +26,7 @@ class DocumentMaster extends Model
         'preview_path',
         'current_version',
         'document_type',
+        'declared_type',
         'category',
         'department_id',
         'subject',
@@ -221,5 +222,17 @@ class DocumentMaster extends Model
         return $this->hasMany(DocumentHistory::class, 'document_id')
             ->where('entry_type', 'version')
             ->orderBy('version_number', 'desc');
+    }
+
+    public function pdfExtractions()
+    {
+        return $this->hasMany(DocumentPdfExtraction::class, 'document_id')
+            ->orderByDesc('id');
+    }
+
+    public function latestPdfExtraction()
+    {
+        return $this->hasOne(DocumentPdfExtraction::class, 'document_id')
+            ->ofMany('id', 'max');
     }
 }

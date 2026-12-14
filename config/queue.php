@@ -123,6 +123,27 @@ return [
             'after_commit' => false,
         ],
 
+        // Curriculum PDF extraction (lms_k12/pdf-engine). retry_after sits safely above job_timeout_seconds
+        // (slot_wait_seconds + doc_timeout_ms / 1000 + overhead) so a still-running extraction is never redelivered.
+        'pdf_extraction' => [
+            'driver' => 'database',
+            'table' => 'jobs',
+            'queue' => env('PDF_ENGINE_QUEUE', 'pdf-extraction'),
+            'retry_after' => (int) env(
+                'PDF_ENGINE_QUEUE_RETRY_AFTER',
+                max(
+                    300,
+                    (int) env(
+                        'PDF_ENGINE_JOB_TIMEOUT_SECONDS',
+                        ((int) max(0, (int) env('PDF_ENGINE_SLOT_WAIT_SECONDS', 300)))
+                            + ((int) ceil(((int) env('PDF_ENGINE_DOC_TIMEOUT_MS', 1800000)) / 1000))
+                            + 180
+                    )
+                ) + 300
+            ),
+            'after_commit' => false,
+        ],
+
         'course_presentation' => [
             'driver' => 'database',
             'table' => 'jobs',
