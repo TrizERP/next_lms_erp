@@ -325,6 +325,7 @@ class GeminiClient
         // in a student's `ai_failure_reason` as a terminal "Evaluation Failed".
         // Four attempts over roughly seven seconds ride out a capacity spike,
         // which is the shape these actually have.
+        $usageStartedAt = microtime(true);
         $response = Http::timeout($this->requestTimeout())
             ->retry(
                 self::MAX_ATTEMPTS,
@@ -356,6 +357,7 @@ class GeminiClient
             ]);
 
         if (!$response->successful()) {
+            \App\Domain\AI\Support\UsageLog::direct('homework', 'gemini', $model, 'error', $usageStartedAt, null, null, 'HTTP ' . $response->status(), rescue(fn () => session('sub_institute_id'), null, false));
             Log::warning('Gemini homework call failed', [
                 'model' => $model,
                 'status' => $response->status(),
@@ -369,6 +371,14 @@ class GeminiClient
 
         $payload = $response->json() ?? [];
         $text = $this->extractText($payload);
+        $usageMeta = (array) ($payload['usageMetadata'] ?? []);
+        \App\Domain\AI\Support\UsageLog::direct(
+            'homework', 'gemini', $model, $text === '' ? 'error' : 'ok', $usageStartedAt,
+            isset($usageMeta['promptTokenCount']) ? (int) $usageMeta['promptTokenCount'] : null,
+            isset($usageMeta['promptTokenCount']) ? (int) ($usageMeta['candidatesTokenCount'] ?? 0) + (int) ($usageMeta['thoughtsTokenCount'] ?? 0) : null,
+            $text === '' ? 'empty answer' : null,
+            rescue(fn () => session('sub_institute_id'), null, false)
+        );
 
         if ($text === '') {
             $blocked = trim((string) ($payload['promptFeedback']['blockReason'] ?? ''));

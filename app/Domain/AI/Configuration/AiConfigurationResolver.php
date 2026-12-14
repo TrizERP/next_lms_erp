@@ -276,6 +276,11 @@ final class AiConfigurationResolver
             return $apiType;
         }
 
+        // Legacy rows written before the central provider screen use env-var-style names.
+        if (strcasecmp($apiType, 'ANTHROPIC_API_KEY') === 0) {
+            return 'anthropic';
+        }
+
         foreach ($this->providers->keys() as $provider) {
             if (strcasecmp($this->providers->apiType($provider), $apiType) === 0) {
                 return $provider;

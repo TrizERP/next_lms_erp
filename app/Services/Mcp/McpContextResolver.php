@@ -23,7 +23,8 @@ class McpContextResolver
             academicYear: $academicYear,
             termId: $termId,
             isAdmin: ((int) ($auth['is_admin'] ?? 0)) >= 1,
-            isStudent: (bool) ($auth['is_student'] ?? false)
+            isStudent: (bool) ($auth['is_student'] ?? false),
+            isPlatformAdmin: ((int) ($auth['is_admin'] ?? 0)) === 2 && ! (bool) ($auth['is_student'] ?? false)
         );
     }
 

@@ -12,14 +12,20 @@ class GraphControllerNew extends Controller
 {
     protected $neo4jService;
 
+    /** The caller's school, from the verified session — never from the request. */
+    private function tenant(): int
+    {
+        return (int) session()->get('sub_institute_id');
+    }
+
     public function __construct(Neo4jService $neo4jService)
     {
         $this->neo4jService = $neo4jService;
     }
     public function getStudents(): JsonResponse
     {
-        $query = 'MATCH (student:Student {id: 5}) RETURN student';
-        $result = $this->neo4jService->getClient()->run($query);
+        $query = 'MATCH (student:Student {id: 5}) WHERE student.sub_institute_id = $tenant RETURN student';
+        $result = $this->neo4jService->getClient()->run($query, ['tenant' => $this->tenant()]);
 
         $nodes = [];
         foreach ($result as $record) {
@@ -43,10 +49,11 @@ class GraphControllerNew extends Controller
     {
         $query = '
             MATCH (student:Student {id: $nodeId})-[:ENROLLED_IN]->(standard:Standard)-[:OFFERS]->(subject:Subject)-[:OFFERS]->(chapter:Chapter)
+            WHERE student.sub_institute_id = $tenant
             RETURN student, standard, subject, chapter
         ';
 
-        $result = $this->neo4jService->getClient()->run($query, ['nodeId' => (int) $nodeId]);
+        $result = $this->neo4jService->getClient()->run($query, ['nodeId' => (int) $nodeId, 'tenant' => $this->tenant()]);
         Log::info($result->toArray());
 
         $nodes = [];
@@ -147,10 +154,11 @@ class GraphControllerNew extends Controller
     {
         $query = '
             MATCH (subject:Subject {id: $subjectId})-[:OFFERS]->(chapter:Chapter)
+            WHERE (subject.sub_institute_id IS NULL OR subject.sub_institute_id = $tenant)
             RETURN subject, chapter
         ';
 
-        $result = $this->neo4jService->getClient()->run($query, ['subjectId' => (int) $subjectId]);
+        $result = $this->neo4jService->getClient()->run($query, ['subjectId' => (int) $subjectId, 'tenant' => $this->tenant()]);
 
         $nodes = [];
         $edges = [];
@@ -207,6 +215,7 @@ class GraphControllerNew extends Controller
             DB::raw('IFNULL(MAX(loea.question_id), "0") as attempt_question')
         )
         ->where('lqm.chapter_id', '=', $chapterId)
+        ->where('lqm.sub_institute_id', '=', $this->tenant())
         ->groupBy('lqm.id')
         ->get();
     Log::info($questions);

@@ -16,17 +16,17 @@ class McpAuth
         try {
             $jwt = $this->jwtToken($request);
         } catch (NoTokenException) {
-            return $this->deny('MCP authentication token is required.', 401);
+            return $this->deny('MCP authentication token is required.', 401, $request);
         }
 
         try {
             if (! $jwt->validate()) {
-                return $this->deny('MCP authentication token is invalid or expired.', 401);
+                return $this->deny('MCP authentication token is invalid or expired.', 401, $request);
             }
 
             $payload = $jwt->payload();
         } catch (\Throwable) {
-            return $this->deny('MCP authentication failed.', 401);
+            return $this->deny('MCP authentication failed.', 401, $request);
         }
 
         $userId = (int) ($payload['id'] ?? 0);
@@ -34,7 +34,7 @@ class McpAuth
         $isStudent = ! empty($payload['is_student']);
 
         if ($userId <= 0) {
-            return $this->deny('MCP authentication token payload is malformed.', 401);
+            return $this->deny('MCP authentication token payload is malformed.', 401, $request);
         }
 
         $request->attributes->set('mcp_auth', [
@@ -50,8 +50,16 @@ class McpAuth
         return $next($request);
     }
 
-    private function deny(string $message, int $status)
+    private function deny(string $message, int $status, ?Request $request = null)
     {
+        $request ??= request();
+
+        try {
+            app(\App\Services\Mcp\McpAuditService::class)->logRejection($request, $status, $message, []);
+        } catch (\Throwable) {
+            // Refusing the request must not depend on the audit trail being writable.
+        }
+
         return response()->json([
             'success' => false,
             'message' => $message,

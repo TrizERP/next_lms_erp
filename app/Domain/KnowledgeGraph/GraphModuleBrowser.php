@@ -435,7 +435,7 @@ class GraphModuleBrowser
         try {
             $result = $this->neo4j->run($cypher, $params);
         } catch (Throwable $exception) {
-            return ['labels' => $labels, 'nodes' => [], 'edges' => [], 'error' => $exception->getMessage()];
+            return ['labels' => $labels, 'nodes' => [], 'edges' => [], 'error' => $this->graphFailure($exception), 'unavailable' => true];
         }
 
         if ($result === null) {
@@ -665,7 +665,7 @@ class GraphModuleBrowser
         try {
             $result = $this->neo4j->run($cypher, $params);
         } catch (Throwable $exception) {
-            return ['label' => $label, 'nodes' => [], 'edges' => [], 'error' => $exception->getMessage()];
+            return ['label' => $label, 'nodes' => [], 'edges' => [], 'error' => $this->graphFailure($exception), 'unavailable' => true];
         }
 
         if ($result === null) {
@@ -992,7 +992,7 @@ class GraphModuleBrowser
         try {
             $result = $this->neo4j->run($cypher, $params);
         } catch (Throwable $exception) {
-            return ['term' => $term, 'nodes' => [], 'error' => $exception->getMessage()];
+            return ['term' => $term, 'nodes' => [], 'error' => $this->graphFailure($exception), 'unavailable' => true];
         }
 
         if ($result === null) {
@@ -1084,7 +1084,7 @@ class GraphModuleBrowser
         try {
             $result = $this->neo4j->run($cypher, $params);
         } catch (Throwable $exception) {
-            return ['found' => false, 'nodes' => [], 'edges' => [], 'error' => $exception->getMessage()];
+            return ['found' => false, 'nodes' => [], 'edges' => [], 'error' => $this->graphFailure($exception), 'unavailable' => true];
         }
 
         if ($result === null) {
@@ -1133,7 +1133,7 @@ class GraphModuleBrowser
                 $params
             );
         } catch (Throwable $exception) {
-            return ['found' => false, 'nodes' => [], 'edges' => [], 'error' => $exception->getMessage()];
+            return ['found' => false, 'nodes' => [], 'edges' => [], 'error' => $this->graphFailure($exception), 'unavailable' => true];
         }
 
         $nodes = [];
@@ -1224,7 +1224,7 @@ class GraphModuleBrowser
             );
             $nodeResult = $this->neo4j->run($matchClause, $nodeParams);
         } catch (Throwable $exception) {
-            return $empty + ['error' => $exception->getMessage()];
+            return $empty + ['error' => $this->graphFailure($exception), 'unavailable' => true];
         }
 
         $nodeRow = null;
@@ -1314,7 +1314,7 @@ class GraphModuleBrowser
                 'total_incoming' => $inCount,
                 'total_outgoing' => $outCount,
                 'has_more' => false,
-                'error' => $exception->getMessage(),
+                'error' => $this->graphFailure($exception), 'unavailable' => true,
             ];
         }
 
@@ -1501,7 +1501,7 @@ class GraphModuleBrowser
                 ],
             ];
         } catch (Throwable $exception) {
-            return ['nodes' => [], 'edges' => [], 'stats' => [], 'error' => $exception->getMessage()];
+            return ['nodes' => [], 'edges' => [], 'stats' => [], 'error' => $this->graphFailure($exception), 'unavailable' => true];
         }
     }
 
@@ -1513,5 +1513,17 @@ class GraphModuleBrowser
     private function staffEdge(string $from, string $to, string $relation): array
     {
         return ['id' => "{$from}->{$relation}->{$to}", 'source' => $from, 'target' => $to, 'relation' => $relation];
+    }
+
+    /**
+     * The driver's message names the Bolt URI and the credential that failed, so it is
+     * logged here and never returned. Callers get a fixed code and the controller turns
+     * `unavailable` into a 503.
+     */
+    private function graphFailure(Throwable $exception): string
+    {
+        \Illuminate\Support\Facades\Log::warning('Knowledge graph unavailable: ' . $exception->getMessage());
+
+        return 'graph_unavailable';
     }
 }

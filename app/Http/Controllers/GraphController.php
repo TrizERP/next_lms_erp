@@ -37,6 +37,8 @@ class GraphController extends Controller
     {
         $query = '
             MATCH (st:Standard)-[r1:HAS_SUBJECT]->(sub:Subject)-[r2:HAS_CHAPTER]->(ch:Chapter)
+            WHERE (st.sub_institute_id IS NULL OR st.sub_institute_id = $tenant)
+              AND (ch.sub_institute_id IS NULL OR ch.sub_institute_id = $tenant)
             RETURN st, r1, sub, r2, ch
             LIMIT 50';
 
@@ -44,7 +46,7 @@ class GraphController extends Controller
         $edges = [];
         $seen  = [];
 
-        foreach ($this->neo4jService->getClient()->run($query) as $record) {
+        foreach ($this->neo4jService->getClient()->run($query, ['tenant' => (int) session()->get('sub_institute_id')]) as $record) {
             $st  = $record->get('st');
             $sub = $record->get('sub');
             $ch  = $record->get('ch');
@@ -68,6 +70,7 @@ class GraphController extends Controller
     {
         $query = '
             MATCH (ch:Chapter)-[r1:HAS_CONCEPT]->(con:Concept)
+            WHERE (ch.sub_institute_id IS NULL OR ch.sub_institute_id = $tenant)
             OPTIONAL MATCH (pre:Concept)-[r2:PREREQUISITE_OF]->(con)
             RETURN ch, r1, con, pre
             LIMIT 50';
@@ -76,7 +79,7 @@ class GraphController extends Controller
         $edges = [];
         $seen  = [];
 
-        foreach ($this->neo4jService->getClient()->run($query) as $record) {
+        foreach ($this->neo4jService->getClient()->run($query, ['tenant' => (int) session()->get('sub_institute_id')]) as $record) {
             $ch  = $record->get('ch');
             $con = $record->get('con');
             $pre = $record->get('pre');

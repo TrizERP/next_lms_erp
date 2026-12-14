@@ -15,6 +15,10 @@ use App\Mcp\Tools\AdmissionsUpdateEnquiryTool;
 use App\Mcp\Tools\AdmissionsValidateConfirmationTool;
 use App\Mcp\Tools\AiTemplatesGenerateTool;
 use App\Mcp\Tools\AiTemplatesListTool;
+use App\Mcp\Tools\GithubFileReadTool;
+use App\Mcp\Tools\GithubIssueCommentTool;
+use App\Mcp\Tools\GithubPullsListTool;
+use App\Mcp\Tools\GithubRepositoryGetTool;
 use App\Mcp\Tools\OrchestrationAgentsTool;
 use App\Mcp\Tools\OrchestrationRunStatusTool;
 use App\Mcp\Tools\OrchestrationRecordRequirementTool;
@@ -164,6 +168,10 @@ class McpServiceProvider extends ServiceProvider
 
         // Central orchestration: the agent registry, a run's status, and queueing a request (previewed, then confirmed)
         OrchestrationAgentsTool::class,
+        GithubRepositoryGetTool::class,
+        GithubPullsListTool::class,
+        GithubFileReadTool::class,
+        GithubIssueCommentTool::class,
         OrchestrationRunStatusTool::class,
         OrchestrationSubmitTool::class,
         OrchestrationRecordRequirementTool::class,

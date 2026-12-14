@@ -1,0 +1,504 @@
+{
+    "tools": [
+        {
+            "name": "orchestration.agents",
+            "title": "orchestration.agents",
+            "description": "List the AI agents registered with the central orchestrator for this institute: key, name, product, module, purpose, capabilities, the most it may do (max_verb), whether it may execute actions, and whether it is available now (with the reason when it is not). Use it to find the agent keys a request would be planned over. Only agents the caller's role is allowed to use are listed. This starts nothing.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "product": {
+                        "type": "string",
+                        "enum": [
+                            "all",
+                            "k12",
+                            "people_competency",
+                            "enterprise_brain",
+                            "shared"
+                        ],
+                        "description": "Only this product's agents. Default: all."
+                    },
+                    "module": {
+                        "type": "string",
+                        "description": "Only agents of this module, for example exam_assessment."
+                    },
+                    "available_only": {
+                        "type": "boolean",
+                        "default": false
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 200,
+                        "default": 100
+                    },
+                    "confirmation_token": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Confirmation token returned by a previous preview for a consequential tool."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "openWorldHint": false
+            },
+            "_meta": {
+                "lms/version": "1.0.0",
+                "lms/capabilities": [
+                    "read",
+                    "module:orchestration"
+                ],
+                "lms/tenant_scope": "institute",
+                "lms/permissions": {
+                    "roles": [
+                        "admin",
+                        "staff"
+                    ],
+                    "required_permission": "orchestration.read",
+                    "risk": "read",
+                    "requires_confirmation": false,
+                    "idempotent_writes": false,
+                    "sandbox_only": false
+                },
+                "lms/timeout_seconds": 60,
+                "lms/fingerprint": "513aed1b60dd139fcb854eb0e116334ee4cd6856b45bdfbf98e655ef0f99d1fb"
+            }
+        },
+        {
+            "name": "github.repository.get",
+            "title": "github.repository.get",
+            "description": "Basic facts about one approved GitHub repository: default branch, visibility, archived state, open issue count and last push, plus whether it is a sandbox repository where writes are allowed. Only repositories on the server's approved list can be read. Changes nothing.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repository": {
+                        "type": "string",
+                        "minLength": 3,
+                        "maxLength": 140,
+                        "description": "owner/name"
+                    },
+                    "confirmation_token": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Confirmation token returned by a previous preview for a consequential tool."
+                    }
+                },
+                "required": [
+                    "repository"
+                ],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "openWorldHint": true
+            },
+            "_meta": {
+                "lms/version": "1.0.0",
+                "lms/capabilities": [
+                    "read",
+                    "module:github",
+                    "external:github"
+                ],
+                "lms/tenant_scope": "platform",
+                "lms/permissions": {
+                    "roles": [
+                        "admin"
+                    ],
+                    "required_permission": "github.read",
+                    "risk": "read",
+                    "requires_confirmation": false,
+                    "idempotent_writes": false,
+                    "sandbox_only": false
+                },
+                "lms/timeout_seconds": 40,
+                "lms/fingerprint": "d24bb6b446f93054db92300ac7ed72846419b84341f6b5df5fffe1612916fcd9"
+            }
+        },
+        {
+            "name": "github.pulls.list",
+            "title": "github.pulls.list",
+            "description": "The pull requests of one approved GitHub repository, newest first: number, title, author, branches, draft flag and dates. Defaults to open ones. Changes nothing.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repository": {
+                        "type": "string",
+                        "minLength": 3,
+                        "maxLength": 140,
+                        "description": "owner/name"
+                    },
+                    "state": {
+                        "type": "string",
+                        "enum": [
+                            "open",
+                            "closed",
+                            "all"
+                        ],
+                        "default": "open"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 50,
+                        "default": 20
+                    },
+                    "confirmation_token": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Confirmation token returned by a previous preview for a consequential tool."
+                    }
+                },
+                "required": [
+                    "repository"
+                ],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "openWorldHint": true
+            },
+            "_meta": {
+                "lms/version": "1.0.0",
+                "lms/capabilities": [
+                    "read",
+                    "module:github",
+                    "external:github"
+                ],
+                "lms/tenant_scope": "platform",
+                "lms/permissions": {
+                    "roles": [
+                        "admin"
+                    ],
+                    "required_permission": "github.read",
+                    "risk": "read",
+                    "requires_confirmation": false,
+                    "idempotent_writes": false,
+                    "sandbox_only": false
+                },
+                "lms/timeout_seconds": 40,
+                "lms/fingerprint": "1951a41a5121a1ebe42ce9266947eb31d821944e7039afcafe1a82e6de50d920"
+            }
+        },
+        {
+            "name": "github.file.read",
+            "title": "github.file.read",
+            "description": "The text of one file in an approved GitHub repository, at the default branch or a given branch, tag or commit. Refuses directories and files over the size limit. Changes nothing.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repository": {
+                        "type": "string",
+                        "minLength": 3,
+                        "maxLength": 140,
+                        "description": "owner/name"
+                    },
+                    "path": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 500,
+                        "description": "Path inside the repository."
+                    },
+                    "ref": {
+                        "type": "string",
+                        "maxLength": 200,
+                        "description": "Branch, tag or commit. Defaults to the default branch."
+                    },
+                    "confirmation_token": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Confirmation token returned by a previous preview for a consequential tool."
+                    }
+                },
+                "required": [
+                    "repository",
+                    "path"
+                ],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "openWorldHint": true
+            },
+            "_meta": {
+                "lms/version": "1.0.0",
+                "lms/capabilities": [
+                    "read",
+                    "module:github",
+                    "external:github"
+                ],
+                "lms/tenant_scope": "platform",
+                "lms/permissions": {
+                    "roles": [
+                        "admin"
+                    ],
+                    "required_permission": "github.read",
+                    "risk": "read",
+                    "requires_confirmation": false,
+                    "idempotent_writes": false,
+                    "sandbox_only": false
+                },
+                "lms/timeout_seconds": 40,
+                "lms/fingerprint": "9ec9c1e149ff9644d26a96ba32439c8a8729c36bff4f354b4c88b0880038d317"
+            }
+        },
+        {
+            "name": "github.issue.comment",
+            "title": "github.issue.comment",
+            "description": "Comment on an issue or pull request in an approved SANDBOX GitHub repository. Previews first and posts nothing; after explicit confirmation the comment is posted once (a repeat with the same idempotency key returns the first comment). Refused for any repository that is not a sandbox repository.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repository": {
+                        "type": "string",
+                        "minLength": 3,
+                        "maxLength": 140,
+                        "description": "owner/name of a sandbox repository"
+                    },
+                    "issue_number": {
+                        "type": "integer",
+                        "minimum": 1
+                    },
+                    "body": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4000
+                    },
+                    "confirmation_token": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Confirmation token returned by a previous preview for a consequential tool."
+                    },
+                    "idempotency_key": {
+                        "type": "string",
+                        "maxLength": 128,
+                        "description": "Names this attempt. The same key repeats the first result instead of acting again."
+                    }
+                },
+                "required": [
+                    "repository",
+                    "issue_number",
+                    "body"
+                ],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "openWorldHint": true
+            },
+            "_meta": {
+                "lms/version": "1.0.0",
+                "lms/capabilities": [
+                    "write",
+                    "confirm",
+                    "module:github",
+                    "external:github"
+                ],
+                "lms/tenant_scope": "platform",
+                "lms/permissions": {
+                    "roles": [
+                        "admin"
+                    ],
+                    "required_permission": "github.comment",
+                    "risk": "approval",
+                    "requires_confirmation": true,
+                    "idempotent_writes": true,
+                    "sandbox_only": true
+                },
+                "lms/timeout_seconds": 40,
+                "lms/fingerprint": "46d10c689b1254da4bd5ea1d668143e6aff18159ec125bcfe04a67e234a900c4"
+            }
+        },
+        {
+            "name": "orchestration.run_status",
+            "title": "orchestration.run_status",
+            "description": "Status of one orchestration run or queued request, by its reference (a QUEUE-\u2026 ticket or an ORCH-\u2026 run): the run status and summary, every task with its agent, status, wave, attempts, dependencies and result, the number of handoffs, whether a checkpoint was saved and whether the run reached the knowledge graph. A task waiting for a person is reported as awaiting_approval. Only runs of the caller's institute are visible. This changes nothing.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "run_reference": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9_\\-]+$",
+                        "maxLength": 80,
+                        "description": "The QUEUE-\u2026 ticket or ORCH-\u2026 run reference."
+                    },
+                    "confirmation_token": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Confirmation token returned by a previous preview for a consequential tool."
+                    }
+                },
+                "required": [
+                    "run_reference"
+                ],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "openWorldHint": false
+            },
+            "_meta": {
+                "lms/version": "1.0.0",
+                "lms/capabilities": [
+                    "read",
+                    "module:orchestration"
+                ],
+                "lms/tenant_scope": "institute",
+                "lms/permissions": {
+                    "roles": [
+                        "admin",
+                        "staff"
+                    ],
+                    "required_permission": "orchestration.read",
+                    "risk": "read",
+                    "requires_confirmation": false,
+                    "idempotent_writes": false,
+                    "sandbox_only": false
+                },
+                "lms/timeout_seconds": 60,
+                "lms/fingerprint": "ac3df4d926ecec2d8d7fdda4c70dff30a6e197aeb0f856eeb02e4ced95a0a4ba"
+            }
+        },
+        {
+            "name": "attendance.daily",
+            "title": "attendance.daily",
+            "description": "The attendance register for ONE day: how many students were present, absent or otherwise marked, and the students under one status (absent by default), for the school, a class or a division. Defaults to today. When nothing is recorded for the day it says so and names the latest day that has records, instead of reporting that nobody was absent. Use it for \"who is absent today?\", \"how many were present on <date>?\" and \"absent students in Class 6\". For a rate over a period use attendance.overview. Changes nothing.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "date": {
+                        "type": "string",
+                        "description": "YYYY-MM-DD, or \"today\" or \"yesterday\". Defaults to today."
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": [
+                            "absent",
+                            "present",
+                            "other"
+                        ],
+                        "default": "absent"
+                    },
+                    "standard": {
+                        "type": "string",
+                        "description": "A class named in words, for example \"Class 6\" or \"6\"."
+                    },
+                    "standard_id": {
+                        "type": "integer",
+                        "minimum": 1
+                    },
+                    "division_id": {
+                        "type": "integer",
+                        "minimum": 1
+                    },
+                    "student_ids": {
+                        "type": "array",
+                        "items": {
+                            "type": "integer",
+                            "minimum": 1
+                        },
+                        "description": "Only these students."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 200,
+                        "default": 50
+                    },
+                    "confirmation_token": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Confirmation token returned by a previous preview for a consequential tool."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "openWorldHint": false
+            },
+            "_meta": {
+                "lms/version": "1.0.0",
+                "lms/capabilities": [
+                    "read",
+                    "module:attendance"
+                ],
+                "lms/tenant_scope": "institute",
+                "lms/permissions": {
+                    "roles": [
+                        "admin",
+                        "staff"
+                    ],
+                    "required_permission": "attendance.read",
+                    "risk": "read",
+                    "requires_confirmation": false,
+                    "idempotent_writes": false,
+                    "sandbox_only": false
+                },
+                "lms/timeout_seconds": 60,
+                "lms/fingerprint": "10ccadbbd874e0c8247b9f52ace6e2a32b8d4d459105f4059b93ad07d3b13270"
+            }
+        },
+        {
+            "name": "admissions.confirm",
+            "title": "admissions.confirm",
+            "description": "Confirm an admission using the existing ERP admission workflow after explicit confirmation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "enquiry_id": {
+                        "type": "integer"
+                    },
+                    "confirmation_token": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Confirmation token returned by a previous preview for a consequential tool."
+                    },
+                    "idempotency_key": {
+                        "type": "string",
+                        "maxLength": 128,
+                        "description": "Names this attempt. The same key repeats the first result instead of acting again."
+                    }
+                },
+                "required": [
+                    "enquiry_id"
+                ],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "openWorldHint": false
+            },
+            "_meta": {
+                "lms/version": "1.0.0",
+                "lms/capabilities": [
+                    "write",
+                    "confirm",
+                    "module:admissions"
+                ],
+                "lms/tenant_scope": "institute",
+                "lms/permissions": {
+                    "roles": [
+                        "admin"
+                    ],
+                    "required_permission": "admission.confirm",
+                    "risk": "approval",
+                    "requires_confirmation": true,
+                    "idempotent_writes": true,
+                    "sandbox_only": false
+                },
+                "lms/timeout_seconds": 60,
+                "lms/fingerprint": "f0045cd69bc12695845d96d11e15bef11ddc8f5156b31f16b2431caae31ef69a"
+            }
+        }
+    ]
+}

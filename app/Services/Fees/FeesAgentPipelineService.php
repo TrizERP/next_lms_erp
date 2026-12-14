@@ -36,6 +36,8 @@ use Throwable;
  */
 class FeesAgentPipelineService
 {
+    use \App\Services\AI\Pipeline\Concerns\ReportsCycleProgress;
+
     public const AGENT_KEY = 'k12_fees';
     public const DEFAULT_INTERVAL_SECONDS = 60;
     public const TRIGGER_PREFIX = 'fees_pipeline_step_';
@@ -435,6 +437,11 @@ class FeesAgentPipelineService
             4 => $this->runAgent4($state, $context),
             default => $this->runAgent5($state, $context),
         };
+
+        // Remember when this stage finished, so the orchestrator can tell a slow stage from a cut-off cycle.
+        if (($result['success'] ?? false) && empty($result['report_complete']) && ! empty($result['run_id'])) {
+            $this->markCycleProgress($inst, (string) $result['run_id'], (int) ($result['next']['agent'] ?? 0) ?: null);
+        }
 
         // The cycle this request owned is over once it fails or completes: hand the lease back.
         if ($ownsLease && (! ($result['success'] ?? false) || ! empty($result['report_complete']))) {
@@ -1754,6 +1761,64 @@ class FeesAgentPipelineService
         return 'fees_pipeline_run:' . $inst . ':' . preg_replace('/[^a-f0-9-]/', '', $runId);
     }
 
+    // ───────────────── central-orchestrator hooks (see Concerns\ReportsCycleProgress) ─────────────────
+
+    protected function cycleStateKey(int $inst, string $runId): string
+    {
+        return $this->stateKey($inst, $runId);
+    }
+
+    protected function cycleStageNames(): array
+    {
+        return [1 => 'Fee Position & Arrears Reader', 2 => 'Collection Evidence & Reminder History Analyst', 3 => 'Fee Reminder Drafter', 4 => 'Reminder Delivery Agent', 5 => 'Automation Summary Agent'];
+    }
+
+    protected function cycleContext(int $inst): ?McpRequestContext
+    {
+        $c = \Illuminate\Support\Facades\Cache::get('fees_loop_ctx:' . $inst);
+        if (! is_array($c) || ! $this->loopActive($inst)) {
+            return null;
+        }
+
+        return new McpRequestContext((int) $c['user'], (string) $c['role'], $inst, $c['allowed'] ?: [$inst], $c['profile'] ?? null, $c['client'] ?? null, null, $c['term'] ?? null, (bool) ($c['admin'] ?? false), (bool) ($c['student'] ?? false));
+    }
+
+    protected function cycleLeaseHeld(int $inst): bool
+    {
+        return \Illuminate\Support\Facades\Cache::has('fees_seq_lease:' . $inst);
+    }
+
+    protected function cyclePendingApproval(array $state): ?array
+    {
+        if (($state['delivery']['outcome'] ?? null) !== 'awaiting_approval') {
+            return null;
+        }
+        $n = 0;
+        foreach ((array) ($state['previews'] ?? []) as $pv) {
+            $n += (int) ($pv['data']['recipient_count'] ?? 0);
+        }
+
+        return [
+            'stage' => 4,
+            'agent' => 'Reminder Delivery Agent',
+            'run_id' => $state['run_id'] ?? null,
+            'payload_fingerprint' => $state['payload_fingerprint'] ?? null,
+            'recipients' => $n,
+            'channels' => array_keys((array) ($state['previews'] ?? [])),
+            'why' => 'These reminders go to real parents. An administrator must approve this exact batch; nothing was sent.',
+        ];
+    }
+
+    protected function takeCycleLease(int $inst): bool
+    {
+        return \Illuminate\Support\Facades\Cache::add('fees_seq_lease:' . $inst, 1, 900);
+    }
+
+    protected function releaseCycleLease(int $inst): void
+    {
+        \Illuminate\Support\Facades\Cache::forget('fees_seq_lease:' . $inst);
+    }
+
     private function saveState(array $state, int $ttlSeconds = 3600): void
     {
         \Illuminate\Support\Facades\Cache::put($this->stateKey($state['inst'], $state['run_id']), $state, $ttlSeconds);
@@ -2484,6 +2549,7 @@ class FeesAgentPipelineService
     {
         try {
             $raw = $this->registry->execute($tool, $args, $context);
+            app(\App\Services\Mcp\McpAuditService::class)->logInProcess($tool, $args, $context, 'fees_pipeline');
             $result = $raw['result'] ?? $raw;
 
             if (! is_array($result)) {
@@ -2498,6 +2564,8 @@ class FeesAgentPipelineService
 
             return $result;
         } catch (Throwable $e) {
+            app(\App\Services\Mcp\McpAuditService::class)->logInProcess($tool, $args, $context, 'fees_pipeline', $e);
+
             return ['success' => false, 'message' => $e->getMessage(), 'data' => null];
         }
     }

@@ -31,6 +31,12 @@ use Throwable;
  */
 class EngagementAgentPipelineService
 {
+    use \App\Services\AI\Pipeline\Concerns\ReportsOpaqueCycle;
+
+    /** The module's own agents, in their own order, as the central orchestrator reports them while a cycle runs. */
+    private const CYCLE_AGENTS = [1 => 'Engagement attention reader', 2 => 'Engagement activity profiler', 3 => 'Re-engagement intervention drafter'];
+
+
     public const AGENT_KEY = 'k12_engagement';
     public const DEFAULT_INTERVAL_SECONDS = 60;
 
@@ -44,6 +50,12 @@ class EngagementAgentPipelineService
      * Run the synchronized pipeline (either for a single standard or all-standards sweep).
      */
     public function runPipeline(int $subInstituteId, array $options = []): array
+    {
+        // Cycle reporting for the central orchestrator; the module's own method below runs unchanged.
+        return $this->observeCycle($subInstituteId, fn (): array => $this->runPipelineUnobserved($subInstituteId, $options));
+    }
+
+    private function runPipelineUnobserved(int $subInstituteId, array $options = []): array
     {
         $standardName = trim((string) ($options['standard_name'] ?? 'all'));
 
@@ -94,6 +106,7 @@ class EngagementAgentPipelineService
 
         $context = $this->buildContext($subInstituteId, $options);
 
+        $this->reportStage($subInstituteId, 1, self::CYCLE_AGENTS, $steps);
         // ====================================================================
         // STEP 1: Engagement Attention Reader (engagement.students_needing_attention)
         // ====================================================================
@@ -165,6 +178,7 @@ class EngagementAgentPipelineService
             ]);
         }
 
+        $this->reportStage($subInstituteId, 2, self::CYCLE_AGENTS, $steps);
         // ====================================================================
         // STEP 2: Engagement Activity Profiler (engagement.student_summary / profileEngagement)
         // ====================================================================
@@ -225,6 +239,7 @@ class EngagementAgentPipelineService
             ]);
         }
 
+        $this->reportStage($subInstituteId, 3, self::CYCLE_AGENTS, $steps);
         // ====================================================================
         // STEP 3: Re-Engagement Intervention Drafter (engagement.draft_intervention_note)
         // ====================================================================
@@ -539,12 +554,15 @@ class EngagementAgentPipelineService
     public function activateContinuousMonitoring(int $subInstituteId, int $intervalSeconds = 60): array
     {
         $now = Carbon::now();
+        $intervalSeconds = max(10, min(86400, $intervalSeconds));
         $this->persistState($subInstituteId, [
             'is_active' => true,
             'interval_seconds' => $intervalSeconds,
+            'next_run_at' => $now,
             'last_heartbeat_at' => $now,
             'daemon_pid' => getmypid(),
         ]);
+        \App\Services\AI\Pipeline\BackgroundTick::ensureWorker();
 
         return [
             'activated' => true,
@@ -563,6 +581,8 @@ class EngagementAgentPipelineService
         $this->persistState($subInstituteId, [
             'is_active' => false,
             'daemon_pid' => null,
+            'next_run_at' => null,
+            'last_run_status' => 'paused',
             'last_heartbeat_at' => $now,
         ]);
 
@@ -571,6 +591,45 @@ class EngagementAgentPipelineService
             'sub_institute_id' => $subInstituteId,
             'timestamp' => $now->toIso8601String(),
         ];
+    }
+
+    /**
+     * Execute due continuous-monitoring cycles for all active institutes.
+     */
+    public function tickActiveAgents(int $graceSeconds = 0): int
+    {
+        if (!Schema::hasTable('lms_engagement_agent_state')) {
+            return 0;
+        }
+
+        $rows = DB::table('lms_engagement_agent_state')->where('is_active', true)->get(['sub_institute_id', 'interval_seconds', 'next_run_at']);
+        $now = Carbon::now();
+
+        foreach ($rows as $row) {
+            if ($row->next_run_at !== null && Carbon::parse($row->next_run_at)->gt($now)) {
+                continue;
+            }
+            $inst = (int) $row->sub_institute_id;
+            $lock = \Illuminate\Support\Facades\Cache::lock('lms_engagement_agent_tick:' . $inst, 900);
+            if (!$lock->get()) {
+                continue;
+            }
+            try {
+                $this->runPipeline($inst, ['standard_name' => 'All Standards']);
+            } catch (Throwable $e) {
+                Log::warning('[engagement-agent-tick] Scheduled tick failed for institute ' . $inst . ': ' . $e->getMessage());
+                $interval = max(10, (int) ($row->interval_seconds ?: self::DEFAULT_INTERVAL_SECONDS));
+                $this->persistState($inst, [
+                    'last_run_at' => Carbon::now(),
+                    'last_run_status' => 'failed',
+                    'next_run_at' => Carbon::now()->addSeconds($interval),
+                ]);
+            } finally {
+                $lock->release();
+            }
+        }
+
+        return $rows->count();
     }
 
     /**
@@ -781,11 +840,18 @@ class EngagementAgentPipelineService
                 $payload['summary_counts'] = json_encode($payload['summary_counts']);
             }
 
-            $exists = DB::table('lms_engagement_agent_state')
+            $existingRow = DB::table('lms_engagement_agent_state')
                 ->where('sub_institute_id', $subInstituteId)
-                ->exists();
+                ->first(['is_active', 'interval_seconds']);
 
-            if ($exists) {
+            $interval = (int) ($payload['interval_seconds'] ?? ($existingRow->interval_seconds ?? self::DEFAULT_INTERVAL_SECONDS));
+            $isActive = array_key_exists('is_active', $payload) ? (bool) $payload['is_active'] : ($existingRow ? (bool) $existingRow->is_active : true);
+            if ($isActive && isset($payload['last_run_at']) && !array_key_exists('next_run_at', $payload)) {
+                $payload['next_run_at'] = Carbon::now()->addSeconds(max(10, $interval));
+                $payload['last_heartbeat_at'] = $payload['last_heartbeat_at'] ?? Carbon::now();
+            }
+
+            if ($existingRow) {
                 DB::table('lms_engagement_agent_state')
                     ->where('sub_institute_id', $subInstituteId)
                     ->update($payload);
@@ -793,11 +859,12 @@ class EngagementAgentPipelineService
                 DB::table('lms_engagement_agent_state')->insert(array_merge($payload, [
                     'sub_institute_id' => $subInstituteId,
                     'agent_key' => self::AGENT_KEY,
-                    'is_active' => true,
-                    'interval_seconds' => self::DEFAULT_INTERVAL_SECONDS,
+                    'is_active' => $payload['is_active'] ?? true,
+                    'interval_seconds' => $interval,
                     'created_at' => Carbon::now(),
                 ]));
             }
+            \App\Domain\AI\Orchestration\FleetMonitor::flushSnapshot($subInstituteId);
         } catch (Throwable $e) {
             Log::warning('Failed to persist Engagement agent state: ' . $e->getMessage());
         }

@@ -2,7 +2,7 @@
 
 namespace App\Services\CoursePresentation;
 
-use App\Services\ContentGenerationService;
+use App\Domain\AI\Configuration\AiModelClientFactory;
 use Symfony\Component\Process\ExecutableFinder;
 
 /**
@@ -12,44 +12,37 @@ use Symfony\Component\Process\ExecutableFinder;
  */
 class ModelAvailability
 {
-    /** Whether the model a given format needs is reachable: a story lesson needs Gemini, everything else the Claude setup. */
-    public function availableFor(string $format): bool
+    /** Whether the model a given format needs is reachable through centralised AI config or Gemini. */
+    public function availableFor(string $format, ?int $tenant = null): bool
     {
-        return $format === 'branching_scenario' ? $this->geminiAvailable() : ($this->available() || $this->geminiAvailable());
+        return $this->available($tenant) || $this->geminiAvailable($tenant);
     }
 
-    /** Which executor writes slides: the configured Claude one when it is reachable, otherwise the estate's Gemini client. */
-    public function slidesExecutor(): string
+    /** Which executor writes slides: the configured centralised executor when reachable, otherwise Gemini. */
+    public function slidesExecutor(?int $tenant = null): string
     {
-        if ($this->available()) {
+        if ($this->available($tenant)) {
             return (string) config('claude.executor', 'api');
         }
 
-        return $this->geminiAvailable() ? 'gemini' : (string) config('claude.executor', 'api');
+        return $this->geminiAvailable($tenant) ? 'gemini' : (string) config('claude.executor', 'api');
     }
 
-    /** Story lessons use the estate's Gemini key (key pool or GEMINI_API_KEY); no Anthropic key or Claude CLI is involved. */
-    public function geminiAvailable(): bool
+    /** Whether a Gemini credential resolves (key pool or GEMINI_API_KEY when env credentials are enabled). */
+    public function geminiAvailable(?int $tenant = null): bool
     {
-        return \App\Services\StudyDeck\Story\GeminiStoryCompleter::available();
+        return \App\Services\StudyDeck\Story\GeminiStoryCompleter::available($tenant);
     }
 
-    public function available(): bool
+    public function available(?int $tenant = null): bool
     {
         if ((string) config('claude.executor', 'api') === 'cli') {
             // The command-line executor (a development setup): present only if the binary is on the path.
             return (new ExecutableFinder())->find('claude') !== null;
         }
 
-        $resolver = new class extends ContentGenerationService {
-            public function hasKey(): bool
-            {
-                return $this->resolveApiKey() !== '';
-            }
-        };
-
         try {
-            return $resolver->hasKey();
+            return app(AiModelClientFactory::class)->for('content_generation', $tenant)->isConfigured();
         } catch (\Throwable) {
             return false;
         }

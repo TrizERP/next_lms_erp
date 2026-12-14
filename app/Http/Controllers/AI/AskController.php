@@ -109,12 +109,26 @@ class AskController extends AiController
                 );
             }
 
+            $obligations = \App\Services\AI\AiPolicyObligations::from($policy);
+
+            if (\App\Services\AI\AiPolicyObligations::acknowledgementMissing($obligations, $request->boolean('acknowledged'))) {
+                return $this->failure(
+                    'This school requires you to acknowledge that AI is being used before a question is answered.',
+                    428,
+                    \App\Services\AI\AiPolicyObligations::acknowledgementRequired($obligations)
+                );
+            }
+
             $result = $this->pipeline->ask(
                 $validated['question'],
                 $scope,
                 $validated['conversation_id'] ?? null,
                 $options
             );
+
+            if ($obligations['active']) {
+                $result['policy_obligations'] = $obligations;
+            }
 
             return $this->success($result['answer']['headline'], $result);
         } catch (Throwable $exception) {
@@ -191,7 +205,9 @@ class AskController extends AiController
             'orchestrate' => (bool) ($validated['orchestrate'] ?? false),
         ];
 
-        $response = new StreamedResponse(function () use ($validated, $scope, $options): void {
+        $acknowledged = $request->boolean('acknowledged');
+
+        $response = new StreamedResponse(function () use ($validated, $scope, $options, $acknowledged): void {
             $emit = $this->emitter();
 
             // Orchestration progress for this turn only: the bridge reports to it, and each event goes down the same stream.
@@ -215,6 +231,14 @@ class AskController extends AiController
                     return;
                 }
 
+                $obligations = \App\Services\AI\AiPolicyObligations::from($policy);
+
+                if (\App\Services\AI\AiPolicyObligations::acknowledgementMissing($obligations, $acknowledged)) {
+                    $emit('error', ['message' => 'This school requires you to acknowledge that AI is being used before a question is answered.'] + \App\Services\AI\AiPolicyObligations::acknowledgementRequired($obligations));
+
+                    return;
+                }
+
                 $result = $this->pipeline->ask(
                     $validated['question'],
                     $scope,
@@ -227,6 +251,10 @@ class AskController extends AiController
                         $emit('token', ['delta' => $delta]);
                     },
                 );
+
+                if ($obligations['active']) {
+                    $result['policy_obligations'] = $obligations;
+                }
 
                 $emit('done', $result);
             } catch (Throwable $exception) {

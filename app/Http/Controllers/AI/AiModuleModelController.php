@@ -348,7 +348,8 @@ class AiModuleModelController extends AiController
                 'ai_module' => $capability,
                 'api_type' => $apiType,
                 'model' => $model,
-                'api_key' => trim($data['api_key']),
+                // Sealed like the central console does, so a database read or backup never exposes the key.
+                'api_key' => \App\Support\KeyVault::seal(trim($data['api_key'])),
                 'account_email' => $data['account_email'] ?? null,
                 'api_limit' => isset($data['api_limit']) ? (string) $data['api_limit'] : null,
                 'status' => 1,
@@ -486,7 +487,7 @@ class AiModuleModelController extends AiController
             $key = $data['api_key'] ?? null;
 
             if (is_string($key) && trim($key) !== '') {
-                $update['api_key'] = trim($key);
+                $update['api_key'] = \App\Support\KeyVault::seal(trim($key));
             }
 
             DB::table('ai_api_keys')->where('id', $credential)->update($update);

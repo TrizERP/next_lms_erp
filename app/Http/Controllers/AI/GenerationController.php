@@ -21,6 +21,12 @@ use Throwable;
  */
 class GenerationController extends AiController
 {
+    /**
+     * Templates a student or parent session may render. Everything else is staff
+     * authoring material; the "are you stuck?" helper is the one student-facing use.
+     */
+    private const STUDENT_TEMPLATES = ['k12.stuck_user_help'];
+
     public function __construct(
         private readonly GenerationService $generation,
         private readonly TemplateRegistry $templates,
@@ -34,10 +40,14 @@ class GenerationController extends AiController
             $scope = $this->scope($request);
 
             return $this->success('Templates loaded.', [
-                'templates' => array_map(
+                'templates' => array_values(array_map(
                     fn (PromptTemplate $template) => $template->toArray(),
-                    $this->templates->all($scope->selectedInstituteId, $request->input('category'))
-                ),
+                    array_filter(
+                        $this->templates->all($scope->selectedInstituteId, $request->input('category')),
+                        fn (PromptTemplate $template) => ! $scope->isStudent
+                            || in_array($template->key ?? null, self::STUDENT_TEMPLATES, true)
+                    )
+                )),
             ]);
         } catch (Throwable $exception) {
             return $this->handle($exception);
@@ -59,7 +69,13 @@ class GenerationController extends AiController
                 'subject_entity_key' => 'nullable|string|max:100',
                 'subject_id' => 'nullable|integer|min:1',
                 'case_id' => 'nullable|integer|min:1',
+                // The person has been shown the policy's disclosure and accepted it.
+                'acknowledged' => 'nullable|boolean',
             ]);
+
+            if ($scope->isStudent && ! in_array($validated['template_key'], self::STUDENT_TEMPLATES, true)) {
+                return $this->failure('That template is not available to this account.', 403);
+            }
 
             $generationRequest = new GenerationRequest(
                 templateKey: $validated['template_key'],
@@ -100,6 +116,17 @@ class GenerationController extends AiController
                 );
             }
 
+            // What the school's policy obliges the server to do about disclosure, acknowledgement and detection.
+            $obligations = \App\Services\AI\AiPolicyObligations::from($policy);
+
+            if (\App\Services\AI\AiPolicyObligations::acknowledgementMissing($obligations, $request->boolean('acknowledged'))) {
+                return $this->failure(
+                    'This school requires you to acknowledge that AI is being used before anything is generated.',
+                    428,
+                    \App\Services\AI\AiPolicyObligations::acknowledgementRequired($obligations)
+                );
+            }
+
             $result = $this->generation->generate($generationRequest, $scope);
 
             if (! $result->succeeded) {
@@ -121,7 +148,15 @@ class GenerationController extends AiController
                 );
             }
 
-            return $this->success('Content generated.', $result->toArray());
+            $payload = $result->toArray();
+
+            // Generated TEXT carries the disclosure in the content itself; structured output carries it in `policy_obligations`.
+            if (is_string($payload['content'] ?? null) && ($payload['structured'] ?? null) === null) {
+                $payload['content'] = \App\Services\AI\AiPolicyObligations::disclose($payload['content'], $obligations);
+            }
+            $payload['policy_obligations'] = $obligations;
+
+            return $this->success('Content generated.', $payload);
         } catch (Throwable $exception) {
             return $this->handle($exception);
         }

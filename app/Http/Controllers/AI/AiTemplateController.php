@@ -68,6 +68,9 @@ class AiTemplateController extends AiController
     public function options(Request $request)
     {
         try {
+            if ($this->deniedForStudent($request)) {
+                return $this->failure('You are not authorized to access this resource.', 403);
+            }
             $institute = $this->scope($request)->selectedInstituteId;
 
             return $this->success('Template options resolved.', [
@@ -107,6 +110,9 @@ class AiTemplateController extends AiController
     public function index(Request $request)
     {
         try {
+            if ($this->deniedForStudent($request)) {
+                return $this->failure('You are not authorized to access this resource.', 403);
+            }
             $institute = $this->scope($request)->selectedInstituteId;
 
             $validated = $request->validate([
@@ -143,6 +149,9 @@ class AiTemplateController extends AiController
     public function show(Request $request, int $id)
     {
         try {
+            if ($this->deniedForStudent($request)) {
+                return $this->failure('You are not authorized to access this resource.', 403);
+            }
             $institute = $this->scope($request)->selectedInstituteId;
             $template = $this->templates->find($id, $institute);
 
@@ -156,6 +165,38 @@ class AiTemplateController extends AiController
         }
     }
 
+    /**
+     * Prompt text, safety rules and layouts are authoring material, not something a
+     * student or parent session has any need to read.
+     */
+    private function deniedForStudent(Request $request): bool
+    {
+        return (bool) $this->scope($request)->isStudent;
+    }
+
+    /**
+     * `shared` writes a row with no school, which every other school then resolves as the
+     * platform baseline. Only a platform administrator (JWT `is_admin` = 2) may do that;
+     * a school administrator saves school-scoped rows, which override the baseline for
+     * that school only.
+     */
+    private function sharedRefused(Request $request): bool
+    {
+        if (! $request->boolean('shared')) {
+            return false;
+        }
+
+        $mcp = $request->attributes->get('mcp_auth');
+
+        return ! (is_array($mcp) && (int) ($mcp['is_admin'] ?? 0) === 2);
+    }
+
+    private function sharedRefusal(): string
+    {
+        return 'Only a platform administrator can publish a template to every school. '
+            . 'Save it without "shared" to create this school\'s own version.';
+    }
+
     /** Create a template and, when it is published against a module, offer it there. */
     public function store(Request $request)
     {
@@ -165,6 +206,10 @@ class AiTemplateController extends AiController
                 return $this->failure('Only administrators may modify AI templates.', 403);
             }
             $institute = $scope->selectedInstituteId;
+
+            if ($this->sharedRefused($request)) {
+                return $this->failure($this->sharedRefusal(), 403);
+            }
 
             $data = $this->validated($request, $institute);
             $data['created_by'] = $scope->userId;
@@ -202,6 +247,10 @@ class AiTemplateController extends AiController
         try {
             $scope = $this->scope($request);
             $institute = $scope->selectedInstituteId;
+
+            if ($this->sharedRefused($request)) {
+                return $this->failure($this->sharedRefusal(), 403);
+            }
 
             $existing = $this->templates->find($id, $institute);
 
@@ -273,6 +322,9 @@ class AiTemplateController extends AiController
     public function preview(Request $request)
     {
         try {
+            if ($this->deniedForStudent($request)) {
+                return $this->failure('You are not authorized to access this resource.', 403);
+            }
             $validated = $request->validate([
                 'system_prompt' => 'nullable|string|max:20000',
                 'user_prompt' => 'required|string|max:20000',

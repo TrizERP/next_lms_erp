@@ -36,6 +36,12 @@ use Throwable;
  */
 class ExamAssessmentAgentPipelineService
 {
+    use \App\Services\AI\Pipeline\Concerns\ReportsOpaqueCycle;
+
+    /** The module's own agents, in their own order, as the central orchestrator reports them while a cycle runs. */
+    private const CYCLE_AGENTS = [1 => 'Online exam summary reader', 2 => 'Assignment status reader', 3 => 'Assessment review drafter'];
+
+
     public const AGENT_KEY = 'k12_exam_assessment';
     public const DEFAULT_INTERVAL_SECONDS = 60;
 
@@ -55,6 +61,12 @@ class ExamAssessmentAgentPipelineService
      * @return array<string, mixed> Unified Exam & Assessment Pipeline Report
      */
     public function runPipeline(int $subInstituteId, array $options = []): array
+    {
+        // Cycle reporting for the central orchestrator; the module's own method below runs unchanged.
+        return $this->observeCycle($subInstituteId, fn (): array => $this->runPipelineUnobserved($subInstituteId, $options));
+    }
+
+    private function runPipelineUnobserved(int $subInstituteId, array $options = []): array
     {
         $standardName = trim((string) ($options['standard_name'] ?? 'all'));
         $isAll = strtolower($standardName) === 'all' && empty($options['standard_id']);
@@ -130,6 +142,7 @@ class ExamAssessmentAgentPipelineService
 
         $context = $this->buildContext($subInstituteId, $options);
 
+        $this->reportStage($subInstituteId, 1, self::CYCLE_AGENTS, $steps);
         // ====================================================================
         // STEP 1: Online Exam Summary Reader (exam_assessment.online_exam_summary)
         // ====================================================================
@@ -239,6 +252,7 @@ class ExamAssessmentAgentPipelineService
             return $this->gateFailure(1, 'Online Exam Summary Reader failed: ' . $e->getMessage());
         }
 
+        $this->reportStage($subInstituteId, 2, self::CYCLE_AGENTS, $steps);
         // ====================================================================
         // STEP 2: Assignment Status Reader (exam_assessment.assignment_status)
         // ====================================================================
@@ -345,6 +359,7 @@ class ExamAssessmentAgentPipelineService
             ]);
         }
 
+        $this->reportStage($subInstituteId, 3, self::CYCLE_AGENTS, $steps);
         // ====================================================================
         // STEP 3: Assessment Review Drafter (exam_assessment.draft_review_note)
         // ====================================================================
@@ -1578,8 +1593,12 @@ class ExamAssessmentAgentPipelineService
                 'is_active' => true,
                 'interval_seconds' => $intervalSeconds,
                 'next_run_at' => $now->copy()->addSeconds($intervalSeconds),
+                'last_heartbeat_at' => $now,
                 'updated_at' => $now,
             ]);
+
+        \App\Services\AI\Pipeline\BackgroundTick::ensureWorker();
+        \App\Domain\AI\Orchestration\FleetMonitor::flushSnapshot($subInstituteId);
 
         return true;
     }
@@ -1597,8 +1616,11 @@ class ExamAssessmentAgentPipelineService
             ->where('sub_institute_id', $subInstituteId)
             ->update([
                 'is_active' => false,
+                'next_run_at' => null,
                 'updated_at' => Carbon::now(),
             ]);
+
+        \App\Domain\AI\Orchestration\FleetMonitor::flushSnapshot($subInstituteId);
 
         return true;
     }

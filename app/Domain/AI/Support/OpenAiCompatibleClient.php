@@ -34,6 +34,8 @@ use Throwable;
  */
 class OpenAiCompatibleClient implements ModelClient
 {
+    use RemembersSwallowedFailure;
+
     private const DEFAULT_MAX_TOKENS = 1466;
 
     private const DEFAULT_TIMEOUT = 45;
@@ -112,7 +114,17 @@ class OpenAiCompatibleClient implements ModelClient
             throw ProviderHttpException::fromResponse($response);
         }
 
+        $this->reportUsage($response->json('usage'));
+
         return $response->json('choices.0.message.content');
+    }
+
+    /** The provider's own counts, passed to the usage recorder as returned. */
+    private function reportUsage(mixed $usage): void
+    {
+        if (is_array($usage) && isset($usage['prompt_tokens'])) {
+            \App\Domain\AI\Orchestration\OrchestrationUsageContext::reportTokens((int) $usage['prompt_tokens'], (int) ($usage['completion_tokens'] ?? 0));
+        }
     }
 
     public function stream(
@@ -123,6 +135,11 @@ class OpenAiCompatibleClient implements ModelClient
         ?float $temperature = null,
     ): ?string {
         $key = $this->requireKey();
+        $emitted = false;
+        $onDelta = function (string $delta) use ($onDelta, &$emitted): void {
+            $emitted = true;
+            $onDelta($delta);
+        };
 
         try {
             $response = Http::withHeaders($this->headers($key))
@@ -174,7 +191,12 @@ class OpenAiCompatibleClient implements ModelClient
             return $full;
         } catch (RuntimeException $exception) {
             throw $exception;
-        } catch (Throwable) {
+        } catch (Throwable $exception) {
+            // Text already reached the caller: asking again would show it twice. Report the failure instead.
+            if ($emitted) {
+                throw new RuntimeException('The stream broke after part of the answer was sent: ' . $exception->getMessage(), 0, $exception);
+            }
+
             // Streaming unavailable: the interface requires an answer in one piece
             // rather than a failure.
             $text = $this->chat($messages, $model, $maxTokens, $temperature);
@@ -189,6 +211,8 @@ class OpenAiCompatibleClient implements ModelClient
 
     public function json(array $messages, ?string $model = null, int $maxTokens = 900, float $temperature = 0.0): ?array
     {
+        $this->forgetFailure();
+
         try {
             $content = $this->chat(
                 $messages,
@@ -200,6 +224,7 @@ class OpenAiCompatibleClient implements ModelClient
             );
         } catch (Throwable $exception) {
             report($exception);
+            $this->rememberFailure($exception);
 
             return null;
         }

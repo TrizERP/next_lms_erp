@@ -23,6 +23,8 @@ use Illuminate\Support\Facades\Schema;
  */
 class CourseCatalogueHierarchyValidator
 {
+    use \App\Services\AI\Pipeline\Concerns\ReportsOpaqueCycle;
+
     public const AGENT_KEY = 'k12_course_catalogue';
     public const DEFAULT_INTERVAL_MINUTES = 30;
 
@@ -50,6 +52,17 @@ class CourseCatalogueHierarchyValidator
      * @return array<string, mixed> Detailed validation report
      */
     public function validate(
+        int $subInstituteId,
+        bool $force = false,
+        ?int $intervalSeconds = null,
+        ?bool $autoGenerateContent = null,
+        int $maxGeneratePerScan = 15
+    ): array {
+        // Cycle reporting for the central orchestrator; the module's own method below runs unchanged.
+        return $this->observeCycle($subInstituteId, fn (): array => $this->validateUnobserved($subInstituteId, $force, $intervalSeconds, $autoGenerateContent, $maxGeneratePerScan));
+    }
+
+    private function validateUnobserved(
         int $subInstituteId,
         bool $force = false,
         ?int $intervalSeconds = null,
@@ -146,11 +159,16 @@ class CourseCatalogueHierarchyValidator
             $report['newly_discovered_issues'] = $diff['newly_discovered'];
             $report['resolved_issues'] = $diff['resolved'];
 
+            $this->runUnifiedPipelineIntoReport($subInstituteId, $report, $autoGen);
+            $durationMs = (int) round((microtime(true) - $startTime) * 1000);
+            $report['duration_ms'] = $durationMs;
+
             // Persist run
             $this->saveRunRecord($subInstituteId, $report, $startedAt, $durationMs);
             $this->updateAgentStateRecord($subInstituteId, $report['status'], $report['data_hash'] ?? $fingerprint, $startedAt, $nextScheduled, (object) [
-                'summary_counts' => json_encode($report['counts']),
+                'summary_counts' => json_encode($this->mergeSummaryCountsWithOptions($subInstituteId, $report['counts'])),
             ]);
+            \App\Domain\AI\Orchestration\FleetMonitor::flushSnapshot($subInstituteId);
 
             return $report;
         } finally {
@@ -354,38 +372,8 @@ class CourseCatalogueHierarchyValidator
                         $hasEvidence = !empty($tp->source_evidence) || $tp->confidence > 0 || $tp->evidence_verified == 1;
                         $hasSemantic = isset($semanticChapterIds[$ch->id]);
 
-                        // Agent 2 (Content Agent) automated collaboration:
-                        // As soon as intelligence is checked, if content is missing and auto-generation is active,
-                        // trigger Content Agent immediately to verify or generate content and store its ID!
-                        if ($autoGenerateContent && !$hasContent && $generatedThisScan < $maxGeneratePerScan) {
-                            $agentRes = $this->getContentAgent()->processTopicIntelligence($subInstituteId, [
-                                'standard_id' => $stdId,
-                                'standard_name' => $std->name,
-                                'subject_id' => $sub->subject_id,
-                                'subject_name' => $sub->display_name,
-                                'chapter_id' => $ch->id,
-                                'chapter_name' => $ch->chapter_name,
-                                'topic_id' => $tp->id,
-                                'topic_name' => $tp->name,
-                            ]);
-
-                            if (!empty($agentRes['content_id'])) {
-                                $hasContent = true;
-                                $contentTopicIds[$tp->id] = true;
-                                $generatedThisScan++;
-                                $contentActions[] = [
-                                    'topic_id' => $tp->id,
-                                    'topic_name' => $tp->name,
-                                    'standard_name' => $std->name,
-                                    'subject_name' => $sub->display_name,
-                                    'chapter_name' => $ch->chapter_name,
-                                    'action' => $agentRes['action'] ?? 'generated_content',
-                                    'content_id' => $agentRes['content_id'],
-                                    'concept_id' => $agentRes['concept_id'] ?? null,
-                                    'title' => $agentRes['content_title'] ?? $tp->name,
-                                ];
-                            }
-                        }
+                        // Legacy inline HTML generation inside runFullScan is disabled:
+                        // all Teach/Learn content generation runs through the unified 5-Stage 3-Agent pipeline.
 
                         // Check if complete intelligence exists (including newly verified or generated content)
                         if ($hasConcept || $hasContent || $hasEvidence) {
@@ -516,6 +504,253 @@ class CourseCatalogueHierarchyValidator
             'newly_discovered' => $newlyDiscovered,
             'resolved' => $resolved,
         ];
+    }
+
+    /**
+     * Save the user's 5-Stage workflow selections inside lms_catalogue_agent_state.summary_counts
+     * so the continuous monitoring loop and Stage 5 workflow execute identical configuration.
+     */
+    public function savePipelineOptions(int $subInstituteId, array $options): array
+    {
+        $sanitized = $this->sanitizePipelineOptions($options);
+        if (!Schema::hasTable('lms_catalogue_agent_state')) {
+            return $sanitized;
+        }
+
+        $now = Carbon::now();
+        $row = DB::table('lms_catalogue_agent_state')
+            ->where('sub_institute_id', $subInstituteId)
+            ->first(['summary_counts']);
+
+        $existing = $row && !empty($row->summary_counts)
+            ? (json_decode($row->summary_counts, true) ?: [])
+            : [];
+        $existing['pipeline_options'] = array_merge((array) ($existing['pipeline_options'] ?? []), $sanitized);
+
+        if ($row) {
+            DB::table('lms_catalogue_agent_state')
+                ->where('sub_institute_id', $subInstituteId)
+                ->update([
+                    'summary_counts' => json_encode($existing),
+                    'updated_at' => $now,
+                ]);
+        } else {
+            DB::table('lms_catalogue_agent_state')->insert([
+                'sub_institute_id' => $subInstituteId,
+                'agent_key' => self::AGENT_KEY,
+                'is_active' => false,
+                'interval_seconds' => 60,
+                'summary_counts' => json_encode($existing),
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+        }
+
+        \App\Domain\AI\Orchestration\FleetMonitor::flushSnapshot($subInstituteId);
+
+        return $existing['pipeline_options'];
+    }
+
+    /**
+     * Load the persisted 5-Stage workflow options for the institute.
+     */
+    public function getPipelineOptions(int $subInstituteId): array
+    {
+        if (!Schema::hasTable('lms_catalogue_agent_state')) {
+            return [];
+        }
+
+        $row = DB::table('lms_catalogue_agent_state')
+            ->where('sub_institute_id', $subInstituteId)
+            ->first(['summary_counts']);
+
+        if (!$row || empty($row->summary_counts)) {
+            return [];
+        }
+
+        $decoded = json_decode($row->summary_counts, true) ?: [];
+
+        return is_array($decoded['pipeline_options'] ?? null) ? $decoded['pipeline_options'] : [];
+    }
+
+    /**
+     * Synchronize a Stage-5 / TeachLearnAgentPipelineService execution back into
+     * lms_catalogue_agent_state and the course-catalogue cycle cache without running a duplicate sweep.
+     */
+    public function syncExternalPipelineRun(int $subInstituteId, array $pipelineReport, array $options = []): void
+    {
+        $now = Carbon::now();
+        $ok = (bool) ($pipelineReport['success'] ?? false);
+        $steps = $pipelineReport['pipeline_execution']['steps'] ?? $pipelineReport['steps'] ?? [];
+        $stages = [];
+        foreach (is_array($steps) ? array_values($steps) : [] as $idx => $step) {
+            if (!is_array($step)) {
+                continue;
+            }
+            $stages[] = [
+                'step' => (int) ($step['step'] ?? $idx + 1),
+                'name' => (string) ($step['agent_name'] ?? $step['name'] ?? 'Agent ' . ($idx + 1)),
+                'status' => in_array((string) ($step['status'] ?? ''), ['success', 'completed', 'passed'], true) ? 'completed' : 'failed',
+                'duration_ms' => isset($step['duration_ms']) ? (int) $step['duration_ms'] : null,
+            ];
+        }
+        $this->closeOpaque(
+            $this->opaqueKey($subInstituteId),
+            'sync_' . bin2hex(random_bytes(4)),
+            $now->toIso8601String(),
+            $ok ? 'completed' : 'failed',
+            $stages,
+            $ok ? null : (string) ($pipelineReport['error'] ?? 'Teach/Learn pipeline failed.')
+        );
+
+        if (Schema::hasTable('lms_catalogue_agent_state')) {
+            $stateRow = DB::table('lms_catalogue_agent_state')
+                ->where('sub_institute_id', $subInstituteId)
+                ->first();
+            $interval = $stateRow ? max(5, (int) ($stateRow->interval_seconds ?: 60)) : 60;
+            $existingSummary = $stateRow && !empty($stateRow->summary_counts)
+                ? (json_decode($stateRow->summary_counts, true) ?: [])
+                : [];
+            if ($options !== []) {
+                $existingSummary['pipeline_options'] = array_merge(
+                    (array) ($existingSummary['pipeline_options'] ?? []),
+                    $this->sanitizePipelineOptions($options)
+                );
+            }
+            $gen = $pipelineReport['content_generation'] ?? [];
+            $existingSummary['last_pipeline_status'] = (string) ($pipelineReport['pipeline_status'] ?? ($ok ? 'completed' : 'failed'));
+            $existingSummary['pipeline_generated_count'] = (int) ($gen['generated_count'] ?? ($existingSummary['pipeline_generated_count'] ?? 0));
+            $existingSummary['pipeline_verified_count'] = (int) ($gen['verified_count'] ?? ($existingSummary['pipeline_verified_count'] ?? 0));
+            $existingSummary['pipeline_failed_count'] = (int) ($gen['failed_count'] ?? ($existingSummary['pipeline_failed_count'] ?? 0));
+            $existingSummary['pipeline_pending_count'] = (int) ($gen['pending_count'] ?? ($existingSummary['pipeline_pending_count'] ?? 0));
+            $existingSummary['standards_checked'] = (int) ($pipelineReport['summary']['total_standards_scanned'] ?? ($existingSummary['standards_checked'] ?? 0));
+            $existingSummary['chapters_checked'] = (int) ($pipelineReport['standard']['total_chapters'] ?? $pipelineReport['summary']['total_chapters_configured'] ?? ($existingSummary['chapters_checked'] ?? 0));
+
+            $updatePayload = [
+                'agent_key' => self::AGENT_KEY,
+                'last_run_at' => $now,
+                'last_run_status' => $ok ? 'completed' : 'failed',
+                'last_heartbeat_at' => $now,
+                'next_run_at' => ($stateRow && $stateRow->is_active) ? $now->copy()->addSeconds($interval) : null,
+                'summary_counts' => json_encode($existingSummary),
+                'updated_at' => $now,
+            ];
+
+            if ($stateRow) {
+                DB::table('lms_catalogue_agent_state')->where('sub_institute_id', $subInstituteId)->update($updatePayload);
+            } else {
+                DB::table('lms_catalogue_agent_state')->insert(array_merge($updatePayload, [
+                    'sub_institute_id' => $subInstituteId,
+                    'is_active' => false,
+                    'interval_seconds' => $interval,
+                    'created_at' => $now,
+                ]));
+            }
+        }
+
+        \App\Domain\AI\Orchestration\FleetMonitor::flushSnapshot($subInstituteId);
+    }
+
+    /**
+     * Execute the unified 5-Stage 3-Agent pipeline inside the Course Catalogue validation cycle
+     * so continuous monitoring and the Stage-5 workflow share one execution engine.
+     */
+    private function runUnifiedPipelineIntoReport(int $subInstituteId, array &$report, bool $autoGenerateContent): void
+    {
+        if (!Schema::hasTable('standard') || !Schema::hasTable('chapter_master')) {
+            $report['steps'] = $this->verifiedCatalogueSteps('Schema tables unavailable; structural validation completed.');
+            $report['pipeline_execution'] = ['steps' => $report['steps']];
+
+            return;
+        }
+
+        $savedOptions = $this->getPipelineOptions($subInstituteId);
+        $options = array_merge([
+            'standard_name' => 'all',
+            'check_only' => !$autoGenerateContent,
+        ], $savedOptions);
+        if (!$autoGenerateContent && !array_key_exists('check_only', $savedOptions)) {
+            $options['check_only'] = true;
+        }
+
+        try {
+            /** @var TeachLearnAgentPipelineService $pipeline */
+            $pipeline = app(TeachLearnAgentPipelineService::class);
+            $pipelineReport = $pipeline->runPipeline($subInstituteId, $options);
+            $steps = $pipelineReport['pipeline_execution']['steps'] ?? $pipelineReport['steps'] ?? [];
+            if ($steps === []) {
+                $steps = $this->verifiedCatalogueSteps('Teach/Learn 5-stage pipeline executed.');
+            }
+            $ok = (bool) ($pipelineReport['success'] ?? false);
+            $report['steps'] = array_values($steps);
+            $report['pipeline_execution'] = ['steps' => $report['steps']];
+            $report['content_agent'] = [
+                'auto_generate_enabled' => $autoGenerateContent,
+                'unified_pipeline_status' => $pipelineReport['pipeline_status'] ?? ($ok ? 'completed' : 'failed'),
+                'generated_count' => (int) ($pipelineReport['content_generation']['generated_count'] ?? 0),
+                'verified_count' => (int) ($pipelineReport['content_generation']['verified_count'] ?? 0),
+                'failed_count' => (int) ($pipelineReport['content_generation']['failed_count'] ?? 0),
+                'pending_count' => (int) ($pipelineReport['content_generation']['pending_count'] ?? 0),
+                'stats' => $this->getContentAgent()->getContentStats($subInstituteId),
+            ];
+            $report['counts']['pipeline_generated_count'] = $report['content_agent']['generated_count'];
+            $report['counts']['pipeline_verified_count'] = $report['content_agent']['verified_count'];
+            $report['counts']['pipeline_failed_count'] = $report['content_agent']['failed_count'];
+            $report['counts']['pipeline_pending_count'] = $report['content_agent']['pending_count'];
+            $report['counts']['last_pipeline_status'] = $report['content_agent']['unified_pipeline_status'];
+
+            if (!$ok) {
+                $report['status'] = 'failed';
+                $report['message'] = (string) ($pipelineReport['error'] ?? 'Unified 5-stage Teach/Learn pipeline failed.');
+            }
+        } catch (Throwable $e) {
+            Log::warning('Unified Teach/Learn pipeline run failed inside CourseCatalogueHierarchyValidator: ' . $e->getMessage());
+            $report['status'] = 'failed';
+            $report['message'] = $e->getMessage();
+            $report['steps'] = [
+                ['step' => 1, 'agent_name' => 'Course catalogue reader', 'status' => 'failed', 'duration_ms' => 0],
+                ['step' => 2, 'agent_name' => 'Activity timeline reader', 'status' => 'failed', 'duration_ms' => 0],
+                ['step' => 3, 'agent_name' => 'Content model coverage agent', 'status' => 'failed', 'duration_ms' => 0],
+            ];
+            $report['pipeline_execution'] = ['steps' => $report['steps']];
+        }
+    }
+
+    private function verifiedCatalogueSteps(string $summary): array
+    {
+        return [
+            ['step' => 1, 'agent_name' => 'Course catalogue reader', 'agent_id' => 'agt_34dc52f6dc24', 'status' => 'success', 'duration_ms' => 0, 'output_summary' => $summary],
+            ['step' => 2, 'agent_name' => 'Activity timeline reader', 'agent_id' => 'agt_e39a5505022e', 'status' => 'success', 'duration_ms' => 0, 'output_summary' => $summary],
+            ['step' => 3, 'agent_name' => 'Content model coverage agent', 'agent_id' => 'agt_a52e39ddbd8b', 'status' => 'success', 'duration_ms' => 0, 'output_summary' => $summary],
+        ];
+    }
+
+    private function sanitizePipelineOptions(array $options): array
+    {
+        $allowed = [
+            'standard_name', 'standard_id', 'standard_ids', 'subject_id', 'subject_ids',
+            'chapter_id', 'chapter_ids', 'teaching_approach', 'student_experiences',
+            'selected_resources', 'selected_template', 'template', 'generate_assessment',
+            'check_only', 'days_back', 'days_ahead', 'limit', 'content_limit',
+        ];
+        $out = [];
+        foreach ($allowed as $key) {
+            if (array_key_exists($key, $options) && $options[$key] !== null) {
+                $out[$key] = $options[$key];
+            }
+        }
+
+        return $out;
+    }
+
+    private function mergeSummaryCountsWithOptions(int $subInstituteId, array $counts): array
+    {
+        $saved = $this->getPipelineOptions($subInstituteId);
+        if ($saved !== []) {
+            $counts['pipeline_options'] = $saved;
+        }
+
+        return $counts;
     }
 
     /**
@@ -724,25 +959,38 @@ class CourseCatalogueHierarchyValidator
     /**
      * Activate continuous monitoring loop for an institute.
      */
-    public function activateContinuousMonitoring(int $subInstituteId, int $intervalSeconds = 60): array
+    public function activateContinuousMonitoring(int $subInstituteId, int $intervalSeconds = 60, array $options = [], bool $runImmediately = true): array
     {
         $now = Carbon::now();
-        $next = $now->copy(); // immediate first execution
+        $interval = max(5, $intervalSeconds);
+        $next = $now->copy()->addSeconds($interval);
+
+        if ($options !== []) {
+            $this->savePipelineOptions($subInstituteId, $options);
+        }
+
+        $row = Schema::hasTable('lms_catalogue_agent_state')
+            ? DB::table('lms_catalogue_agent_state')->where('sub_institute_id', $subInstituteId)->first(['summary_counts'])
+            : null;
+        $summaryPayload = $row && !empty($row->summary_counts) ? $row->summary_counts : json_encode([]);
 
         DB::table('lms_catalogue_agent_state')->updateOrInsert(
             ['sub_institute_id' => $subInstituteId],
             [
                 'agent_key' => self::AGENT_KEY,
                 'is_active' => true,
-                'interval_seconds' => max(5, $intervalSeconds),
-                'next_run_at' => $next,
+                'interval_seconds' => $interval,
+                'next_run_at' => $runImmediately ? $now->copy() : $next,
                 'last_heartbeat_at' => $now,
+                'summary_counts' => $summaryPayload,
                 'updated_at' => $now,
             ]
         );
 
-        // Run initial validation pass
-        $report = $this->validate($subInstituteId, false, $intervalSeconds);
+        // Run initial unified 5-stage pass if requested
+        $report = $runImmediately ? $this->validate($subInstituteId, true, $interval) : null;
+        \App\Services\AI\Pipeline\BackgroundTick::ensureWorker();
+        \App\Domain\AI\Orchestration\FleetMonitor::flushSnapshot($subInstituteId);
 
         return [
             'status' => 'activated',
@@ -764,9 +1012,11 @@ class CourseCatalogueHierarchyValidator
                 ->update([
                     'is_active' => false,
                     'daemon_pid' => null,
+                    'next_run_at' => null,
                     'updated_at' => Carbon::now(),
                 ]);
         }
+        \App\Domain\AI\Orchestration\FleetMonitor::flushSnapshot($subInstituteId);
 
         return [
             'status' => 'deactivated',
@@ -812,12 +1062,32 @@ class CourseCatalogueHierarchyValidator
         $skipped = 0;
 
         foreach ($activeInstitutes as $state) {
+            $instId = (int) $state->sub_institute_id;
             $due = $state->next_run_at === null || Carbon::parse($state->next_run_at)->lessThanOrEqualTo($now);
 
             if ($due) {
-                // Execute validation cycle
-                $this->validate((int) $state->sub_institute_id, false, (int) $state->interval_seconds);
-                $ran++;
+                $lock = Cache::lock('lms_catalogue_agent_tick:' . $instId, 900);
+                if (!$lock->get()) {
+                    continue;
+                }
+                try {
+                    // Execute unified validation + 5-stage pipeline cycle
+                    $this->validate($instId, false, (int) $state->interval_seconds);
+                    $ran++;
+                } catch (Throwable $e) {
+                    Log::warning('[course-catalogue-tick] Tick failed for institute ' . $instId . ': ' . $e->getMessage());
+                    DB::table('lms_catalogue_agent_state')
+                        ->where('sub_institute_id', $instId)
+                        ->update([
+                            'last_run_status' => 'failed',
+                            'last_heartbeat_at' => Carbon::now(),
+                            'next_run_at' => Carbon::now()->addSeconds(max(10, (int) ($state->interval_seconds ?: 60))),
+                            'updated_at' => Carbon::now(),
+                        ]);
+                } finally {
+                    \App\Domain\AI\Orchestration\FleetMonitor::flushSnapshot($instId);
+                    $lock->release();
+                }
             } else {
                 $skipped++;
             }

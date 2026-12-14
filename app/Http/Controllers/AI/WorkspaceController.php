@@ -257,7 +257,15 @@ class WorkspaceController extends AiController
 
             $context = $this->contextService->resolve($validated['route'], $scope, $validated);
 
+            if ($scope->isStudent) {
+                return $this->failure('Screen analysis is not available to this account.', 403);
+            }
+
+            // Caller-supplied variables go FIRST so the values built on the server from
+            // the screen's own data always win; a client must not be able to overwrite
+            // `records`, `entity_label` or `module` with its own.
             $variables = array_merge(
+                $validated['variables'] ?? [],
                 array_filter([
                     'entity_label' => $context->entityLabel,
                     'module' => $context->moduleLabel,
@@ -266,8 +274,7 @@ class WorkspaceController extends AiController
                 // What is on the screen. Without this an analysis template has nothing
                 // to analyse and the model would fall back on general knowledge, which
                 // is exactly the failure the grounding rules exist to prevent.
-                $this->pageVariables($context),
-                $validated['variables'] ?? []
+                $this->pageVariables($context)
             );
 
             $result = $this->generation->generate(

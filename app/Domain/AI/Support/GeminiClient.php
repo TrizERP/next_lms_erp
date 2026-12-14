@@ -31,6 +31,8 @@ use Throwable;
  */
 class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisionAnalysis, SupportsEmbedding
 {
+    use RemembersSwallowedFailure;
+
     /** The school this client resolves credentials for. Null means platform keys only. */
     private int|string|null $subInstituteId = null;
 
@@ -917,6 +919,8 @@ class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisi
         int $maxTokens = 900,
         float $temperature = 0.0,
     ): ?array {
+        $this->forgetFailure();
+
         try {
             $content = $this->chat(
                 $messages,
@@ -927,6 +931,7 @@ class GeminiClient implements ModelClient, SupportsImageGeneration, SupportsVisi
             );
         } catch (Throwable $e) {
             report($e);
+            $this->rememberFailure($e);
 
             return null;
         }

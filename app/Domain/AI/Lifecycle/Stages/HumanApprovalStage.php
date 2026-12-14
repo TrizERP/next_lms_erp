@@ -190,6 +190,10 @@ class HumanApprovalStage implements LifecycleStage
                 . 'approval gate yet.'
             ),
 
+            'fields_pending' => StageOutcome::notReached(
+                'The details the person supplied are waiting for their yes before they are written; the admission itself has not reached its approval gate.'
+            ),
+
             'cancelled' => StageOutcome::skipped(
                 'The user stopped before the approval gate; nothing was put to them to approve.'
             ),

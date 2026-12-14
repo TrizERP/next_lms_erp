@@ -96,7 +96,7 @@ class OfficialMcpServerTest extends TestCase
                 "{$name} does not accept a confirmation token over the official transport."
             );
 
-            unset($properties['confirmation_token']);
+            unset($properties['confirmation_token'], $properties['idempotency_key']);
             $schema['properties'] = (object) $properties;
 
             $this->assertJsonStringEqualsJsonString(

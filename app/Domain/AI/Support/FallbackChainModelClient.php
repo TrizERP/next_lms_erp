@@ -183,6 +183,7 @@ final class FallbackChainModelClient implements ModelClient, SupportsVisionAnaly
             fn (ModelClient $client, ?string $leg) => $client->json($messages, $leg, $maxTokens, $temperature),
             $model,
             static fn ($result) => is_array($result),
+            swallows: true,
         );
     }
 
@@ -236,8 +237,10 @@ final class FallbackChainModelClient implements ModelClient, SupportsVisionAnaly
      * @param  callable(mixed): bool  $usable
      * @param  (callable(): bool)|null  $canRetry
      * @param  class-string|null  $only  Skip legs whose client lacks this capability interface.
+     * @param  bool  $swallows  The call is `json()`, whose provider clients return null on failure and keep the exception
+     *         (`lastFailure()`): a null that carries a failure is a failed provider, not an empty answer.
      */
-    private function run(callable $call, ?string $model, callable $usable, ?callable $canRetry = null, ?string $only = null): mixed
+    private function run(callable $call, ?string $model, callable $usable, ?callable $canRetry = null, ?string $only = null, bool $swallows = false): mixed
     {
         $this->used = null;
         $this->failures = [];
@@ -282,6 +285,9 @@ final class FallbackChainModelClient implements ModelClient, SupportsVisionAnaly
             $startedAt = microtime(true);
             $named = $first ? $model : null;
 
+            // Whatever an earlier call left behind is not this call's; only counts a provider reports from here on are recorded.
+            \App\Domain\AI\Orchestration\OrchestrationUsageContext::takeTokens();
+
             try {
                 $result = $call($leg['client'], $named);
             } catch (Throwable $exception) {
@@ -314,6 +320,27 @@ final class FallbackChainModelClient implements ModelClient, SupportsVisionAnaly
             }
 
             $first = false;
+
+            $hidden = $swallows && ! $usable($result) && method_exists($leg['client'], 'lastFailure') ? $leg['client']->lastFailure() : null;
+
+            if ($hidden instanceof Throwable) {
+                // The provider failed (429, 402, 5xx, refused key, unreachable) and json() hid it. Tell the governor and say why, as a thrown
+                // failure would; the call still returns null in the end, exactly as json() always has, and the next provider is tried.
+                if ($admission !== null) {
+                    $this->governor->failure($admission, $hidden);
+                }
+
+                $this->record($config, $named, 'error', $startedAt, $this->reasonFor($hidden));
+                $this->failures[] = ['provider' => $config->provider, 'model' => $config->model, 'reason' => $this->reasonFor($hidden)];
+
+                Log::warning('AI provider failed on a JSON call; trying the next configured provider.', [
+                    'module' => $this->module,
+                    'provider' => $config->provider,
+                    'reason' => $this->reasonFor($hidden),
+                ]);
+
+                continue;
+            }
 
             if ($usable($result)) {
                 if ($admission !== null) {
@@ -405,19 +432,30 @@ final class FallbackChainModelClient implements ModelClient, SupportsVisionAnaly
      * One usage row per attempt — the failed ones too — naming the provider and model that were
      * really called and the module that asked.
      *
-     * The interface returns completion text only, never a token count, so tokens and cost stay
-     * null: recording a guess would be worse than recording none.
+     * Tokens are exactly what the provider reported for this attempt (null when it reported none, or the attempt failed before
+     * an answer); cost is those tokens times prices an administrator saved on the model, and null when either is missing. Nothing is
+     * estimated. The orchestration run, when there is one, is recorded as `related_type`/`related_id`.
      */
     private function record(ResolvedAiConfiguration $config, ?string $named, string $outcome, float $startedAt, ?string $error = null): void
     {
         // Logging must never be the reason a real call fails or looks slower than it was.
         try {
+            $tokens = \App\Domain\AI\Orchestration\OrchestrationUsageContext::takeTokens();
+            $run = \App\Domain\AI\Orchestration\OrchestrationUsageContext::current();
+            $modelId = $named ?? $config->model;
+
             DB::table('ai_usage_events')->insert([
                 'product' => 'k12',
                 'ai_module' => $this->module,
                 'provider' => $config->provider,
-                'model' => $named ?? $config->model,
+                'model' => $modelId,
                 'source' => $config->source,
+                'input_tokens' => $tokens['input'] ?? null,
+                'output_tokens' => $tokens['output'] ?? null,
+                'estimated_cost_usd' => UsageCost::for($modelId, $tokens['input'] ?? null, $tokens['output'] ?? null),
+                'related_type' => ($run['run_id'] ?? null) !== null ? 'workflow_runs' : null,
+                'related_id' => $run['run_id'] ?? null,
+                'user_id' => $run['user_id'] ?? null,
                 'outcome' => $outcome,
                 'error' => $error !== null ? mb_substr($error, 0, 500) : null,
                 'latency_ms' => (int) round((microtime(true) - $startedAt) * 1000),

@@ -30,7 +30,7 @@ final class SeedPathGuard
             throw WorkException::invalid('The seed path is not a folder on this server.');
         }
 
-        foreach ($this->policy->seedRoots() as $root) {
+        foreach (array_merge($this->policy->seedRoots(), [$this->policy->seedBuildRoot()]) as $root) {
             $rootReal = realpath($root);
             if ($rootReal !== false && self::inside($real, $rootReal)) {
                 return $real;

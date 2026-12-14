@@ -92,6 +92,11 @@ class WorkApprovalService
         }
 
         DB::transaction(function () use ($scope, $approval, $approve, $note): void {
+            // Re-read under a row lock: two administrators deciding at once must not both win (approve then reject).
+            $current = DevApproval::whereKey($approval->getKey())->lockForUpdate()->first();
+            if ($current === null || $current->status !== 'pending') {
+                throw WorkException::conflict('This approval was already ' . ($current->status ?? 'decided') . '.');
+            }
             $approval->forceFill([
                 'status' => $approve ? 'approved' : 'rejected',
                 'decided_by' => $scope->userId,
