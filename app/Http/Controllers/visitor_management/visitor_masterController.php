@@ -48,6 +48,9 @@ class visitor_masterController extends Controller
             })
             ->leftjoin('visitor_type as vt', 'vt.id', '=', 'visitor_master.visitor_type')
             ->where(['visitor_master.sub_institute_id' => $sub_institute_id, 'meet_date' => date('Y-m-d')])
+            ->when($request->search, function ($query) use ($request) {
+                return $query->where('visitor_master.name', 'like', '%' . $request->search . '%');
+            })
             ->get();
            //  echo "<pre>";print_r($data);exit;
         $visitor_data['status_code'] = 1;

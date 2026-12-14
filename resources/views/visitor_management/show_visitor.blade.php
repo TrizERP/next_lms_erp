@@ -32,6 +32,13 @@
                 <div class="col-lg-3 col-sm-3 col-xs-3">
                     <a href="{{ route("add_visitor_master.create") }}" class="btn btn-info add-new"><i class="fa fa-plus"></i> Add Visitor</a>
                 </div>
+                <div class="col-lg-9 col-sm-9 col-xs-9">
+                    <form action="{{ route('add_visitor_master.index') }}" method="GET" class="form-inline pull-right">
+                        <input type="text" name="search" class="form-control" placeholder="Search by name..." value="{{ request('search') }}">
+                        <button type="submit" class="btn btn-default">Search</button>
+                        <a href="{{ route('add_visitor_master.index') }}" class="btn btn-default">Reset</a>
+                    </form>
+                </div>
                 
 				<div class="col-lg-12 col-sm-12 col-xs-12">
                 <div class="table-responsive">
