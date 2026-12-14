@@ -3,9 +3,13 @@
 namespace App\Jobs;
 
 use App\Models\Documents\DocumentMaster;
+use App\Models\Documents\DocumentPdfExtraction;
 use App\Services\Documents\DocumentStorageService;
+use App\Services\Documents\Extraction\PdfEngine\CurriculumPdfPipelineService;
+use App\Services\Documents\Extraction\PdfEngine\PdfEngineException;
 use App\Services\Documents\Extraction\TextExtractionManager;
 use App\Services\Documents\Understanding\DocumentClassificationService;
+use App\Services\Documents\Understanding\LocalCurriculumDetector;
 use App\Services\Documents\Duplicate\DocumentDuplicateDetector;
 use App\Services\Documents\DocumentAuditService;
 use Illuminate\Bus\Queueable;
@@ -24,12 +28,25 @@ class ProcessDocumentPipelineJob implements ShouldQueue
     public int $documentId;
     public int $userId;
     public int $tries = 3;
-    public int $timeout = 300;
+    public int $timeout = 1920;
 
     public function __construct(int $documentId, int $userId)
     {
         $this->documentId = $documentId;
         $this->userId = $userId;
+        $this->timeout = max(300, (int) config('pdf_engine.job_timeout_seconds', 1920));
+
+        $conn = config('pdf_engine.queue_connection');
+        if (is_string($conn) && trim($conn) !== '') {
+            $this->onConnection(trim($conn))
+                ->onQueue((string) config('pdf_engine.queue', 'pdf-extraction'));
+        }
+    }
+
+    /** @return list<int> seconds to wait between retryable attempts */
+    public function backoff(): array
+    {
+        return [15, 60, 180];
     }
 
     /**
@@ -46,18 +63,97 @@ class ProcessDocumentPipelineJob implements ShouldQueue
             return;
         }
 
-        // Set status to processing
-        $document->update(['processing_status' => 'processing']);
-
         $tempPath = null;
-        try {
-            // 1. Download file stream to a temporary local file for parsing
-            $tempPath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'idms_' . uniqid() . '.' . pathinfo($document->original_file_name, PATHINFO_EXTENSION);
-            $content = $storage->get($document->storage_path);
-            file_put_contents($tempPath, $content);
+        $pdfService = app(CurriculumPdfPipelineService::class);
+        $usedPdfEngine = $pdfService->shouldUsePdfEngine($document);
+        $extraWarnings = [];
 
-            // 2. Extract Text
-            $extractionResult = $extractionManager->extractText($tempPath, $document->mime_type, $document->original_file_name, $document->sub_institute_id);
+        if ($usedPdfEngine && $pdfService->isAlreadyCompleted($document)) {
+            return;
+        }
+
+        // Set status to processing
+        $document->update([
+            'processing_status' => 'processing',
+            'processing_error' => null,
+        ]);
+
+        try {
+            $detectionSource = 'explicit';
+            if (!$usedPdfEngine && config('pdf_engine.enabled', true) && $pdfService->isPdfDocument($document)
+                && in_array(strtolower((string) ($document->declared_type ?? '')), ['', 'general'], true)
+            ) {
+                $tempPath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'idms_' . uniqid() . '.pdf';
+                $content = $storage->get($document->storage_path);
+                file_put_contents($tempPath, $content);
+
+                $detected = app(LocalCurriculumDetector::class)->detect($tempPath, (string) $document->original_file_name);
+                if ($detected['is_curriculum']) {
+                    $usedPdfEngine = true;
+                    $detectionSource = 'auto_detected';
+                    if (\Illuminate\Support\Facades\Schema::hasColumn('document_master', 'declared_type')) {
+                        $document->declared_type = 'curriculum';
+                        $document->save();
+                    }
+                    $extraWarnings[] = [
+                        'type' => 'auto_detected_curriculum',
+                        'message' => 'Automatically detected as a curriculum PDF and extracted with the offline PDF engine.',
+                    ];
+                } elseif ($detected['uncertain']) {
+                    $extraWarnings[] = [
+                        'type' => 'curriculum_detection_uncertain',
+                        'message' => 'Document type could not be confirmed automatically. If this is a curriculum PDF, switch its type to Curriculum in the details panel.',
+                    ];
+                }
+            }
+
+            if ($usedPdfEngine) {
+                $pdfOutcome = $pdfService->extract(
+                    $document,
+                    $storage,
+                    $this->userId,
+                    max(1, $this->attempts()),
+                    [],
+                    $detectionSource,
+                    $tempPath
+                );
+                if ($pdfOutcome['already_completed']) {
+                    return;
+                }
+                if ($pdfOutcome['is_partial']) {
+                    $document->update([
+                        'processing_status' => 'failed',
+                        'processing_error' => 'PDF extraction was only partially completed; unprocessed pages remain and partial results were saved separately.',
+                        'warnings' => array_merge($extraWarnings, $pdfOutcome['warnings']),
+                    ]);
+
+                    return;
+                }
+
+                // Read the chapter structure out of the finished extraction. A failure here is recorded on the
+                // extraction row and never fails the extraction itself (the text and artifacts are kept).
+                if ($pdfOutcome['result'] !== null) {
+                    app(\App\Services\Documents\Curriculum\CurriculumStructureService::class)
+                        ->buildAndStore($document, $pdfOutcome['extraction_record'] ?? null, $pdfOutcome['result'], $storage);
+                }
+
+                $extractionResult = [
+                    'text' => $pdfOutcome['text'],
+                    'used_ocr' => $pdfOutcome['used_ocr'],
+                    'is_empty' => trim($pdfOutcome['text']) === '',
+                ];
+                $extraWarnings = array_merge($extraWarnings, $pdfOutcome['warnings']);
+            } else {
+                // 1. Download file stream to a temporary local file for parsing (reuse staged copy if already downloaded)
+                if ($tempPath === null) {
+                    $tempPath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'idms_' . uniqid() . '.' . pathinfo($document->original_file_name, PATHINFO_EXTENSION);
+                    $content = $storage->get($document->storage_path);
+                    file_put_contents($tempPath, $content);
+                }
+
+                // 2. Extract Text
+                $extractionResult = $extractionManager->extractText($tempPath, $document->mime_type, $document->original_file_name, $document->sub_institute_id);
+            }
             $document->extracted_text = $extractionResult['text'];
 
             // 3. AI / Rule-based Classification
@@ -68,7 +164,8 @@ class ProcessDocumentPipelineJob implements ShouldQueue
             );
 
             $meta = $classification['metadata'];
-            $document->document_type = $meta['document_type'] ?? 'General Correspondence';
+            // A curriculum PDF read by the PDF engine is a curriculum whatever the general classifier guessed.
+            $document->document_type = $usedPdfEngine ? 'Curriculum' : ($meta['document_type'] ?? 'General Correspondence');
             $document->category = $meta['category'] ?? 'Administrative';
             $document->department_id = $classification['department_id'] ?? $document->department_id;
             $document->subject = $meta['subject'] ?? pathinfo($document->original_file_name, PATHINFO_FILENAME);
@@ -123,22 +220,40 @@ class ProcessDocumentPipelineJob implements ShouldQueue
 
             $dupWarnings = $duplicateDetector->detectDuplicates($document, $user, $document->sub_institute_id);
 
-            $allWarnings = array_merge($classification['warnings'] ?? [], $dupWarnings);
-            if ($extractionResult['used_ocr']) {
+            $allWarnings = array_merge($classification['warnings'] ?? [], $dupWarnings, $extraWarnings);
+            if ($extractionResult['used_ocr'] && !$usedPdfEngine) {
                 $allWarnings[] = ['type' => 'ocr_applied', 'message' => 'Scanned text extracted via OCR'];
             }
             $document->warnings = $allWarnings;
 
-            // Pipeline complete -> Set ready_for_review
+            // Pipeline complete -> Set ready_for_review (never auto-approve to 'done')
             $document->processing_status = 'ready_for_review';
+            $document->processing_error = null;
             $document->save();
 
             DocumentAuditService::log($document, 'pipeline_completed', $this->userId, [
                 'status' => 'ready_for_review',
                 'confidence' => $document->confidence,
                 'type' => $document->document_type,
+                'engine' => $usedPdfEngine ? 'pdf-engine' : 'legacy',
             ]);
 
+        } catch (PdfEngineException $e) {
+            Log::error("IDMS PDF Engine Error for Document #{$this->documentId}", [
+                'error_code' => $e->errorCode,
+                'exit_code' => $e->exitCode,
+                'retryable' => $e->retryable,
+                'category' => $e->category,
+            ]);
+            $willRetry = $e->retryable && $this->job !== null && $this->attempts() < $this->tries;
+            $document->update([
+                'processing_status' => $willRetry ? 'pending' : 'failed',
+                'processing_error' => $e->safeMessage,
+            ]);
+
+            if ($e->retryable && $this->job !== null) {
+                throw $e;
+            }
         } catch (Throwable $e) {
             Log::error("IDMS Pipeline Error for Document #{$this->documentId}: " . $e->getMessage());
             $document->update([
@@ -164,6 +279,20 @@ class ProcessDocumentPipelineJob implements ShouldQueue
                 'processing_status' => 'failed',
                 'processing_error' => $exception->getMessage(),
             ]);
+
+            if (app(CurriculumPdfPipelineService::class)->hasExtractionsTable()) {
+                DocumentPdfExtraction::where('document_id', $document->id)
+                    ->where('version_number', max(1, (int) ($document->current_version ?: 1)))
+                    ->where('active_lock', 1)
+                    ->update([
+                        'status' => 'failed',
+                        'stage' => 'failed',
+                        'active_lock' => null,
+                        'failure_reason' => mb_substr($exception->getMessage(), 0, 500),
+                        'finished_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+            }
         }
     }
 }

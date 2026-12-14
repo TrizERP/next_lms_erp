@@ -46,6 +46,28 @@ class DocumentStorageService
         ];
     }
 
+    public function diskName(): string
+    {
+        return $this->disk;
+    }
+
+    /**
+     * Store a private artifact at an explicit relative path (e.g. extraction JSON/Markdown).
+     *
+     * @return array{storage_path:string,checksum_sha256:string,size:int}
+     */
+    public function putPrivate(string $path, string $content): array
+    {
+        $cleanPath = ltrim(str_replace('\\', '/', $path), '/');
+        Storage::disk($this->disk)->put($cleanPath, $content, 'private');
+
+        return [
+            'storage_path' => $cleanPath,
+            'checksum_sha256' => hash('sha256', $content),
+            'size' => strlen($content),
+        ];
+    }
+
     /**
      * Store raw file contents directly
      */

@@ -5,9 +5,14 @@ namespace App\Http\Controllers\api\v1;
 use App\Http\Controllers\Controller;
 use App\Models\Documents\DocumentMaster;
 use App\Models\Documents\DocumentHistory;
+use App\Models\Documents\DocumentPdfExtraction;
 use App\Http\Resources\Documents\DocumentResource;
 use App\Services\Documents\DocumentStorageService;
 use App\Services\Documents\DocumentAuditService;
+use App\Services\Documents\Extraction\PdfEngine\CurriculumPdfPipelineService;
+use App\Services\Documents\Curriculum\CurriculumStoreException;
+use App\Services\Documents\Curriculum\CurriculumStructureService;
+use App\Services\Documents\Extraction\PdfEngine\PdfEngineException;
 use App\Services\Documents\Search\DocumentSearchService;
 use App\Services\Documents\Search\NaturalLanguageSearchParser;
 use App\Services\Documents\Browse\DocumentBrowseService;
@@ -87,6 +92,28 @@ class DocumentController extends Controller
      */
     public function store(Request $request)
     {
+        // Two simultaneous uploads of the same curriculum PDF must not both pass the duplicate check, so the
+        // check-and-insert runs behind a per-school, per-file lock (MySQL named lock; released when done).
+        $file = $request->file('file');
+        $key = null;
+        if ($request->input('declared_type') === 'curriculum' && $file && $file->isValid() && DB::connection()->getDriverName() === 'mysql') {
+            $key = substr(sha1('curriculum-upload:' . (int) session()->get('sub_institute_id') . ':' . hash_file('sha256', $file->getRealPath())), 0, 32);
+            $got = DB::selectOne('select get_lock(?, 30) as l', [$key]);
+            if (!$got || (int) $got->l !== 1) {
+                return response()->json(['status' => 0, 'message' => 'The same file is being uploaded right now; try again in a moment.'], 409);
+            }
+        }
+        try {
+            return $this->storeUploadedDocument($request);
+        } finally {
+            if ($key !== null) {
+                DB::select('select release_lock(?)', [$key]);
+            }
+        }
+    }
+
+    private function storeUploadedDocument(Request $request)
+    {
         $validator = Validator::make($request->all(), [
             'file' => 'required|file|max:' . config('idms.max_upload_size_kb', 51200),
             'visibility' => 'nullable|in:private,department,organization',
@@ -104,6 +131,23 @@ class DocumentController extends Controller
 
         $ctx = $this->getContext($request);
         $file = $request->file('file');
+
+        // A curriculum PDF already uploaded to this school is not stored a second time: the existing
+        // document (and its extraction) is returned, so uploads cannot pile up duplicate extractions.
+        if ($request->input('declared_type') === 'curriculum') {
+            $sha = hash_file('sha256', $file->getRealPath());
+            $existing = DB::table('document_master')->where('sub_institute_id', $ctx['sub_institute_id'])
+                ->where('checksum_sha256', $sha)->where('declared_type', 'curriculum')->whereNull('deleted_at')
+                ->orderBy('id')->first(['id', 'title', 'processing_status']);
+            if ($existing) {
+                return response()->json([
+                    'status' => 0,
+                    'duplicate' => true,
+                    'message' => 'This curriculum PDF is already in the library as "' . $existing->title . '". Open it in the Curriculum tab instead of uploading it again.',
+                    'data' => ['duplicate_of' => (int) $existing->id, 'processing_status' => $existing->processing_status],
+                ], 409);
+            }
+        }
 
         // Store file in DigitalOcean Spaces
         $stored = $this->storage->storeUpload($file);
@@ -130,10 +174,17 @@ class DocumentController extends Controller
             $document->recomputeViewPrincipals();
             $document->save();
 
-            // What the uploader said it is. Recorded only; the pipeline below is the same for every type.
+            // What the uploader said it is. Recorded only; auto-detection may refine general PDFs later.
+            $declaredType = $request->input('declared_type');
             if ($request->filled('declared_type') && \Illuminate\Support\Facades\Schema::hasColumn('document_master', 'declared_type')) {
-                DB::table('document_master')->where('id', $document->id)->update(['declared_type' => $request->input('declared_type')]);
+                DB::table('document_master')->where('id', $document->id)->update(['declared_type' => $declaredType]);
+                $document->declared_type = $declaredType;
             }
+
+            $pdfService = app(CurriculumPdfPipelineService::class);
+            $extraction = $pdfService->shouldUsePdfEngine($document)
+                ? $pdfService->ensureQueuedRecord($document, (int) $ctx['user']->id, 'explicit')
+                : null;
 
             // Record version and audit in document_history
             DocumentAuditService::logVersion(
@@ -149,6 +200,7 @@ class DocumentController extends Controller
             DocumentAuditService::log($document, 'upload', $ctx['user']->id, [
                 'original_file_name' => $stored['original_file_name'],
                 'size' => $stored['size'],
+                'declared_type' => $declaredType,
             ]);
 
             DB::commit();
@@ -162,7 +214,9 @@ class DocumentController extends Controller
                 'data' => [
                     'id' => $document->id,
                     'title' => $document->title,
+                    'declared_type' => $document->declared_type ?? null,
                     'processing_status' => $document->processing_status,
+                    'pdf_extraction' => $extraction?->toApiSummary(),
                 ],
             ], 201);
 
@@ -209,13 +263,26 @@ class DocumentController extends Controller
             return response()->json(['status' => 0, 'message' => 'Unauthorized to edit this document.'], 403);
         }
 
+        $validator = Validator::make($request->all(), [
+            'declared_type' => 'nullable|in:curriculum,general,textbook',
+            'visibility' => 'nullable|in:private,department,organization',
+        ]);
+        if ($validator->fails()) {
+            return response()->json(['status' => 0, 'message' => $validator->errors()->first()], 422);
+        }
+
         $fields = $request->only([
             'title', 'document_type', 'category', 'department_id',
             'subject', 'document_date', 'academic_year', 'organization',
             'project', 'lifecycle_status', 'summary', 'visibility', 'permissions'
         ]);
+        if ($request->has('declared_type') && \Illuminate\Support\Facades\Schema::hasColumn('document_master', 'declared_type')) {
+            $fields['declared_type'] = $request->input('declared_type');
+        }
 
         $before = $document->only(array_keys($fields));
+        $shouldQueueCurriculumExtraction = false;
+        $pdfService = app(CurriculumPdfPipelineService::class);
 
         DB::beginTransaction();
         try {
@@ -223,6 +290,19 @@ class DocumentController extends Controller
 
             if ($request->has('visibility') || $request->has('permissions') || $request->has('department_id')) {
                 $document->recomputeViewPrincipals();
+            }
+
+            if ($request->input('declared_type') === 'curriculum' && $pdfService->shouldUsePdfEngine($document) && !$pdfService->isAlreadyCompleted($document)) {
+                $hasActive = $pdfService->hasExtractionsTable() && DocumentPdfExtraction::where('document_id', $document->id)
+                    ->where('version_number', max(1, (int) ($document->current_version ?: 1)))
+                    ->where('active_lock', 1)
+                    ->exists();
+                if (!$hasActive) {
+                    $document->processing_status = 'pending';
+                    $document->processing_error = null;
+                    $pdfService->ensureQueuedRecord($document, (int) $ctx['user']->id, 'manual_override');
+                    $shouldQueueCurriculumExtraction = true;
+                }
             }
 
             $document->save();
@@ -234,10 +314,14 @@ class DocumentController extends Controller
 
             DB::commit();
 
+            if ($shouldQueueCurriculumExtraction) {
+                ProcessDocumentPipelineJob::dispatch($document->id, $ctx['user']->id);
+            }
+
             return response()->json([
                 'status' => 1,
                 'message' => 'Document updated successfully.',
-                'data' => new DocumentResource($document),
+                'data' => new DocumentResource($document->fresh()),
             ]);
         } catch (Throwable $e) {
             DB::rollBack();
@@ -396,7 +480,13 @@ class DocumentController extends Controller
             $document->mime_type = $stored['mime_type'];
             $document->original_file_name = $stored['original_file_name'];
             $document->processing_status = 'pending';
+            $document->processing_error = null;
             $document->save();
+
+            $pdfService = app(CurriculumPdfPipelineService::class);
+            $extraction = $pdfService->shouldUsePdfEngine($document)
+                ? $pdfService->ensureQueuedRecord($document, (int) $ctx['user']->id, 'explicit')
+                : null;
 
             DocumentAuditService::logVersion(
                 $document,
@@ -416,6 +506,8 @@ class DocumentController extends Controller
                 'status' => 1,
                 'message' => 'Version uploaded successfully.',
                 'current_version' => $newVersionNumber,
+                'data' => new DocumentResource($document),
+                'pdf_extraction' => $extraction?->toApiSummary(),
             ]);
         } catch (Throwable $e) {
             DB::rollBack();
@@ -708,5 +800,271 @@ class DocumentController extends Controller
                 'total' => $logs->total(),
             ],
         ]);
+    }
+
+    /**
+     * GET /api/v1/documents/extractions/status?ids=1,2,3 - Batch extraction progress polling
+     */
+    public function extractionStatusBatch(Request $request)
+    {
+        $ctx = $this->getContext($request);
+        $rawIds = $request->input('ids', '');
+        $ids = is_array($rawIds) ? $rawIds : explode(',', (string) $rawIds);
+        $ids = array_values(array_unique(array_filter(array_map('intval', $ids), fn ($v) => $v > 0)));
+        $ids = array_slice($ids, 0, 100);
+
+        if ($ids === []) {
+            return response()->json(['status' => 1, 'data' => (object) []]);
+        }
+
+        $docs = DocumentMaster::visibleTo($ctx['user'], $ctx['sub_institute_id'])
+            ->whereIn('document_master.id', $ids)
+            ->get();
+
+        $pdfService = app(CurriculumPdfPipelineService::class);
+        $batch = $pdfService->latestBatchForDocuments($docs);
+
+        $out = [];
+        foreach ($docs as $doc) {
+            $ext = $batch[(int) $doc->id] ?? null;
+            $out[(string) $doc->id] = [
+                'id' => (int) $doc->id,
+                'current_version' => (int) $doc->current_version,
+                'document_type' => $doc->document_type,
+                'declared_type' => $doc->declared_type ?? null,
+                'processing_status' => $doc->processing_status,
+                'processing_error' => $doc->processing_error,
+                'warnings' => $doc->warnings ?: [],
+                'pdf_extraction' => $ext?->toApiSummary(),
+            ];
+        }
+
+        return response()->json(['status' => 1, 'data' => $out]);
+    }
+
+    /**
+     * GET /api/v1/documents/{id}/extraction - Raw extraction preview (tenant & policy scoped)
+     */
+    public function showExtraction($id, Request $request)
+    {
+        $ctx = $this->getContext($request);
+        $document = DocumentMaster::visibleTo($ctx['user'], $ctx['sub_institute_id'])->find($id);
+
+        if (!$document) {
+            return response()->json(['status' => 0, 'message' => 'Document not found or access denied.'], 404);
+        }
+        if (!app(\App\Policies\DocumentPolicy::class)->view($ctx['user'], $document)) {
+            return response()->json(['status' => 0, 'message' => 'Unauthorized to view this extraction.'], 403);
+        }
+
+        $version = $request->filled('version') ? max(1, (int) $request->input('version')) : null;
+        try {
+            $preview = app(CurriculumPdfPipelineService::class)->buildRawPreview($document, $this->storage, $version);
+        } catch (PdfEngineException $e) {
+            $status = $e->errorCode === 'artifact_not_found' ? 404 : 422;
+
+            return response()->json(['status' => 0, 'message' => $e->safeMessage, 'error_code' => $e->errorCode], $status);
+        }
+
+        DocumentAuditService::log($document, 'view_extraction', (int) $ctx['user']->id, [
+            'version' => $preview['version_number'],
+        ]);
+
+        return response()->json(['status' => 1, 'data' => $preview]);
+    }
+
+    /**
+     * POST /api/v1/documents/{id}/extraction/cancel - Request durable cancellation
+     */
+    public function cancelExtraction($id, Request $request)
+    {
+        $ctx = $this->getContext($request);
+        $document = DocumentMaster::visibleTo($ctx['user'], $ctx['sub_institute_id'])->find($id);
+
+        if (!$document) {
+            return response()->json(['status' => 0, 'message' => 'Document not found or access denied.'], 404);
+        }
+        if (!app(\App\Policies\DocumentPolicy::class)->update($ctx['user'], $document)) {
+            return response()->json(['status' => 0, 'message' => 'Unauthorized to cancel extraction for this document.'], 403);
+        }
+
+        $version = max(1, (int) ($document->current_version ?: 1));
+        $row = app(CurriculumPdfPipelineService::class)->requestCancel($document->id, $version, (int) $ctx['user']->id);
+
+        DocumentAuditService::log($document, 'extraction_cancel_requested', (int) $ctx['user']->id, [
+            'version' => $version,
+            'job_uuid' => $row?->job_uuid,
+            'status' => $row?->status,
+        ]);
+
+        return response()->json([
+            'status' => 1,
+            'message' => $row?->status === 'cancelled'
+                ? 'Queued extraction was cancelled.'
+                : 'Cancellation requested; active extraction will stop shortly.',
+            'data' => $row?->toApiSummary(),
+        ]);
+    }
+
+    /**
+     * POST /api/v1/documents/{id}/extraction/retry - Trigger a bounded isolated retry
+     */
+    public function retryExtraction($id, Request $request)
+    {
+        $ctx = $this->getContext($request);
+        $document = DocumentMaster::visibleTo($ctx['user'], $ctx['sub_institute_id'])->find($id);
+
+        if (!$document) {
+            return response()->json(['status' => 0, 'message' => 'Document not found or access denied.'], 404);
+        }
+        if (!app(\App\Policies\DocumentPolicy::class)->update($ctx['user'], $document)) {
+            return response()->json(['status' => 0, 'message' => 'Unauthorized to retry extraction for this document.'], 403);
+        }
+
+        $pdfService = app(CurriculumPdfPipelineService::class);
+        if (!$pdfService->shouldUsePdfEngine($document)) {
+            return response()->json([
+                'status' => 0,
+                'message' => 'Only curriculum PDF documents support PDF engine extraction retry.',
+            ], 422);
+        }
+
+        try {
+            $row = $pdfService->prepareRetry($document, (int) $ctx['user']->id);
+        } catch (PdfEngineException $e) {
+            return response()->json([
+                'status' => 0,
+                'message' => $e->safeMessage,
+                'error_code' => $e->errorCode,
+            ], $e->errorCode === 'job_already_running' ? 409 : 422);
+        }
+
+        ProcessDocumentPipelineJob::dispatch($document->id, $ctx['user']->id);
+
+        DocumentAuditService::log($document, 'extraction_retried', (int) $ctx['user']->id, [
+            'version' => $row->version_number,
+            'job_uuid' => $row->job_uuid,
+        ]);
+
+        return response()->json([
+            'status' => 1,
+            'message' => 'Extraction retry queued.',
+            'data' => $row->toApiSummary(),
+        ]);
+    }
+
+    /**
+     * GET /api/v1/documents/curriculum - the Curriculum tab: curriculum documents with extraction and storage counts.
+     */
+    public function curriculumIndex(Request $request)
+    {
+        $ctx = $this->getContext($request);
+        $service = app(CurriculumStructureService::class);
+        $pdf = app(CurriculumPdfPipelineService::class);
+
+        $docs = DocumentMaster::visibleTo($ctx['user'], $ctx['sub_institute_id'])
+            ->where('document_master.declared_type', 'curriculum')
+            ->orderByDesc('document_master.id')
+            ->limit(200)
+            ->get();
+        $batch = $pdf->latestBatchForDocuments($docs);
+
+        $rows = [];
+        foreach ($docs as $doc) {
+            $rec = $batch[(int) $doc->id] ?? null;
+            $sum = is_array($rec?->curriculum_summary) ? $rec->curriculum_summary : [];
+            $rows[] = [
+                'id' => (int) $doc->id,
+                'title' => $doc->title,
+                'file_name' => $doc->original_file_name,
+                'size' => (int) $doc->size,
+                'uploaded_at' => $doc->created_at?->toIso8601String(),
+                'academic_year' => $doc->academic_year ?: ($sum['academic_year'] ?? null),
+                'standard' => $sum['target']['standard_name'] ?? ($sum['standard_number'] ?? null),
+                'subject' => $sum['target']['subject_name'] ?? ($sum['subject_hint'] ?? null),
+                'processing_status' => $doc->processing_status,
+                'processing_error' => $doc->processing_error,
+                'stage' => CurriculumStructureService::uiStage($rec, (string) $doc->processing_status),
+                'curriculum_status' => $rec?->curriculum_status,
+                'extraction' => $rec?->toApiSummary(),
+                'chapters' => [
+                    'detected' => $sum['detected'] ?? null,
+                    'matched' => $sum['matched'] ?? null,
+                    'stored' => $sum['stored'] ?? null,
+                    'pending' => $sum['pending'] ?? null,
+                    'failed' => $sum['failed'] ?? null,
+                ],
+                'textbook' => $sum['textbook']['status'] ?? null,
+                'error' => $sum['error'] ?? $rec?->failure_reason ?? $doc->processing_error,
+                'duplicate_of' => $this->duplicateOf($doc),
+            ];
+        }
+
+        return response()->json(['status' => 1, 'data' => $rows, 'migration_pending' => !$pdf->hasExtractionsTable()]);
+    }
+
+    /** Oldest other live document with the same file contents in the same school and type. */
+    private function duplicateOf(DocumentMaster $doc): ?int
+    {
+        $id = DB::table('document_master')->where('sub_institute_id', $doc->sub_institute_id)
+            ->where('checksum_sha256', $doc->checksum_sha256)->where('declared_type', $doc->declared_type)
+            ->whereNull('deleted_at')->orderBy('id')->value('id');
+
+        return $id && (int) $id !== (int) $doc->id ? (int) $id : null;
+    }
+
+    private function curriculumOverrides(Request $request): array
+    {
+        return array_filter([
+            'standard_id' => $request->integer('standard_id') ?: null,
+            'subject_id' => $request->integer('subject_id') ?: null,
+            'syear' => $request->integer('syear') ?: null,
+            'curriculum_id' => $request->integer('curriculum_id') ?: null,
+            'align_subject' => $request->boolean('align_subject') ?: null,
+            'merge_topics' => $request->boolean('merge_topics') ?: null,
+            'fill_existing_chapter_outcomes' => $request->boolean('fill_existing_chapter_outcomes') ?: null,
+            'accept_gaps' => $request->boolean('accept_gaps') ?: null,
+        ], fn ($v) => $v !== null);
+    }
+
+    /**
+     * GET /api/v1/documents/{id}/curriculum - chapters read from the PDF and what approval would do (nothing is written).
+     */
+    public function showCurriculum($id, Request $request)
+    {
+        $ctx = $this->getContext($request);
+        $document = DocumentMaster::visibleTo($ctx['user'], $ctx['sub_institute_id'])->find($id);
+        if (!$document || !app(\App\Policies\DocumentPolicy::class)->view($ctx['user'], $document)) {
+            return response()->json(['status' => 0, 'message' => 'Document not found or access denied.'], 404);
+        }
+        try {
+            $data = app(CurriculumStructureService::class)->preview($document, $this->storage, $this->curriculumOverrides($request), (int) $ctx['user']->id);
+        } catch (CurriculumStoreException $e) {
+            return response()->json(['status' => 0, 'message' => $e->getMessage()], 422);
+        }
+
+        return response()->json(['status' => 1, 'data' => $data]);
+    }
+
+    /**
+     * POST /api/v1/documents/{id}/curriculum/approve - store the reviewed chapters; all or nothing, safe to repeat.
+     */
+    public function approveCurriculum($id, Request $request)
+    {
+        $ctx = $this->getContext($request);
+        $document = DocumentMaster::visibleTo($ctx['user'], $ctx['sub_institute_id'])->find($id);
+        if (!$document) {
+            return response()->json(['status' => 0, 'message' => 'Document not found or access denied.'], 404);
+        }
+        if (!app(\App\Policies\DocumentPolicy::class)->update($ctx['user'], $document)) {
+            return response()->json(['status' => 0, 'message' => 'Unauthorized to approve this curriculum.'], 403);
+        }
+        try {
+            $summary = app(CurriculumStructureService::class)->approve($document, $this->storage, $this->curriculumOverrides($request), (int) $ctx['user']->id);
+        } catch (CurriculumStoreException $e) {
+            return response()->json(['status' => 0, 'message' => $e->getMessage()], 422);
+        }
+
+        return response()->json(['status' => 1, 'message' => 'Curriculum stored.', 'data' => $summary]);
     }
 }

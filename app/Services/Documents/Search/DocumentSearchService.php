@@ -3,8 +3,10 @@
 namespace App\Services\Documents\Search;
 
 use App\Models\Documents\DocumentMaster;
+use App\Services\Documents\Extraction\PdfEngine\CurriculumPdfPipelineService;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class DocumentSearchService
 {
@@ -17,55 +19,65 @@ class DocumentSearchService
         $perPage = min(max((int)($params['per_page'] ?? 20), 1), 100);
         $page = (int)($params['page'] ?? 1);
 
+        $pdfService = app(CurriculumPdfPipelineService::class);
+        $hasExtractionsTable = $pdfService->hasExtractionsTable();
+        $hasDeclaredType = Schema::hasColumn('document_master', 'declared_type');
+
+        $selectColumns = [
+            'id',
+            'sub_institute_id',
+            'title',
+            'original_file_name',
+            'mime_type',
+            'size',
+            'storage_path',
+            'preview_path',
+            'current_version',
+            'document_type',
+            'category',
+            'department_id',
+            'subject',
+            'document_date',
+            'academic_year',
+            'organization',
+            'project',
+            'lifecycle_status',
+            'summary',
+            'confidence',
+            'tags',
+            'tag_names',
+            'owner_id',
+            'visibility',
+            'created_by',
+            'created_at',
+            'updated_at',
+            'processing_status',
+            'processing_error',
+            'warnings',
+            'people',
+            'keywords',
+            'permissions',
+        ];
+        if ($hasDeclaredType) {
+            $selectColumns[] = 'declared_type';
+        }
+
         $query = DocumentMaster::query()
             ->visibleTo($user, $subInstituteId)
-            ->where('processing_status', 'done')
-            ->select([
-                'id',
-                'sub_institute_id',
-                'title',
-                'original_file_name',
-                'mime_type',
-                'size',
-                'storage_path',
-                'preview_path',
-                'current_version',
-                'document_type',
-                'category',
-                'department_id',
-                'subject',
-                'document_date',
-                'academic_year',
-                'organization',
-                'project',
-                'lifecycle_status',
-                'summary',
-                'confidence',
-                'tags',
-                'tag_names',
-                'owner_id',
-                'visibility',
-                'created_by',
-                'created_at',
-                'updated_at',
-                /*
-                 * The columns below are read by DocumentResource and rendered by the
-                 * library and the review screen. They were missing from this list, and a
-                 * column that is not selected comes back as NULL rather than as absent:
-                 * processing_status therefore arrived as null and the result row crashed
-                 * the list. Adding a field to DocumentResource without adding it here is
-                 * the trap — this select is the contract, not the model.
-                 *
-                 * extracted_text and embedding stay out on purpose: they are fetched only
-                 * for the current page of snippets, below.
-                 */
-                'processing_status',
-                'processing_error',
-                'warnings',
-                'people',
-                'keywords',
-                'permissions',
-            ]);
+            ->where(function ($q) use ($hasExtractionsTable, $hasDeclaredType) {
+                $q->where('document_master.processing_status', 'done');
+                if ($hasDeclaredType) {
+                    $q->orWhere('document_master.declared_type', 'curriculum');
+                }
+                if ($hasExtractionsTable) {
+                    $q->orWhereExists(function ($sub) {
+                        $sub->select(DB::raw(1))
+                            ->from('document_pdf_extractions')
+                            ->whereColumn('document_pdf_extractions.document_id', 'document_master.id');
+                    });
+                }
+            })
+            ->select($selectColumns);
 
         // Exact column filters
         if (!empty($params['department_id'])) {
@@ -109,6 +121,13 @@ class DocumentSearchService
         }
 
         $paginator = $query->paginate($perPage, ['*'], 'page', $page);
+
+        if ($paginator->isNotEmpty() && $hasExtractionsTable) {
+            $batch = $pdfService->latestBatchForDocuments($paginator->items());
+            foreach ($paginator->items() as $item) {
+                $item->setAttribute('latest_pdf_extraction', $batch[(int) $item->id] ?? null);
+            }
+        }
 
         // Fetch snippets in a targeted second query for the paginated page only
         if ($searchTerm !== '' && $paginator->isNotEmpty()) {
