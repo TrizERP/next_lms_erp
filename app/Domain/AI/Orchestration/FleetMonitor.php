@@ -399,14 +399,7 @@ final class FleetMonitor
                     $pending++;
                 }
             }
-        } elseif ($total > 0) {
-            $completed = (int) ($exec['completed'] ?? 0);
-            if (! empty($exec['running'])) {
-                $running = 1;
-            }
-            $failed = in_array($a['health'] ?? '', ['failing'], true) ? max(1, $total - $completed - $running) : 0;
-            $pending = max(0, $total - $completed - $running - $failed);
-        } elseif ($lastCycle !== null) {
+        } elseif ($lastCycle !== null && empty($exec['active_cycle'])) {
             $lcStages = (array) ($lastCycle['stages'] ?? []);
             $total = (int) ($lastCycle['total'] ?? count($lcStages));
             $completed = (int) ($lastCycle['completed'] ?? 0);
@@ -423,6 +416,13 @@ final class FleetMonitor
                 $failed = max(1, $total - $completed);
             }
             $pending = max(0, $total - $completed - $failed);
+        } elseif ($total > 0) {
+            $completed = (int) ($exec['completed'] ?? 0);
+            if (! empty($exec['running'])) {
+                $running = 1;
+            }
+            $failed = in_array($a['health'] ?? '', ['failing'], true) ? max(1, $total - $completed - $running) : 0;
+            $pending = max(0, $total - $completed - $running - $failed);
         }
 
         if ($currentStage === null && ! empty($exec['current_stage']) && isset($stages[(int) $exec['current_stage'] - 1]['name'])) {

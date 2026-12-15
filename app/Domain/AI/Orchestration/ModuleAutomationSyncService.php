@@ -53,38 +53,38 @@ class ModuleAutomationSyncService
         'fees_pipeline' => ['key' => 'pipeline:fees-governed', 'class' => GovernedFeesPipeline::class, 'type' => 'fees_governed'],
     ];
 
-    /** Module slug / pipeline key -> CentralAgentRegistry PIPELINE_CLASSES key. */
+    /** Module slug / pipeline key -> ModuleAgentPipeline implementation class. */
     private const MODULE_PIPELINE_MAP = [
-        'users' => 'pipeline:users',
-        'pipeline:users' => 'pipeline:users',
-        'attendance' => 'pipeline:attendance',
-        'pipeline:attendance' => 'pipeline:attendance',
-        'fees-flow' => 'pipeline:fees',
-        'fees_flow' => 'pipeline:fees',
-        'pipeline:fees' => 'pipeline:fees',
-        'exam' => 'pipeline:exam',
-        'exam-flow' => 'pipeline:exam',
-        'exam_flow' => 'pipeline:exam',
-        'pipeline:exam' => 'pipeline:exam',
-        'exam_assessment' => 'pipeline:exam_assessment',
-        'exam-assessment-flow' => 'pipeline:exam_assessment',
-        'exam_assessment_flow' => 'pipeline:exam_assessment',
-        'pipeline:exam_assessment' => 'pipeline:exam_assessment',
-        'timetable' => 'pipeline:timetable',
-        'pipeline:timetable' => 'pipeline:timetable',
-        'admission' => 'pipeline:admission',
-        'admissions' => 'pipeline:admission',
-        'admission-flow' => 'pipeline:admission',
-        'admission_flow' => 'pipeline:admission',
-        'pipeline:admission' => 'pipeline:admission',
-        'transport' => 'pipeline:transport',
-        'transport-flow' => 'pipeline:transport',
-        'transport_flow' => 'pipeline:transport',
-        'pipeline:transport' => 'pipeline:transport',
-        'inventory' => 'pipeline:inventory',
-        'inventory-flow' => 'pipeline:inventory',
-        'inventory_flow' => 'pipeline:inventory',
-        'pipeline:inventory' => 'pipeline:inventory',
+        'users' => ['key' => 'pipeline:users', 'class' => \App\Services\AI\Users\UsersAgentPipelineService::class],
+        'pipeline:users' => ['key' => 'pipeline:users', 'class' => \App\Services\AI\Users\UsersAgentPipelineService::class],
+        'attendance' => ['key' => 'pipeline:attendance', 'class' => \App\Services\AI\Attendance\AttendanceAgentPipelineService::class],
+        'pipeline:attendance' => ['key' => 'pipeline:attendance', 'class' => \App\Services\AI\Attendance\AttendanceAgentPipelineService::class],
+        'fees-flow' => ['key' => 'pipeline:fees', 'class' => \App\Services\AI\Fees\FeesSequencePipeline::class],
+        'fees_flow' => ['key' => 'pipeline:fees', 'class' => \App\Services\AI\Fees\FeesSequencePipeline::class],
+        'pipeline:fees' => ['key' => 'pipeline:fees', 'class' => \App\Services\AI\Fees\FeesSequencePipeline::class],
+        'exam' => ['key' => 'pipeline:exam', 'class' => \App\Services\AI\Exam\ExamSequencePipeline::class],
+        'exam-flow' => ['key' => 'pipeline:exam', 'class' => \App\Services\AI\Exam\ExamSequencePipeline::class],
+        'exam_flow' => ['key' => 'pipeline:exam', 'class' => \App\Services\AI\Exam\ExamSequencePipeline::class],
+        'pipeline:exam' => ['key' => 'pipeline:exam', 'class' => \App\Services\AI\Exam\ExamSequencePipeline::class],
+        'exam_assessment' => ['key' => 'pipeline:exam_assessment', 'class' => \App\Services\AI\ExamAssessment\ExamAssessmentSequencePipeline::class],
+        'exam-assessment-flow' => ['key' => 'pipeline:exam_assessment', 'class' => \App\Services\AI\ExamAssessment\ExamAssessmentSequencePipeline::class],
+        'exam_assessment_flow' => ['key' => 'pipeline:exam_assessment', 'class' => \App\Services\AI\ExamAssessment\ExamAssessmentSequencePipeline::class],
+        'pipeline:exam_assessment' => ['key' => 'pipeline:exam_assessment', 'class' => \App\Services\AI\ExamAssessment\ExamAssessmentSequencePipeline::class],
+        'timetable' => ['key' => 'pipeline:timetable', 'class' => \App\Services\AI\Timetable\TimetableSequencePipeline::class],
+        'pipeline:timetable' => ['key' => 'pipeline:timetable', 'class' => \App\Services\AI\Timetable\TimetableSequencePipeline::class],
+        'admission' => ['key' => 'pipeline:admission', 'class' => \App\Services\AI\Admission\AdmissionSequencePipeline::class],
+        'admissions' => ['key' => 'pipeline:admission', 'class' => \App\Services\AI\Admission\AdmissionSequencePipeline::class],
+        'admission-flow' => ['key' => 'pipeline:admission', 'class' => \App\Services\AI\Admission\AdmissionSequencePipeline::class],
+        'admission_flow' => ['key' => 'pipeline:admission', 'class' => \App\Services\AI\Admission\AdmissionSequencePipeline::class],
+        'pipeline:admission' => ['key' => 'pipeline:admission', 'class' => \App\Services\AI\Admission\AdmissionSequencePipeline::class],
+        'transport' => ['key' => 'pipeline:transport', 'class' => \App\Services\AI\Transport\TransportSequencePipeline::class],
+        'transport-flow' => ['key' => 'pipeline:transport', 'class' => \App\Services\AI\Transport\TransportSequencePipeline::class],
+        'transport_flow' => ['key' => 'pipeline:transport', 'class' => \App\Services\AI\Transport\TransportSequencePipeline::class],
+        'pipeline:transport' => ['key' => 'pipeline:transport', 'class' => \App\Services\AI\Transport\TransportSequencePipeline::class],
+        'inventory' => ['key' => 'pipeline:inventory', 'class' => \App\Services\AI\Inventory\InventorySequencePipeline::class],
+        'inventory-flow' => ['key' => 'pipeline:inventory', 'class' => \App\Services\AI\Inventory\InventorySequencePipeline::class],
+        'inventory_flow' => ['key' => 'pipeline:inventory', 'class' => \App\Services\AI\Inventory\InventorySequencePipeline::class],
+        'pipeline:inventory' => ['key' => 'pipeline:inventory', 'class' => \App\Services\AI\Inventory\InventorySequencePipeline::class],
     ];
 
     public function __construct(
@@ -277,16 +277,14 @@ class ModuleAutomationSyncService
         }
 
         if (isset(self::MODULE_PIPELINE_MAP[$norm])) {
-            $key = self::MODULE_PIPELINE_MAP[$norm];
-            $class = CentralAgentRegistry::PIPELINE_CLASSES[$key] ?? null;
-            if ($class !== null) {
-                return [
-                    'kind' => 'module_pipeline',
-                    'key' => $key,
-                    'type' => 'module_pipeline',
-                    'service' => $this->container->make($class),
-                ];
-            }
+            $cfg = self::MODULE_PIPELINE_MAP[$norm];
+
+            return [
+                'kind' => 'module_pipeline',
+                'key' => $cfg['key'],
+                'type' => 'module_pipeline',
+                'service' => $this->container->make($cfg['class']),
+            ];
         }
 
         throw new InvalidArgumentException("Unsupported automation target '{$target}'.");

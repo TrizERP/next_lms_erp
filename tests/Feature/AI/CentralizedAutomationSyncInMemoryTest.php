@@ -90,6 +90,8 @@ final class CentralizedAutomationSyncInMemoryTest extends TestCase
         $this->assertSame(':memory:', DB::connection()->getDatabaseName(), 'Test must run strictly in-memory.');
 
         // Bind a throwing ExceptionHandler so any internal controller exception surfaces immediately in tests.
+        $this->app->instance('request', Request::create('/'));
+        $this->app->instance('view', Mockery::mock(\Illuminate\Contracts\View\Factory::class));
         $this->app->instance(\Illuminate\Contracts\Debug\ExceptionHandler::class, new class implements \Illuminate\Contracts\Debug\ExceptionHandler {
             public function report(\Throwable $e) { throw $e; }
             public function shouldReport(\Throwable $e) { return true; }
@@ -99,6 +101,7 @@ final class CentralizedAutomationSyncInMemoryTest extends TestCase
 
         // Keep BackgroundTick::ensureWorker() from spawning an external OS process during tests.
         Cache::put(BackgroundTick::HEARTBEAT_KEY, getmypid(), 300);
+        Cache::put('pipeline_worker:pid_alive:' . getmypid(), true, 300);
         Cache::put('pipeline_worker:launch', 1, 300);
 
         $this->createSchema();
@@ -250,6 +253,14 @@ final class CentralizedAutomationSyncInMemoryTest extends TestCase
             $t->text('description')->nullable();
             $t->integer('show_hide')->default(1);
         });
+
+        Schema::create('tbluser', function ($t) {
+            $t->id();
+            $t->unsignedBigInteger('sub_institute_id');
+            $t->string('first_name')->nullable();
+            $t->string('last_name')->nullable();
+        });
+        DB::table('tbluser')->insert(['id' => 7, 'sub_institute_id' => self::INST_A, 'first_name' => 'Admin', 'last_name' => 'User']);
 
         Schema::create('tbluserprofilemaster', function ($t) {
             $t->id();
@@ -468,11 +479,11 @@ final class CentralizedAutomationSyncInMemoryTest extends TestCase
             $this->app->make(CentralAgentRegistry::class),
             (new \ReflectionClass(WorkflowOrchestrator::class))->newInstanceWithoutConstructor(),
             (new \ReflectionClass(OrchestrationRunStore::class))->newInstanceWithoutConstructor(),
-            (new \ReflectionClass(OrchestrationGraphService::class))->newInstanceWithoutConstructor(),
+            Mockery::mock(OrchestrationGraphService::class)->shouldIgnoreMissing(),
             new AdministratorCheck(),
             new OrchestrationQueue(),
             $this->app->make(FleetMonitor::class),
-            Mockery::mock(AutonomousMode::class)->shouldIgnoreMissing(),
+            new AutonomousMode(),
             (new \ReflectionClass(AgentDetailService::class))->newInstanceWithoutConstructor(),
             (new \ReflectionClass(ModuleWorkflowService::class))->newInstanceWithoutConstructor(),
             (new \ReflectionClass(AutonomousSupervisor::class))->newInstanceWithoutConstructor(),
@@ -696,22 +707,25 @@ final class CentralizedAutomationSyncInMemoryTest extends TestCase
         $this->assertNotNull($row);
         $this->assertSame('failed', $row->last_run_status);
 
+        // Also test when active loop executes and fails OR manual Stage 5 fails -> both reflect failure
+        $snapStoppedFail = $this->app->make(FleetMonitor::class)->snapshot(self::INST_A);
+        $byKeyStoppedFail = array_column($snapStoppedFail['agents'], null, 'agent_key');
+        $this->assertGreaterThanOrEqual(1, $byKeyStoppedFail['pipeline:course-catalogue']['metrics']['failed']);
+
+        DB::table('lms_catalogue_agent_state')->where('sub_institute_id', self::INST_A)->update([
+            'is_active' => true,
+            'next_run_at' => Carbon::now()->subSeconds(5),
+        ]);
         $snap = $this->app->make(FleetMonitor::class)->snapshot(self::INST_A);
         $byKey = array_column($snap['agents'], null, 'agent_key');
         $this->assertSame('failing', $byKey['pipeline:course-catalogue']['health']);
         $this->assertSame('failing', $snap['modules']['teach_learn']['health']);
         $this->assertGreaterThanOrEqual(1, $byKey['pipeline:course-catalogue']['metrics']['failed']);
-
-        // Holding tick lock prevents duplicate concurrent execution.
-        DB::table('lms_catalogue_agent_state')->where('sub_institute_id', self::INST_A)->update([
-            'is_active' => true,
-            'next_run_at' => Carbon::now()->subSeconds(5),
-        ]);
         $lock = Cache::lock('lms_catalogue_agent_tick:' . self::INST_A, 900);
         $this->assertTrue($lock->get());
         try {
             $tickRes = $this->app->make(CourseCatalogueHierarchyValidator::class)->tickActiveAgents();
-            $this->assertSame(0, $tickRes['agents_ticked']);
+            $this->assertSame(0, $tickRes['ran']);
         } finally {
             $lock->release();
         }
@@ -719,9 +733,15 @@ final class CentralizedAutomationSyncInMemoryTest extends TestCase
 
     public function test_real_teach_learn_all_standards_pipeline_aggregates_three_steps_for_overview(): void
     {
-        $calls = [];
         $contentMock = Mockery::mock(ContentAgentService::class);
         $contentMock->shouldReceive('countRemainingPendingTopics')->andReturn(0);
+        $contentMock->shouldReceive('checkChapterContentCoverage')->andReturn([
+            'chapter_id' => 700,
+            'covered' => ['Presentation', 'Revision Notes'],
+            'missing' => [],
+            'is_fully_covered' => true,
+            'status' => 'complete',
+        ]);
         $contentMock->shouldReceive('checkChapterResourceAvailability')->andReturn([
             'Presentation' => ['exists' => true, 'content_id' => 101],
             'Revision Notes' => ['exists' => true, 'content_id' => 102],
@@ -729,11 +749,16 @@ final class CentralizedAutomationSyncInMemoryTest extends TestCase
         $contentMock->shouldReceive('getContentStats')->andReturn(['total_tasks' => 0]);
 
         $registryMock = Mockery::mock(ToolRegistry::class);
-        $registryMock->shouldReceive('call')->andReturnUsing(function (string $tool) {
+        $registryMock->shouldReceive('execute')->andReturnUsing(function (string $tool) {
             if ($tool === 'lms.courses') {
                 return [
-                    'subjects' => [['subject_id' => 70, 'subject_name' => 'Science']],
-                    'chapters' => [['chapter_id' => 700, 'chapter_name' => 'Chapter 1: Matter', 'subject_id' => 70]],
+                    'courses' => [[
+                        'standard_id' => 7,
+                        'standard_name' => 'Standard 7',
+                        'subject_id' => 70,
+                        'subject_name' => 'Science',
+                        'chapters' => [['chapter_id' => 700, 'chapter_name' => 'Chapter 1: Matter']],
+                    ]],
                 ];
             }
 
@@ -767,6 +792,13 @@ final class CentralizedAutomationSyncInMemoryTest extends TestCase
             $t->timestamps();
         });
 
+        $single = $realTl->runSingleStandardPipeline(self::INST_A, [
+            'standard_name' => 'Standard 7',
+            'standard_id' => 7,
+            'check_only' => true,
+            'selected_resources' => ['Presentation', 'Revision Notes'],
+            'generate_assessment' => false,
+        ]);
         $out = $realTl->runPipeline(self::INST_A, [
             'standard_name' => 'all',
             'check_only' => true,
@@ -774,7 +806,7 @@ final class CentralizedAutomationSyncInMemoryTest extends TestCase
             'generate_assessment' => false,
         ]);
 
-        $this->assertTrue($out['success'], json_encode($out));
+        $this->assertTrue($out['success'], 'single=' . json_encode($single) . ' all=' . json_encode($out));
         $this->assertCount(3, $out['steps']);
         $progress = $realTl->runtimeProgress(self::INST_A);
         $this->assertSame(3, $progress['total']);

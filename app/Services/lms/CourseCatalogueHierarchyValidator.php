@@ -1117,6 +1117,7 @@ class CourseCatalogueHierarchyValidator
             'sub_institute_id' => (int) $state->sub_institute_id,
             'agent_key' => $state->agent_key,
             'is_active' => (bool) $state->is_active,
+            'status' => $state->is_active ? ($state->last_run_status === 'executing' ? 'executing' : 'active') : 'paused',
             'auto_generate_content' => isset($state->auto_generate_content) ? (bool) $state->auto_generate_content : true,
             'content_agent_status' => $state->content_agent_status ?? 'active',
             'content_tasks_completed' => (int) ($state->content_tasks_completed ?? 0),
