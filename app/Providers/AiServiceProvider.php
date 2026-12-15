@@ -51,6 +51,8 @@ use App\Domain\K12\Fees\SendFeesReminderAction;
 use App\Domain\KnowledgeGraph\GraphQueryService;
 use App\Domain\Ontology\EntityResolver;
 use App\Domain\Ontology\OntologyRegistry;
+use App\Domain\SharedContext\ContextAssembler;
+use App\Domain\SharedContext\ContextAssemblyContract;
 use App\Domain\Templates\TemplateRegistry;
 use App\Domain\Workflow\Actions\ActionRegistry;
 use App\Domain\Workflow\ConditionEvaluator;
@@ -196,6 +198,18 @@ class AiServiceProvider extends ServiceProvider
         $this->app->singleton(AiAuditLogger::class);
         $this->app->singleton(ThresholdRegistry::class);
         $this->app->singleton(StudentScope::class);
+
+        // Shared Context Graph (production-integration gate, Phase 2): the
+        // one interface binding needed so AgentRunner/AgentContext and
+        // PedagogySuggestedContentService can resolve ContextAssemblyContract
+        // by type. ContextAssembler itself was already resolvable via plain
+        // autowiring (SharedContextController type-hints it directly) --
+        // this only ADDS the interface as a second, equally-valid way to
+        // resolve the same instance; it changes no existing resolution.
+        // `bind`, not singleton: ContextAssembler is stateless per call and
+        // holds nothing worth keeping between requests (see its own
+        // docblock -- "never persisted as its own row").
+        $this->app->bind(ContextAssemblyContract::class, ContextAssembler::class);
 
         $this->app->singleton(
             EntityResolver::class,
@@ -464,7 +478,8 @@ class AiServiceProvider extends ServiceProvider
             $app->make(CaseBuilder::class),
             $app->make(ExplanationBuilder::class),
             $app->make(RecommendationDrafter::class),
-            $app->make(ContextGraphResolver::class)
+            $app->make(ContextGraphResolver::class),
+            $app->make(ContextAssemblyContract::class)
         ));
 
         // ---- Autonomous Development pilot (sandboxed, off by default) -------

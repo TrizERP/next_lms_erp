@@ -77,6 +77,23 @@ Route::prefix('api/pal')->middleware('pal.auth')->group(function () {
 
     /*
     |--------------------------------------------------------------------------
+    | Shared Context Graph — ContextAssemblyContract (Gate 3+)
+    |--------------------------------------------------------------------------
+    |
+    | K-12's implementation of the shared Context Object, per
+    | docs/context-graph/CONTEXT_LAYER_DESIGN.md §5/§8. Both segments are
+    | optional: /shared-context alone is a valid sparse context (identity/role
+    | only); /shared-context/{entityType} alone is ambiguous_scope — see
+    | SharedContextController's own docblock. PalApiAuth's learner-scoping
+    | does not fire for this route shape (no {learnerId}/learner_id/
+    | sessionId param), so ContextAssembler re-checks authorization itself,
+    | same as CourseContextController/AssessmentContextController already do.
+    */
+    Route::get('/shared-context/{entityType?}/{entityId?}', [\App\Http\Controllers\api\PAL\SharedContextController::class, 'show'])
+        ->where(['entityType' => '[A-Za-z_]+', 'entityId' => '[0-9]+']);
+
+    /*
+    |--------------------------------------------------------------------------
     | Intelligence Layer
     |--------------------------------------------------------------------------
     */
