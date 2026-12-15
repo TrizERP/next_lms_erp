@@ -142,6 +142,61 @@ final class ImageReviewService
         return $asset->refresh();
     }
 
+    /**
+     * Make a picture listable on an AI review's say-so, because the owner has no teachers and no paid key and chose this.
+     *
+     * IT IS NOT A HUMAN APPROVAL AND DOES NOT PRETEND TO BE. The picture is marked `ai_checked`, never `teacher_verified`, so the
+     * screens say "AI-checked"; the history entry has no user; and the licence stays `unverified` (nobody has confirmed it
+     * against the source page). A map is refused outright: whether India's external boundary follows Survey of India is not
+     * something a look at a picture can certify, so a map waits for a person.
+     *
+     * Everything the human path checks is checked here too: alt text and a kind, and a licence that allows listing.
+     *
+     * @throws InvalidArgumentException with the reason when it may not be listed
+     */
+    public function approveByAi(ImageAsset $asset, string $model, string $promptVersion, float $confidence, ?string $note = null): ImageAsset
+    {
+        $asset->loadMissing('provenance');
+
+        if (trim((string) $asset->alt_text) === '' || !$asset->image_type) {
+            throw new InvalidArgumentException('Alt text and a picture kind are needed before a picture can be listed.');
+        }
+        if ($asset->image_type === 'map') {
+            throw new InvalidArgumentException('A map is held for a person: a picture review cannot certify that India\'s boundary follows Survey of India.');
+        }
+
+        DB::transaction(function () use ($asset, $model, $promptVersion, $confidence, $note) {
+            $verdict = $this->decideLicence($asset);
+            if ($verdict['decision'] !== LicenseGate::ALLOW) {
+                throw new InvalidArgumentException('The licence does not allow listing: ' . $verdict['reason'] . '.');
+            }
+
+            $from = $asset->status;
+            $asset->forceFill([
+                'status' => ImageAsset::STATUS_ACTIVE,
+                'accuracy_status' => 'ai_checked',
+                'ai_model' => mb_substr($model, 0, 64),
+                'prompt_version' => mb_substr($promptVersion, 0, 32),
+                'ai_confidence' => round(max(0.0, min(1.0, $confidence)), 3),
+                'updated_by' => null,
+            ])->save();
+
+            $this->log($asset, 'approved', null, $from, $asset->status, $note ?? 'Approved on an AI review. Not a teacher\'s review; the licence has not been confirmed by a person.');
+        });
+
+        return $asset->refresh();
+    }
+
+    /**
+     * Put a rejected picture back in the queue, for a decision that is being reconsidered. Logged as `restored`.
+     *
+     * The caller decides WHICH rejections may be reopened; the AI-review command only reopens ones the AI made, never a person's.
+     */
+    public function reopen(ImageAsset $asset, ?int $userId, ?string $note): ImageAsset
+    {
+        return $this->move($asset, ImageAsset::STATUS_CANDIDATE, 'restored', $userId, $note, ['accuracy_status' => 'unreviewed']);
+    }
+
     public function reject(ImageAsset $asset, ?int $userId, ?string $note): ImageAsset
     {
         return $this->move($asset, ImageAsset::STATUS_REJECTED, 'rejected', $userId, $note, ['accuracy_status' => 'rejected']);
