@@ -6,6 +6,8 @@ use App\Domain\AI\Agents\Agent;
 use App\Domain\AI\Agents\AgentContext;
 use App\Domain\AI\Signals\DetectedSignal;
 use App\Domain\AI\Signals\ThresholdRegistry;
+use App\Domain\SharedContext\ContextObject;
+use App\Domain\SharedContext\Rejected;
 
 /**
  * The first end-to-end domain agent: academic risk.
@@ -195,6 +197,24 @@ class AcademicRiskAgent implements Agent
      */
     private function buildCaseForStudent(AgentContext $context, int $studentId, array $signals): ?array
     {
+        // Pilot: Shared Context Graph integration (production-integration
+        // gate, Phase 3). One call, this agent only. Per
+        // SHARED_CONTEXT_CONTRACT_V1.md §5's fail-closed rule: `unauthorized`
+        // or `ambiguous_scope` must be treated as an outright refusal, so this
+        // student's case is abstained entirely -- no signals recorded, no
+        // case opened, nothing -- rather than proceeding as if nothing had
+        // been asked. `not_found` and a real ContextObject both proceed
+        // normally; this never changes the agent's own risk-scoring logic,
+        // only whether a case gets built at all for this one student.
+        $sharedContext = $context->sharedContextFor('student', $studentId);
+
+        if (
+            $sharedContext instanceof Rejected
+            && in_array($sharedContext->reason, [Rejected::UNAUTHORIZED, Rejected::AMBIGUOUS_SCOPE], true)
+        ) {
+            return null;
+        }
+
         $stored = $context->recordSignals($signals);
 
         $caseId = $context->openCase(
@@ -275,6 +295,14 @@ class AcademicRiskAgent implements Agent
                 'reason_refused' => $explanation['governance']->passed ? null : $explanation['governance']->reason(),
             ],
             'recommendation' => $recommendation,
+            // Provenance/enrichment only (Phase 3 pilot) -- never consulted
+            // by this method's own risk-scoring, hypothesis, or
+            // recommendation logic above, all of which already ran before
+            // this key is added.
+            'shared_context' => $sharedContext instanceof ContextObject ? [
+                'role_category' => $sharedContext->roleCategory,
+                'situation' => $sharedContext->situation,
+            ] : null,
         ];
     }
 
