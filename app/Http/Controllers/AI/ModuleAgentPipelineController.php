@@ -74,6 +74,7 @@ class ModuleAgentPipelineController extends AiController
     {
         $automation = $pipeline->startAuto($scope->selectedInstituteId, $scope, $interval, $options);
         \App\Services\AI\Pipeline\BackgroundTick::ensureWorker();
+        \App\Domain\AI\Orchestration\FleetMonitor::flushSnapshot($scope->selectedInstituteId);
 
         return $automation;
     }
@@ -104,9 +105,11 @@ class ModuleAgentPipelineController extends AiController
     {
         try {
             [$pipeline, $scope] = $this->resolve($request, $module, true, true);
+            $automation = $pipeline->stopAuto($scope->selectedInstituteId, $scope);
+            \App\Domain\AI\Orchestration\FleetMonitor::flushSnapshot($scope->selectedInstituteId);
 
             return $this->success(ucfirst($module) . ' automation stopped.', [
-                'automation' => $pipeline->stopAuto($scope->selectedInstituteId, $scope),
+                'automation' => $automation,
             ]);
         } catch (Throwable $e) {
             return $this->handle($e);
@@ -118,8 +121,10 @@ class ModuleAgentPipelineController extends AiController
         try {
             [$pipeline, $scope] = $this->resolve($request, $module, true, true);
             $seconds = (int) $request->validate(['interval_seconds' => 'required|integer|min:' . ModuleAgentPipeline::AUTO_MIN_INTERVAL . '|max:' . ModuleAgentPipeline::AUTO_MAX_INTERVAL])['interval_seconds'];
+            $automation = $pipeline->setAutoInterval($scope->selectedInstituteId, $seconds);
+            \App\Domain\AI\Orchestration\FleetMonitor::flushSnapshot($scope->selectedInstituteId);
 
-            return $this->success('Interval updated.', ['automation' => $pipeline->setAutoInterval($scope->selectedInstituteId, $seconds)]);
+            return $this->success('Interval updated.', ['automation' => $automation]);
         } catch (Throwable $e) {
             return $this->handle($e);
         }

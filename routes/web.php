@@ -151,9 +151,11 @@ Route::get('/lms/pedagogy-suggested-content', [App\Http\Controllers\lms\Pedagogy
 Route::post('/lms/store-suggested-content', [App\Http\Controllers\lms\PedagogyEngineController::class, 'storeSuggestedContent'])
     ->name('store.suggested.content');
 
+// Authenticated administrators only; the result is a status word, never the driver's
+// error text (which names the Bolt URI and the failing credential).
 Route::get('/neo4j-test', function (Neo4jService $neo4j) {
     return $neo4j->testConnection();
-});
+})->middleware(['session', 'admin.only']);
 
 Route::get('/student-results/{stuId}', function ($stuId) {
     return view('student-result-graph', compact('stuId'));
@@ -675,18 +677,18 @@ Route::post('/flush-session', function () {
 use App\Http\Controllers\RecommendationController;
 use App\Http\Controllers\GraphControllerNew;
 
-Route::get('/get-students', [GraphControllerNew::class, 'getStudents']);
-Route::get('/get-related-data/{nodeId}', [GraphControllerNew::class, 'getRelatedData']);
-Route::get('/get-chapters-for-subject/{subjectId}', [GraphControllerNew::class, 'getChaptersForSubject']);
-Route::get('/get-questions-for-chapter/{chapterId}', [GraphControllerNew::class, 'getQuestionsForChapter']);
-Route::get('/get-personalized-learning-path/{studentId}', [GraphControllerNew::class, 'getPersonalizedLearningPath']);
+Route::get('/get-students', [GraphControllerNew::class, 'getStudents'])->middleware(['session', 'staff.only']);
+Route::get('/get-related-data/{nodeId}', [GraphControllerNew::class, 'getRelatedData'])->middleware(['session', 'staff.only']);
+Route::get('/get-chapters-for-subject/{subjectId}', [GraphControllerNew::class, 'getChaptersForSubject'])->middleware(['session', 'staff.only']);
+Route::get('/get-questions-for-chapter/{chapterId}', [GraphControllerNew::class, 'getQuestionsForChapter'])->middleware(['session', 'staff.only']);
+Route::get('/get-personalized-learning-path/{studentId}', [GraphControllerNew::class, 'getPersonalizedLearningPath'])->middleware(['session', 'staff.only']);
 Route::get('/recommendations', [RecommendationController::class, 'getRecommendations']);
 // FIXED 2026-09-04. These two resolved to `neo4jGraph\GraphController` (imported at the
 // top of this file for /avionics-graph), which has neither method, so both returned 500
 // to the two views that fetch them — welcomenew and newD3recommendnew.
 // The root App\Http\Controllers\GraphController is the class that owns them.
-Route::get('/graph-data', [\App\Http\Controllers\GraphController::class, 'getGraphData']);
-Route::get('/graph-data-learning-path', [\App\Http\Controllers\GraphController::class, 'getLearningPath']);
+Route::get('/graph-data', [\App\Http\Controllers\GraphController::class, 'getGraphData'])->middleware(['session', 'staff.only']);
+Route::get('/graph-data-learning-path', [\App\Http\Controllers\GraphController::class, 'getLearningPath'])->middleware(['session', 'staff.only']);
 Route::get('/welcome', function () {
     return view('welcomenew');
 });

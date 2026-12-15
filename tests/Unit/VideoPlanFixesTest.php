@@ -158,4 +158,18 @@ class VideoPlanFixesTest extends TestCase
         $this->assertGreaterThan($few['checks'], $many['checks']);
         $this->assertLessThanOrEqual(intdiv(max(1, $many['target'] - 2), 2), $many['checks']);
     }
+
+    /** A complete reply that is a bare list of scenes (or nests them under one key) is the same plan as {"scenes": [...]}; it must not read as "skipped scene N". */
+    public function test_a_scene_reply_in_another_shape_is_normalised_not_reported_as_skipped(): void
+    {
+        $scenes = [['number' => 4, 'title' => 'a', 'narration' => 'One. Two.'], ['number' => 5, 'title' => 'b', 'narration' => 'Three. Four.']];
+
+        $this->assertSame($scenes, PlanGenerator::normaliseReply($scenes)['scenes']);
+        $this->assertSame($scenes, PlanGenerator::normaliseReply(['scenes' => $scenes])['scenes']);
+        $this->assertSame($scenes, PlanGenerator::normaliseReply(['plan' => ['scenes' => $scenes]])['scenes']);
+        $this->assertSame($scenes, PlanGenerator::normaliseReply(['title' => 't', 'items' => $scenes])['scenes']);
+        // Replies that carry no scenes are left exactly as they are (the outline reply, an empty reply).
+        $this->assertSame(['title' => 't', 'summary' => 's'], PlanGenerator::normaliseReply(['title' => 't', 'summary' => 's']));
+        $this->assertSame([], PlanGenerator::normaliseReply([]));
+    }
 }

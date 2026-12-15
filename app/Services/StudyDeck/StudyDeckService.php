@@ -43,8 +43,12 @@ class StudyDeckService
     ) {
     }
 
-    public static function make(Completer $completer, DiagramImageStore $images, ?ConceptImageSearchService $search = null): self
-    {
+    public static function make(
+        Completer $completer,
+        DiagramImageStore $images,
+        ?ConceptImageSearchService $search = null,
+        ?\App\Domain\AI\Support\SupportsVisionAnalysis $pixelJudgeClient = null,
+    ): self {
         $patterns = new H5pPatternSelector();
         // Generation waits for the picture search (the anonymous API takes 9-17 s); the Learn page keeps its short timeout.
         $search = ($search ?? app(ConceptImageSearchService::class))->forBatch();
@@ -67,9 +71,9 @@ class StudyDeckService
             new DeckValidator(images: $imagePlanner),
             new ActivityPlanner($patterns),
             new InteractionPlanner($completer),
-            // A story's scene pictures are also looked at (by the estate's Gemini client) before they are kept; ordinary decks are not.
+            // A story's scene pictures are also looked at (by the configured vision-capable client, Gemini fallback by default) before they are kept.
             new StoryLessonGenerator($completer, (new ImagePlanner($search, $images, null, 1.0, new ImageRelevanceJudge($completer)))
-                ->withPixelJudge(new Story\StoryPixelJudge(app(\App\Domain\AI\Support\GeminiClient::class)))
+                ->withPixelJudge(new Story\StoryPixelJudge($pixelJudgeClient ?? app(\App\Domain\AI\Support\GeminiClient::class)))
                 ->withProviders([
                     'nasa' => fn (string $q, int $n): array => app(\App\Services\PAL\Integration\NasaImageSearch::class)->search($q, $n),
                     'pexels' => fn (string $q, int $n): array => app(\App\Services\PAL\Integration\PexelsImageSearch::class)->search($q, $n),

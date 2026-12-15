@@ -39,7 +39,7 @@ class FeesReminderHistoryTool extends AbstractMcpTool
             'properties' => [
                 'student_id' => ['type' => 'integer', 'minimum' => 1],
                 'status' => ['type' => 'string', 'enum' => ['sent', 'failed', 'skipped']],
-                'channel' => ['type' => 'string', 'enum' => ['email', 'sms']],
+                'channel' => ['type' => 'string', 'enum' => FeesReminderService::CHANNELS],
                 'date' => ['type' => 'string', 'description' => 'Only reminders recorded on this date, YYYY-MM-DD.'],
                 'batch' => ['type' => 'string', 'description' => 'Only this send, by its reference such as FR-20261015-abcde.'],
                 'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 200, 'default' => 50],

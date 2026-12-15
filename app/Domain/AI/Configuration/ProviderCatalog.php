@@ -17,11 +17,8 @@ namespace App\Domain\AI\Configuration;
  *     driven by `OpenAiCompatibleClient`, which is the same wire format with a
  *     different base URL.
  *
- * `anthropic` is listed with no driver on purpose. Its Messages API is a different
- * shape — system prompt outside the message list, its own content blocks — so an
- * OpenAI-compatible client cannot call it, and pretending otherwise would put a
- * provider in a dropdown that fails on first use. It appears with `driver: null`, the
- * screen shows it as unavailable, and saving against it is refused.
+ *   - `anthropic`  — Anthropic's Messages API, driven by `AnthropicClient` (system prompt
+ *     moved to the top-level `system` parameter and attachments formatted as content blocks).
  *
  * `api_type` IS THE BRIDGE TO EXISTING ROWS
  *

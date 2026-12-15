@@ -185,6 +185,49 @@ class VideoGenerationTest extends TestCase
         $this->assertSame('process_flow', $plan['scenes'][1]['layout']);
     }
 
+    public function test_revise_keeps_scenes_that_pass_and_asks_the_model_only_about_the_ones_that_fail(): void
+    {
+        $flow = ['steps' => ['Sunlight', 'Leaf', 'Food']];
+        $script = [
+            'Group the concepts into scenes' => ['title' => 'Plants', 'summary' => 's', 'scenes' => [
+                ['title' => 'Hook', 'concept_ids' => [], 'outcome_codes' => ['LO1'], 'template' => 'concept_intro'],
+                ['title' => 'Photosynthesis', 'concept_ids' => [101, 102], 'outcome_codes' => ['LO1'], 'template' => 'process_flow'],
+                ['title' => 'Inputs and oxygen', 'concept_ids' => [103, 104], 'outcome_codes' => ['LO1'], 'template' => 'process_flow'],
+                ['title' => 'Recap', 'concept_ids' => [], 'outcome_codes' => [], 'template' => 'recap', 'revisits' => [101]],
+            ]],
+            'Write ONLY these scenes' => fn (string $p) => ['scenes' => array_values(array_filter([
+                str_contains($p, '"number":1,') ? $this->scene('1', 'Hook', [], 'concept_intro', 'hook', ['question' => 'How do plants eat?'], false) : null,
+                str_contains($p, '"number":2,') ? $this->scene('2', 'Photosynthesis', [101, 102], 'process_flow', 'alpha', $flow) : null,
+                str_contains($p, '"number":3,') ? $this->scene('3', 'Inputs and oxygen', [103, 104], 'process_flow', 'gamma', $flow) : null,
+                str_contains($p, '"number":4,') ? $this->scene('4', 'Recap', [], 'recap', 'omega', ['points' => ['a', 'b']], false) : null,
+            ]))],
+            'against the SOURCE given with each scene' => ['scenes' => []],
+            'Fix this video plan' => fn (string $p) => ['scenes' => [$this->scene('2', 'Photosynthesis', [101, 102], 'process_flow', 'alpha', $flow) + ['id' => 's2']]],
+        ];
+        $gen = $this->generator($script);
+        $config = ['durationMode' => 'auto', 'videoType' => 'full_chapter', 'narrationTone' => 'dynamic', 'realLifeExamplesEnabled' => true, 'visualStyle' => 'animated_visual_explanation'];
+        $plan = $gen->generate($this->chapter(), $config);
+        $this->assertSame(0, $plan['validation']['report']['errors'], json_encode($plan['validation']['issues']));
+        $before = $this->lastCompleter->calls;
+
+        // A plan that already passes is not rewritten: the model is asked nothing but the fact check.
+        $again = $gen->revise($this->chapter(), $config, $plan);
+        $this->assertSame(array_column($plan['scenes'], 'narration'), array_column($again['scenes'], 'narration'));
+        $new = array_slice($this->lastCompleter->calls, count($before));
+        $this->assertNotContains('Write ONLY these scenes', $new);
+        $this->assertNotContains('Fix this video plan', $new);
+
+        // A scene that now fails (its quote is gone and its picture is empty) is the only one sent back; the others are kept word for word.
+        $broken = $plan;
+        $broken['scenes'][1]['visual']['params'] = [];
+        $fixed = $gen->revise($this->chapter(), $config, $broken);
+        $this->assertContains('Fix this video plan', array_slice($this->lastCompleter->calls, count($before) + count($new)));
+        foreach ([0, 2, 3] as $i) {
+            $this->assertSame($plan['scenes'][$i]['narration'], $fixed['scenes'][$i]['narration'], 'scene ' . ($i + 1) . ' is untouched');
+        }
+        $this->assertNotSame([], $fixed['scenes'][1]['visual']['params']);
+    }
+
     private function outcomeScript(array $repair): array
     {
         $flow = ['steps' => ['Sunlight', 'Leaf', 'Food']];

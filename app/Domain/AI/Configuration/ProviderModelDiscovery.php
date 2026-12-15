@@ -199,6 +199,13 @@ final class ProviderModelDiscovery
                         'message' => sprintf("Model '%s' is not accessible using this Anthropic API key.", $model),
                     ];
                 }
+                if (! $resp->successful()) {
+                    return [
+                        'ok' => false,
+                        'status' => 'provider_error',
+                        'message' => sprintf("Anthropic returned %d for model '%s': %s", $resp->status(), $model, mb_substr($resp->body(), 0, 200)),
+                    ];
+                }
             } elseif ($provider === 'openrouter') {
                 // Check if model is listed in OpenRouter models
                 $listing = $this->models('openrouter', $apiKey);
@@ -490,16 +497,23 @@ final class ProviderModelDiscovery
                 continue;
             }
 
+            $maxOut = match (true) {
+                (bool) preg_match('/opus-4/i', $id) => 32000,
+                (bool) preg_match('/3-7|sonnet-4|haiku-4|claude-4/i', $id) => 64000,
+                (bool) preg_match('/3-5/i', $id) => 8192,
+                default => 4096,
+            };
+
             $models[] = [
                 'id' => $id,
                 'chat' => true,
                 'embedding' => false,
                 'image_output' => false,
-                'vision_input' => (bool) preg_match('/sonnet|opus|claude-3/i', $id),
+                'vision_input' => (bool) preg_match('/sonnet|opus|haiku-4|claude-3|claude-4/i', $id),
                 'structured_output' => true,
                 'tools' => true,
                 'context_tokens' => 200000,
-                'max_output_tokens' => (bool) preg_match('/3-5/i', $id) ? 8192 : 4096,
+                'max_output_tokens' => $maxOut,
             ];
         }
 

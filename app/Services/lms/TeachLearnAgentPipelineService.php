@@ -39,6 +39,12 @@ use Throwable;
  */
 class TeachLearnAgentPipelineService
 {
+    use \App\Services\AI\Pipeline\Concerns\ReportsOpaqueCycle;
+
+    /** The module's own agents, in their own order, as the central orchestrator reports them while a cycle runs. */
+    private const CYCLE_AGENTS = [1 => 'Course catalogue reader', 2 => 'Activity timeline reader', 3 => 'Content model coverage agent'];
+
+
     private readonly TeachLearnEsoRegistry $esoRegistry;
     private readonly TeachLearnQualityGateEngine $qualityGateEngine;
 
@@ -60,6 +66,12 @@ class TeachLearnAgentPipelineService
      * @return array Unified Teach/Learn Pipeline Report
      */
     public function runPipeline(int $subInstituteId, array $options = []): array
+    {
+        // Cycle reporting for the central orchestrator; the module's own method below runs unchanged.
+        return $this->observeCycle($subInstituteId, fn (): array => $this->runPipelineUnobserved($subInstituteId, $options));
+    }
+
+    private function runPipelineUnobserved(int $subInstituteId, array $options = []): array
     {
         $standardName = trim((string) ($options['standard_name'] ?? '7'));
 
@@ -200,6 +212,7 @@ class TeachLearnAgentPipelineService
         // Build authenticated MCP context for the pipeline run
         $context = $this->buildContext($subInstituteId, $options);
 
+        $this->reportStage($subInstituteId, 1, self::CYCLE_AGENTS, $steps);
         // ====================================================================
         // STEP 1: Course Catalogue Reader (Agent 1)
         // Task: Validate only the selected Standards, Subjects, and Chapters.
@@ -440,7 +453,19 @@ class TeachLearnAgentPipelineService
             }
         } catch (Throwable $e) {
             Log::error('Pipeline Step 1 Exception: ' . $e->getMessage(), ['trace' => $e->getTraceAsString()]);
-            return $this->gateFailure(1, 'Course Catalogue Agent failed: ' . $e->getMessage());
+            $steps['step_1'] = [
+                'step' => 1,
+                'agent_name' => 'Course catalogue reader',
+                'agent_id' => 'agt_34dc52f6dc24',
+                'tool' => 'lms.courses',
+                'status' => 'failed',
+                'duration_ms' => isset($step1Start) ? (int) round((microtime(true) - $step1Start) * 1000) : 0,
+                'output_summary' => $e->getMessage(),
+            ];
+            return $this->gateFailure(1, 'Course Catalogue Agent failed: ' . $e->getMessage(), [
+                'steps' => $steps,
+                'gates' => $gates,
+            ]);
         }
         }
 
@@ -451,6 +476,7 @@ class TeachLearnAgentPipelineService
         }
         $checkAssessment = $generateAssessment || in_array('Assessment', $selectedResources, true);
 
+        $this->reportStage($subInstituteId, 2, self::CYCLE_AGENTS, $steps);
         // ====================================================================
         // STEP 2: Activity Timeline Reader (Agent 2)
         // Task: Check existing classroom resources, activities, and content only for the selected scope.
@@ -842,6 +868,15 @@ class TeachLearnAgentPipelineService
             }
         } catch (Throwable $e) {
             Log::error('Pipeline Step 2 Exception: ' . $e->getMessage(), ['trace' => $e->getTraceAsString()]);
+            $steps['step_2'] = [
+                'step' => 2,
+                'agent_name' => 'Activity timeline reader',
+                'agent_id' => 'agt_e39a5505022e',
+                'tool' => 'lms.activities',
+                'status' => 'failed',
+                'duration_ms' => isset($step2Start) ? (int) round((microtime(true) - $step2Start) * 1000) : 0,
+                'output_summary' => $e->getMessage(),
+            ];
             return $this->gateFailure(2, 'Activity Timeline Agent failed: ' . $e->getMessage(), [
                 'steps' => $steps,
                 'gates' => $gates,
@@ -849,6 +884,7 @@ class TeachLearnAgentPipelineService
         }
         }
 
+        $this->reportStage($subInstituteId, 3, self::CYCLE_AGENTS, $steps);
         // ====================================================================
         // STEP 3: Content Model Coverage & Content Generation Agent (Agent 3)
         // Task: Generate only the missing resources and assessments required by the user's selections.
@@ -1270,6 +1306,15 @@ class TeachLearnAgentPipelineService
             $qualityScorecard = $this->qualityGateEngine->computeCompositeScore($gates);
         } catch (Throwable $e) {
             Log::error('Pipeline Step 3 Exception: ' . $e->getMessage(), ['trace' => $e->getTraceAsString()]);
+            $steps['step_3'] = [
+                'step' => 3,
+                'agent_name' => 'Content model coverage agent',
+                'agent_id' => 'agt_a52e39ddbd8b',
+                'tool' => 'teach_learn.content_model_coverage',
+                'status' => 'failed',
+                'duration_ms' => isset($step3Start) ? (int) round((microtime(true) - $step3Start) * 1000) : 0,
+                'output_summary' => $e->getMessage(),
+            ];
             return $this->gateFailure(3, 'Content Model Coverage Agent failed: ' . $e->getMessage(), [
                 'steps' => $steps,
                 'gates' => $gates,
@@ -1447,9 +1492,55 @@ class TeachLearnAgentPipelineService
 
         $totalDurationMs = round((microtime(true) - $startTime) * 1000);
 
+        $gate1Ok = true;
+        $gate2Ok = true;
+        $gate3Ok = true;
+        foreach ($standardsProcessed as $st) {
+            $g = $st['gates'] ?? [];
+            if (($g['gate_1_curriculum'] ?? 'FAILED') !== 'PASSED') {
+                $gate1Ok = false;
+            }
+            if (($g['gate_2_timeline'] ?? 'FAILED') !== 'PASSED') {
+                $gate2Ok = false;
+            }
+            if (($g['gate_3_content_model'] ?? 'FAILED') !== 'PASSED') {
+                $gate3Ok = false;
+            }
+        }
+
+        $aggregatedSteps = [
+            [
+                'step' => 1,
+                'agent_name' => 'Course catalogue reader',
+                'agent_id' => 'agt_34dc52f6dc24',
+                'tool' => 'lms.courses',
+                'status' => $gate1Ok ? 'success' : 'failed',
+                'duration_ms' => 0,
+                'output_summary' => sprintf('Validated %d standard(s), %d subject(s), %d chapter(s).', count($standards), $totalSubjects, $totalChapters),
+            ],
+            [
+                'step' => 2,
+                'agent_name' => 'Activity timeline reader',
+                'agent_id' => 'agt_e39a5505022e',
+                'tool' => 'lms.activities',
+                'status' => $gate2Ok ? 'success' : 'failed',
+                'duration_ms' => 0,
+                'output_summary' => sprintf('Audited %d activities across %d standard(s).', $totalActivities, count($standards)),
+            ],
+            [
+                'step' => 3,
+                'agent_name' => 'Content model coverage agent',
+                'agent_id' => 'agt_a52e39ddbd8b',
+                'tool' => 'teach_learn.content_model_coverage',
+                'status' => $gate3Ok ? 'success' : 'failed',
+                'duration_ms' => (int) $totalDurationMs,
+                'output_summary' => sprintf('Completed 5-stage content sweep across %d standard(s) (%d passed all gates).', count($standards), $standardsPassedAllGates),
+            ],
+        ];
+
         return [
-            'success' => true,
-            'pipeline_status' => 'completed',
+            'success' => $gate1Ok && $gate2Ok && $gate3Ok,
+            'pipeline_status' => ($gate1Ok && $gate2Ok && $gate3Ok) ? 'completed' : 'failed',
             'mode' => 'all_standards_sweep',
             'sub_institute_id' => $subInstituteId,
             'generated_at' => Carbon::now()->toIso8601String(),
@@ -1462,6 +1553,10 @@ class TeachLearnAgentPipelineService
                 'total_activities_found' => $totalActivities,
             ],
             'standards' => $standardsProcessed,
+            'steps' => $aggregatedSteps,
+            'pipeline_execution' => [
+                'steps' => $aggregatedSteps,
+            ],
         ];
     }
 
@@ -1590,6 +1685,7 @@ class TeachLearnAgentPipelineService
             'pipeline_status' => 'failed',
             'failed_at_gate' => $gateNumber,
             'error' => $reason,
+            'steps' => array_values((array) ($extra['steps'] ?? [])),
             'details' => $extra,
         ];
     }

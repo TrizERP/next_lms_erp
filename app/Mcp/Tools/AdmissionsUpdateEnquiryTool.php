@@ -3,6 +3,7 @@
 namespace App\Mcp\Tools;
 
 use App\Mcp\AbstractMcpTool;
+use App\Mcp\ConfirmableMcpToolInterface;
 use App\Services\Mcp\AdmissionMcpService;
 use App\Services\Mcp\McpRequestContext;
 
@@ -12,17 +13,15 @@ use App\Services\Mcp\McpRequestContext;
  * This is the piece that was only ever in the frontend, and without it the admissions
  * conversation could report that four fields were missing and then do nothing about it.
  *
- * It is a write tool but deliberately not a confirmable one. The consequential act in
- * this flow is `admissions.confirm`, which creates a student enrolment and carries its
- * own admin gate and confirmation token. Filling in an enrolment number is data entry:
- * making the user confirm each field would turn a two-turn exchange into six and teach
- * them to click through confirmations without reading, which is how a real confirmation
- * stops meaning anything.
+ * It writes to the enquiry and the registration, so it is confirmable: the first call returns what WOULD change (old value to new
+ * value) and a token and writes nothing; only a second call carrying that token writes, and it writes exactly the values that were
+ * previewed (the stored arguments), not whatever the second call sends. All the checks the old one-step write made (writable fields,
+ * a real enquiry in this school and year, a registration where needed) run in the preview too.
  *
  * `read_only: false` keeps it out of the model planner's catalogue regardless, so it is
  * reachable only from the deterministic admissions route.
  */
-class AdmissionsUpdateEnquiryTool extends AbstractMcpTool
+class AdmissionsUpdateEnquiryTool extends AbstractMcpTool implements ConfirmableMcpToolInterface
 {
     public function __construct(private readonly AdmissionMcpService $service)
     {
@@ -75,15 +74,30 @@ class AdmissionsUpdateEnquiryTool extends AbstractMcpTool
     protected function toolAnnotations(): array
     {
         return [
-            'risk' => 'write',
+            'risk' => 'approval',
             'required_permission' => 'admission.confirm',
+            'requires_confirmation' => true,
         ];
     }
 
     public function execute(array $arguments, McpRequestContext $context): array
     {
+        // Never a write: a direct call is a preview.
+        return $this->preview($arguments, $context);
+    }
+
+    public function preview(array $arguments, McpRequestContext $context): array
+    {
         $this->authorize($context);
 
-        return $this->service->updateEnquiry($context, $arguments);
+        return $this->service->previewUpdateEnquiry($context, $arguments);
+    }
+
+    public function executeConfirmed(array $arguments, McpRequestContext $context, array $confirmation): array
+    {
+        $this->authorize($context);
+
+        // The values that were shown and confirmed, from the stored token, not from this call.
+        return $this->service->updateEnquiry($context, $confirmation['arguments'] ?? $arguments);
     }
 }

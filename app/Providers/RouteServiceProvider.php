@@ -131,6 +131,7 @@ class RouteServiceProvider extends ServiceProvider
         $this->mapAlumniRoutes();
         $this->mapAlumniPortalRoutes();
         $this->mapPublicFeePayRoutes();
+        $this->mapSignupRoutes();
 
         $this->mapOrganizationManagementRoutes();
 
@@ -231,6 +232,26 @@ class RouteServiceProvider extends ServiceProvider
             ->middleware('api')
             ->namespace($this->namespace)
             ->group(base_path('routes/alumni_portal.php'));
+    }
+
+    /**
+     * Self-service institute sign-up for the Next.js frontend (/api/signup/...). See routes/signup.php.
+     *
+     * The frontend relay hides the visitor's address from Laravel, so the real brakes are keyed on the mobile number (the thing an
+     * abuser has to vary to burn SMS credit or guess an OTP); the per-address limit is only a generous flood ceiling.
+     */
+    protected function mapSignupRoutes()
+    {
+        $mobile = fn (Request $r) => preg_replace('/\D+/', '', (string) $r->input('mobile'));
+        RateLimiter::for('signup-start', fn (Request $r) => [Limit::perHour(5)->by('su-start|' . $mobile($r)), Limit::perMinute(60)->by('su-start-ip|' . $r->ip())]);
+        RateLimiter::for('signup-verify', fn (Request $r) => [Limit::perMinute(10)->by('su-verify|' . $mobile($r)), Limit::perMinute(120)->by('su-verify-ip|' . $r->ip())]);
+        RateLimiter::for('signup-resend', fn (Request $r) => [Limit::perHour(5)->by('su-resend|' . $mobile($r)), Limit::perMinute(60)->by('su-resend-ip|' . $r->ip())]);
+        RateLimiter::for('signup-complete', fn (Request $r) => [Limit::perHour(5)->by('su-complete|' . $mobile($r)), Limit::perMinute(30)->by('su-complete-ip|' . $r->ip())]);
+
+        Route::prefix('api')
+            ->middleware('api')
+            ->namespace($this->namespace)
+            ->group(base_path('routes/signup.php'));
     }
 
     /**

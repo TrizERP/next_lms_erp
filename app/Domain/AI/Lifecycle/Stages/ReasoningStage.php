@@ -1556,6 +1556,7 @@ class ReasoningStage implements LifecycleStage
         return match ($state) {
             'collecting' => $this->admissionsCollecting($context, $flow, (int) $enquiryId),
             'ready' => $this->admissionsReady($context, $flow, (int) $enquiryId),
+            'fields_pending' => $this->admissionsFieldsPending($context, $flow, (int) $enquiryId),
             'confirmed' => $this->admissionsConfirmed($context, $flow, (int) $enquiryId),
             'already_confirmed' => $this->admissionsSettled(
                 $context,
@@ -1569,6 +1570,36 @@ class ReasoningStage implements LifecycleStage
             ),
             default => $this->admissionsBlocked($context, $flow),
         };
+    }
+
+    /**
+     * The supplied details are previewed, not written: show each change and wait for the person's yes.
+     *
+     * @param  array<string, mixed>  $flow
+     */
+    private function admissionsFieldsPending(StageContext $context, array $flow, int $enquiryId): StageOutcome
+    {
+        $changes = is_array($flow['data']['changes'] ?? null) ? $flow['data']['changes'] : [];
+
+        $context->setHeadline(sprintf('Admission #%d: please confirm these %d change%s. Nothing has been written yet.', $enquiryId, count($changes), count($changes) === 1 ? '' : 's'));
+
+        $context->addSection($this->compose->records(
+            'Changes to be written',
+            array_map(static fn (array $c) => [
+                'title' => (string) ($c['label'] ?? $c['field'] ?? ''),
+                'lines' => [sprintf('%s -> %s', ($c['from'] ?? null) === null ? '(empty)' : (string) $c['from'], (string) ($c['to'] ?? ''))],
+                'meta' => [],
+            ], array_filter($changes, 'is_array'))
+        ));
+
+        $context->addSection($this->compose->text('Your approval', 'Reply "yes" to write these values, send different values to replace them, or say "cancel" to stop. Nothing is saved until you say yes.'));
+
+        return StageOutcome::pending(
+            sprintf('Admission #%d field changes are waiting for the user to approve them.', $enquiryId),
+            ['enquiry_id' => $enquiryId, 'proposed_fields' => array_column(array_filter($changes, 'is_array'), 'field')],
+            ['table' => 'admission_enquiry', 'ids' => [$enquiryId]],
+            ['api' => 'POST /api/mcp/tools/call  {"tool":"admissions.updateEnquiry"} (preview, then confirm)']
+        );
     }
 
     /**

@@ -145,7 +145,7 @@ class VisualEngineV2
                 continue;
             }
             $id = (string) $s['id'];
-            $items[] = ['id' => $id, 'sentences' => Narration::sentences((string) ($s['narration'] ?? '')), 'scene' => (object) ($s['visual']['params'] ?? [])];
+            $items[] = ['id' => $id, 'narration' => (string) ($s['narration'] ?? ''), 'sentences' => Narration::sentences((string) ($s['narration'] ?? '')), 'scene' => (object) ($s['visual']['params'] ?? [])];
             $titles[$id] = $id;
         }
         if ($items === []) {

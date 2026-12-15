@@ -112,6 +112,13 @@ final class RequirementToTaskWorkflow
 
         return $this->locked($scope, $requirementId, function () use ($scope, $requirementId, $onEvent): array {
             $requirement = $this->requirements->find($scope, $requirementId);
+            // A request killed mid-analysis (server restart, timeout) leaves the requirement 'analysing' for ever; after the
+            // run's own time limit plus a margin nothing can still be working on it, so let it be started again.
+            if ($requirement->status === RequirementStatus::Analysing->value
+                && $requirement->updated_at !== null
+                && $requirement->updated_at->lt(now()->subSeconds($this->policy->runTimeout() + 180))) {
+                $requirement->forceFill(['status' => RequirementStatus::Draft->value])->save();
+            }
             if (! RequirementStatus::from($requirement->status)->canStartAnalysis()) {
                 throw WorkException::conflict("Requirement {$requirement->reference} is {$requirement->status}; continue its run instead of starting a new one.");
             }
@@ -292,7 +299,23 @@ final class RequirementToTaskWorkflow
             'phase' => $phase,
             'questions' => $requirement->status === RequirementStatus::NeedsClarification->value ? array_values((array) $requirement->clarification_questions) : [],
             'tasks' => ['total' => $tasks->count(), 'by_status' => $tasks->countBy('status')->all()],
-            'pending_approvals' => $pending->map(static fn (DevApproval $a) => $a->only(['id', 'subject_type', 'subject_id', 'kind', 'summary']))->all(),
+            'pending_approvals' => $pending->map(static function (DevApproval $a): array {
+                $row = $a->only(['id', 'subject_type', 'subject_id', 'kind', 'summary']);
+                // The change itself, so the approver decides on the actual code and not on a one-line summary.
+                $details = (array) ($a->details ?? []);
+                $diff = '';
+                foreach ((array) ($details['diffs'] ?? []) as $path => $text) {
+                    $diff .= (string) $text . "\n";
+                }
+                if ($diff === '' && is_string($details['diff'] ?? null)) {
+                    $diff = $details['diff'];
+                }
+                if ($diff !== '') {
+                    $row['diff'] = mb_substr($diff, 0, 30000);
+                }
+
+                return $row;
+            })->all(),
             'startable' => $startable,
             'stuck' => $stuck,
         ];

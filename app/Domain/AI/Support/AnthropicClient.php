@@ -2,9 +2,11 @@
 
 namespace App\Domain\AI\Support;
 
+use App\Domain\AI\Configuration\ModelRegistry;
 use App\Domain\AI\Configuration\ProviderCatalog;
 use App\Domain\AI\Configuration\ResolvedAiConfiguration;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Http\Client\RequestException;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
 use Throwable;
@@ -14,17 +16,25 @@ use Throwable;
  *
  * Implements ModelClient and SupportsVisionAnalysis.
  * Separates system messages into the top-level 'system' parameter required by Anthropic,
- * and formats image attachments into base64 content blocks.
+ * formats image attachments into base64 content blocks, caps max_tokens to the target model's
+ * output ceiling, retries transient 5xx/529 overload responses, and raises AiProviderException
+ * so FallbackChainModelClient and ProviderGovernor react accurately.
  */
 class AnthropicClient implements ModelClient, SupportsVisionAnalysis
 {
-    private const DEFAULT_MODEL = 'claude-3-5-sonnet-20241022';
+    use RemembersSwallowedFailure;
 
-    private const DEFAULT_MAX_TOKENS = 4096;
+    private const DEFAULT_MODEL = 'claude-sonnet-4-20250514';
 
-    private const DEFAULT_TIMEOUT = 60;
+    private const DEFAULT_MAX_TOKENS = 8192;
+
+    private const DEFAULT_TIMEOUT = 120;
 
     private const API_VERSION = '2023-06-01';
+
+    private const RETRY_STATUSES = [500, 502, 503, 504, 529];
+
+    private const MAX_ATTEMPTS = 3;
 
     private int|string|null $subInstituteId = null;
 
@@ -71,11 +81,12 @@ class AnthropicClient implements ModelClient, SupportsVisionAnalysis
         ?int $timeout = null,
     ): ?string {
         $key = $this->requireKey();
+        $resolvedModel = $model ?? $this->defaultModel();
         $formatted = $this->formatMessages($messages, $expectJson);
 
         $body = [
-            'model' => $model ?? $this->defaultModel(),
-            'max_tokens' => $maxTokens ?? self::DEFAULT_MAX_TOKENS,
+            'model' => $resolvedModel,
+            'max_tokens' => $this->capMaxTokens($resolvedModel, $maxTokens),
             'messages' => $formatted['messages'],
         ];
 
@@ -87,19 +98,7 @@ class AnthropicClient implements ModelClient, SupportsVisionAnalysis
             $body['temperature'] = min(1.0, max(0.0, $temperature));
         }
 
-        $response = Http::withHeaders($this->headers($key))
-            ->timeout($timeout ?? self::DEFAULT_TIMEOUT)
-            ->post($this->endpoint(), $body);
-
-        if (! $response->successful()) {
-            throw new RuntimeException(sprintf(
-                'Anthropic API returned %d: %s',
-                $response->status(),
-                mb_substr($response->body(), 0, 300)
-            ));
-        }
-
-        return $this->extractText($response->json());
+        return $this->extractText($this->postMessages($key, $body, $timeout));
     }
 
     public function stream(
@@ -126,6 +125,8 @@ class AnthropicClient implements ModelClient, SupportsVisionAnalysis
         ?float $temperature = null,
         ?int $timeout = null,
     ): ?array {
+        $this->forgetFailure();
+
         try {
             $text = $this->chat($messages, $model, $maxTokens, $temperature, expectJson: true, timeout: $timeout);
 
@@ -133,15 +134,10 @@ class AnthropicClient implements ModelClient, SupportsVisionAnalysis
                 return null;
             }
 
-            // Extract JSON from possible markdown fences: ```json ... ```
-            if (preg_match('/```(?:json)?\s*([\s\S]*?)\s*```/', $text, $matches)) {
-                $text = $matches[1];
-            }
+            return $this->decodeJson($text);
+        } catch (Throwable $e) {
+            $this->rememberFailure($e);
 
-            $decoded = json_decode(trim($text), true);
-
-            return is_array($decoded) ? $decoded : null;
-        } catch (Throwable) {
             return null;
         }
     }
@@ -155,6 +151,7 @@ class AnthropicClient implements ModelClient, SupportsVisionAnalysis
         ?int $timeout = null,
     ): ?string {
         $key = $this->requireKey();
+        $resolvedModel = $model ?? $this->defaultModel();
         $formatted = $this->formatMessages($messages, false);
 
         // Append images to the last user message
@@ -164,7 +161,8 @@ class AnthropicClient implements ModelClient, SupportsVisionAnalysis
             $data = $img['data'] ?? '';
             if (is_string($data) && $data !== '') {
                 // If data is base64 encoded already or raw bytes
-                $base64 = base64_encode(base64_decode($data, true) !== false ? base64_decode($data) : $data);
+                $decoded = base64_decode($data, true);
+                $base64 = base64_encode($decoded !== false ? $decoded : $data);
                 $imageBlocks[] = [
                     'type' => 'image',
                     'source' => [
@@ -189,8 +187,8 @@ class AnthropicClient implements ModelClient, SupportsVisionAnalysis
         }
 
         $body = [
-            'model' => $model ?? $this->defaultModel(),
-            'max_tokens' => $maxTokens ?? self::DEFAULT_MAX_TOKENS,
+            'model' => $resolvedModel,
+            'max_tokens' => $this->capMaxTokens($resolvedModel, $maxTokens),
             'messages' => $anthropicMessages,
         ];
 
@@ -198,19 +196,11 @@ class AnthropicClient implements ModelClient, SupportsVisionAnalysis
             $body['system'] = $formatted['system'];
         }
 
-        $response = Http::withHeaders($this->headers($key))
-            ->timeout($timeout ?? self::DEFAULT_TIMEOUT)
-            ->post($this->endpoint(), $body);
-
-        if (! $response->successful()) {
-            throw new RuntimeException(sprintf(
-                'Anthropic Vision API returned %d: %s',
-                $response->status(),
-                mb_substr($response->body(), 0, 300)
-            ));
+        if ($temperature !== null) {
+            $body['temperature'] = min(1.0, max(0.0, $temperature));
         }
 
-        return $this->extractText($response->json());
+        return $this->extractText($this->postMessages($key, $body, $timeout));
     }
 
     public function analyzeImage(
@@ -221,11 +211,11 @@ class AnthropicClient implements ModelClient, SupportsVisionAnalysis
         ?int $timeout = null,
     ): ?string {
         $key = $this->requireKey();
-        $base64 = base64_encode($imageBytes);
+        $resolvedModel = $model ?? $this->defaultModel();
 
         $body = [
-            'model' => $model ?? $this->defaultModel(),
-            'max_tokens' => self::DEFAULT_MAX_TOKENS,
+            'model' => $resolvedModel,
+            'max_tokens' => $this->capMaxTokens($resolvedModel, null),
             'messages' => [
                 [
                     'role' => 'user',
@@ -235,7 +225,7 @@ class AnthropicClient implements ModelClient, SupportsVisionAnalysis
                             'source' => [
                                 'type' => 'base64',
                                 'media_type' => $mimeType,
-                                'data' => $base64,
+                                'data' => base64_encode($imageBytes),
                             ],
                         ],
                         [
@@ -247,19 +237,7 @@ class AnthropicClient implements ModelClient, SupportsVisionAnalysis
             ],
         ];
 
-        $response = Http::withHeaders($this->headers($key))
-            ->timeout($timeout ?? self::DEFAULT_TIMEOUT)
-            ->post($this->endpoint(), $body);
-
-        if (! $response->successful()) {
-            throw new RuntimeException(sprintf(
-                'Anthropic Vision API returned %d: %s',
-                $response->status(),
-                mb_substr($response->body(), 0, 300)
-            ));
-        }
-
-        return $this->extractText($response->json());
+        return $this->extractText($this->postMessages($key, $body, $timeout));
     }
 
     // ---------------------------------------------------------------------
@@ -291,7 +269,7 @@ class AnthropicClient implements ModelClient, SupportsVisionAnalysis
         $chatMessages = [];
 
         if ($expectJson) {
-            $systemParts[] = 'You must respond strictly with valid JSON. Do not include markdown formatting or commentary outside the JSON object.';
+            $systemParts[] = 'You must respond strictly with valid JSON. Do not include markdown formatting, code fences, or commentary outside the JSON.';
         }
 
         foreach ($messages as $m) {
@@ -329,10 +307,138 @@ class AnthropicClient implements ModelClient, SupportsVisionAnalysis
         ];
     }
 
+    private function postMessages(string $apiKey, array $body, ?int $timeout): ?array
+    {
+        $timeoutSeconds = $timeout ?? (int) config('ai.provider.anthropic.timeout', self::DEFAULT_TIMEOUT);
+
+        $response = Http::withHeaders($this->headers($apiKey))
+            ->timeout($timeoutSeconds)
+            ->retry(self::MAX_ATTEMPTS, self::backoff(...), function ($exception): bool {
+                $status = $exception instanceof RequestException && $exception->response !== null
+                    ? $exception->response->status()
+                    : null;
+
+                return in_array($status, self::RETRY_STATUSES, true);
+            }, throw: false)
+            ->post($this->endpoint(), $body);
+
+        if (! $response->successful()) {
+            throw $this->failure($response);
+        }
+
+        return $response->json();
+    }
+
+    private static function backoff(int $attempt): int
+    {
+        $base = (int) (700 * (2.5 ** ($attempt - 1)));
+
+        return $base + random_int(0, (int) ($base * 0.25));
+    }
+
+    private function failure(Response $response): AiProviderException
+    {
+        $status = $response->status();
+        $detail = trim(mb_substr($response->body(), 0, 300));
+        [$retryAfter, $quotaMetric, $providerStatus] = AiProviderException::metadataFrom($response);
+
+        $explanation = match (true) {
+            in_array($status, self::RETRY_STATUSES, true) => 'Anthropic Claude is busy and did not answer after several attempts. Nothing is wrong with the request or configuration — try again in a moment.',
+            $status === 429 => 'Anthropic Claude rate limit or usage quota has been reached for this key. Wait before trying again or check your Anthropic plan.',
+            in_array($status, [401, 403], true) => 'Anthropic rejected the configured API key. An administrator can fix it in AI & Intelligence → AI Providers.',
+            $status === 404 => 'Anthropic does not recognise the configured model. Choose a current Claude model in AI & Intelligence → AI Providers.',
+            default => sprintf('Anthropic API returned %d', $status),
+        };
+
+        $message = $detail !== '' && ! str_contains($explanation, (string) $status)
+            ? sprintf('%s (HTTP %d: %s)', $explanation, $status, $detail)
+            : ($detail !== '' ? sprintf('%s: %s', $explanation, $detail) : $explanation);
+
+        return new AiProviderException($message, $status, $retryAfter, $quotaMetric, $providerStatus);
+    }
+
+    private function capMaxTokens(string $model, ?int $requested): int
+    {
+        $ceiling = $this->modelCeiling($model);
+        $base = $requested !== null && $requested > 0
+            ? $requested
+            : ($this->configuration?->maxOutputTokens
+                ?? ((int) config('ai.provider.anthropic.max_output_tokens', self::DEFAULT_MAX_TOKENS) ?: self::DEFAULT_MAX_TOKENS));
+
+        return max(1, min($base, $ceiling));
+    }
+
+    private function modelCeiling(string $model): int
+    {
+        $registered = app(ModelRegistry::class)->find('anthropic', $model);
+        if (is_array($registered) && ! empty($registered['max_output_tokens'])) {
+            return (int) $registered['max_output_tokens'];
+        }
+
+        $lower = strtolower($model);
+        if (str_contains($lower, 'claude-3-opus') || str_contains($lower, 'claude-3-haiku') || str_contains($lower, 'claude-3-sonnet')) {
+            return 4096;
+        }
+        if (str_contains($lower, '3-5')) {
+            return 8192;
+        }
+        if (str_contains($lower, 'opus-4')) {
+            return 32000;
+        }
+        if (str_contains($lower, '3-7') || str_contains($lower, 'sonnet-4') || str_contains($lower, 'haiku-4') || str_contains($lower, 'claude-4')) {
+            return 64000;
+        }
+
+        return self::DEFAULT_MAX_TOKENS;
+    }
+
+    private function decodeJson(string $text): ?array
+    {
+        $trimmed = trim($text);
+        $decoded = json_decode($trimmed, true);
+        if (is_array($decoded)) {
+            return $decoded;
+        }
+
+        if (preg_match('/```(?:json)?\s*([\s\S]*?)\s*```/', $trimmed, $matches)) {
+            $decoded = json_decode(trim($matches[1]), true);
+            if (is_array($decoded)) {
+                return $decoded;
+            }
+        }
+
+        $objPos = strpos($trimmed, '{');
+        $arrPos = strpos($trimmed, '[');
+        $start = match (true) {
+            $objPos !== false && $arrPos !== false => min($objPos, $arrPos),
+            $objPos !== false => $objPos,
+            $arrPos !== false => $arrPos,
+            default => false,
+        };
+        if ($start === false) {
+            return null;
+        }
+
+        $close = $trimmed[$start] === '{' ? '}' : ']';
+        $end = strrpos($trimmed, $close);
+        if ($end !== false && $end > $start) {
+            $decoded = json_decode(substr($trimmed, $start, $end - $start + 1), true);
+
+            return is_array($decoded) ? $decoded : null;
+        }
+
+        return null;
+    }
+
     private function extractText(?array $data): ?string
     {
         if ($data === null) {
             return null;
+        }
+
+        $usage = $data['usage'] ?? null;
+        if (is_array($usage) && isset($usage['input_tokens'])) {
+            \App\Domain\AI\Orchestration\OrchestrationUsageContext::reportTokens((int) $usage['input_tokens'], (int) ($usage['output_tokens'] ?? 0));
         }
 
         $text = '';
@@ -350,7 +456,7 @@ class AnthropicClient implements ModelClient, SupportsVisionAnalysis
         $key = $this->resolveApiKey();
 
         if ($key === null || $key === '') {
-            throw new RuntimeException('No API key configured for Anthropic Claude.');
+            throw new RuntimeException('No usable AI API key is configured for Anthropic Claude.');
         }
 
         return $key;
@@ -362,25 +468,14 @@ class AnthropicClient implements ModelClient, SupportsVisionAnalysis
             return $this->configuration->apiKey;
         }
 
-        // Database lookup for an active Anthropic key
-        $query = DB::table('ai_api_keys')
-            ->whereIn('api_type', ['anthropic', 'ANTHROPIC_API_KEY'])
-            ->where('status', 1)
-            ->where(function ($q) {
-                $q->whereNull('sub_institute_id');
-                if ($this->subInstituteId !== null) {
-                    $q->orWhere('sub_institute_id', $this->subInstituteId);
-                }
-            })
-            ->orderByRaw('sub_institute_id IS NULL ASC')
-            ->orderByDesc('id');
-
-        $key = \App\Support\KeyVault::reveal($query->value('api_key'));
-
-        if (is_string($key) && trim($key) !== '' && trim($key) !== '-') {
-            return trim($key);
+        $resolver = app(ProviderKeyResolver::class);
+        foreach (array_unique([$this->providers->apiType('anthropic'), 'anthropic', 'ANTHROPIC_API_KEY']) as $type) {
+            $found = $resolver->resolve($type, $this->subInstituteId, $this->providers->envKey('anthropic'));
+            if ($found !== null && trim((string) ($found['api_key'] ?? '')) !== '') {
+                return trim((string) $found['api_key']);
+            }
         }
 
-        return $this->providers->envKey('anthropic');
+        return null;
     }
 }

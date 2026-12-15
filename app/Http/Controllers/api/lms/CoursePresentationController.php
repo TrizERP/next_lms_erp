@@ -656,7 +656,7 @@ class CoursePresentationController extends Controller
         $methodFit = (new MethodSuitability())->evaluate($registry->semanticRow($chapter, $raw));
         $runs = app(GenerationRun::class);
         $context = [
-            'model_available' => app(ModelAvailability::class)->availableFor($format),
+            'model_available' => app(ModelAvailability::class)->availableFor($format, (int) ($chapter['sub_institute_id'] ?? 0) ?: null),
             'concept_count' => count((array) $raw['concepts']),
             // The reusable story template as Template Management holds it for this school (or the built-in default).
             'story_template' => \App\Services\StudyDeck\Story\StoryTemplate::resolve((int) $chapter['sub_institute_id']),

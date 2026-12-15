@@ -6,6 +6,7 @@ use App\Domain\AI\Agents\AgentContext;
 use App\Domain\AI\DevPilot\Approval\ArtifactHash;
 use App\Domain\AI\DevPilot\Sandbox\SandboxViolation;
 use App\Domain\AI\DevPilot\Sandbox\SandboxWorkspace;
+use RuntimeException;
 
 
 /**
@@ -33,47 +34,47 @@ final class CodeDevelopmentAgent extends AbstractDevAgent
                 $paths = array_map('strval', (array) ($step['files'] ?? []));
                 $current = '';
                 foreach ($paths as $p) {
-                    if ($workspace->exists($p)) {
-                        $current .= "\n=== current {$p} ===\n" . mb_substr($workspace->read($p), 0, 8000) . "\n";
+                    // Show the WHOLE current file (a step already proposed for it wins): a cut-off copy made the model rewrite a cut-off file.
+                    $text = $proposed[$p] ?? ($workspace->exists($p) ? $workspace->read($p) : null);
+                    if ($text !== null) {
+                        $current .= "\n=== current {$p} ===\n" . mb_substr($text, 0, 60000) . "\n";
                     }
                 }
-                $answer = $this->ask(
-                    $context,
-                    "You write code for one step of a plan. Reply with JSON only: {\"files\":[{\"path\":string,\"content\":string}]}. "
-                    . 'Give the COMPLETE new content of each file. Only these paths may appear: ' . implode(', ', $paths) . '. '
-                    . 'Never include credentials, tokens or keys.',
-                    "Requirement:\n{$requirement}\n\nStep: " . ($step['title'] ?? '') . "\n{$current}",
-                    6000
-                );
-                $proposed += $this->proposedFiles($workspace, $answer, $paths);
+                $problem = '';
+                for ($try = 1; $try <= 3; $try++) {
+                    $answer = $this->ask(
+                        $context,
+                        'You write code for one step of a plan. Reply with JSON only: {"files":[{"path":string,"edits":[{"find":string,"replace":string}]}]}. '
+                        . 'For a file that already exists give EDITS, never the whole file: each "find" is an exact, unique piece of the current file copied character for character '
+                        . '(one to three whole lines is enough, keep the indentation) and "replace" is what it becomes. To add code, "find" the line to insert after and repeat it at the start of "replace". '
+                        . 'Only for a file that does not exist yet give {"path":string,"content":string} with its complete content. '
+                        . 'Only these paths may appear: ' . implode(', ', $paths) . '. Never include credentials, tokens or keys.',
+                        "Requirement:\n{$requirement}\n\nStep: " . ($step['title'] ?? '') . "\n{$current}"
+                            . ($problem !== '' ? "\n\nYour previous answer was refused: {$problem}\nAnswer again with a different, exact, unique \"find\"." : ''),
+                        8000
+                    );
+                    try {
+                        $proposed = array_replace($proposed, $this->applyEdits($workspace, $proposed, $answer, $paths));
+                        $problem = '';
+                        break;
+                    } catch (RuntimeException $e) {
+                        $problem = $e->getMessage();
+                        if ($try === 3) {
+                            throw $e;
+                        }
+                    }
+                }
             }
 
             return $proposed;
         });
 
-        $written = $this->apply($workspace, $files);
+        $written = $this->applyProposed($workspace, $files);
 
         return [
             'summary' => sprintf('%d file(s) written: %s.', count($written), implode(', ', array_column($written, 'path'))),
             'files_written' => array_column($written, 'path'),
             'sensitive_files' => array_column(array_filter($written, static fn ($w) => $w['sensitive']), 'path'),
         ];
-    }
-
-    /** @param array<string, string> $files @return array<int, array{path: string, bytes: int, sensitive: bool}> */
-    private function apply(SandboxWorkspace $workspace, array $files): array
-    {
-        $sensitive = $workspace->sensitiveSubset($files);
-        $proof = null;
-        if ($sensitive !== []) {
-            $proof = $workspace->gate()->require(
-                'file_change',
-                ArtifactHash::fileChange($sensitive),
-                sprintf('Change %d sensitive file(s): %s', count($sensitive), implode(', ', array_keys($sensitive))),
-                ['files' => array_map(static fn (string $c) => mb_substr($c, 0, 6000), $sensitive)]
-            );
-        }
-
-        return $workspace->applyFiles($files, $proof);
     }
 }

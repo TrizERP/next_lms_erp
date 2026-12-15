@@ -25,6 +25,8 @@ use Throwable;
  */
 class OpenRouterClient implements ModelClient
 {
+    use RemembersSwallowedFailure;
+
     private const ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
 
     private const DEFAULT_MAX_TOKENS = 1466;
@@ -117,6 +119,11 @@ class OpenRouterClient implements ModelClient
             ));
         }
 
+        $usage = $response->json('usage');
+        if (is_array($usage) && isset($usage['prompt_tokens'])) {
+            \App\Domain\AI\Orchestration\OrchestrationUsageContext::reportTokens((int) $usage['prompt_tokens'], (int) ($usage['completion_tokens'] ?? 0));
+        }
+
         return $response->json('choices.0.message.content');
     }
 
@@ -152,6 +159,12 @@ class OpenRouterClient implements ModelClient
         if ($key === null) {
             throw new RuntimeException('No usable AI API key is configured.');
         }
+
+        $emitted = false;
+        $onDelta = function (string $delta) use ($onDelta, &$emitted): void {
+            $emitted = true;
+            $onDelta($delta);
+        };
 
         try {
             $response = Http::withHeaders([
@@ -213,7 +226,12 @@ class OpenRouterClient implements ModelClient
             return $full;
         } catch (RuntimeException $exception) {
             throw $exception;
-        } catch (Throwable) {
+        } catch (Throwable $exception) {
+            // Text already reached the caller: asking again would show it twice. Report the failure instead.
+            if ($emitted) {
+                throw new RuntimeException('The stream broke after part of the answer was sent: ' . $exception->getMessage(), 0, $exception);
+            }
+
             $text = $this->chat($messages, $model, $maxTokens, $temperature);
 
             if (is_string($text) && $text !== '') {
@@ -226,6 +244,8 @@ class OpenRouterClient implements ModelClient
 
     public function json(array $messages, ?string $model = null, int $maxTokens = 900, float $temperature = 0.0): ?array
     {
+        $this->forgetFailure();
+
         try {
             $content = $this->chat(
                 $messages,
@@ -237,6 +257,7 @@ class OpenRouterClient implements ModelClient
             );
         } catch (Throwable $exception) {
             report($exception);
+            $this->rememberFailure($exception);
 
             return null;
         }

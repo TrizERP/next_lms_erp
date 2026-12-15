@@ -204,6 +204,7 @@ class ActionStage implements LifecycleStage
                     . 'enrolment is created only after they say yes.',
                 'collecting' => 'The admission is still missing required fields, so nothing has '
                     . 'been written.',
+                'fields_pending' => 'The supplied details were shown to the person and are waiting for their yes; nothing has been written.',
                 'cancelled' => 'The user stopped the flow, so no record was created.',
                 'already_confirmed' => 'The enrolment already existed; this turn created nothing.',
                 default => 'The admission flow stopped before anything could be written.',

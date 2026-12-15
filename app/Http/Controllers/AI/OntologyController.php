@@ -31,6 +31,37 @@ class OntologyController extends AiController
     ) {
     }
 
+    /**
+     * Entities whose records are administrators' business: staff, and everything in the fee ledger. A teacher may walk students, classes,
+     * subjects and assessments; reading what a colleague is paid or what a family owes is not part of that.
+     */
+    private const ADMIN_ONLY_ENTITIES = ['employee', 'fee_student', 'fee_record', 'fee_payment', 'fee_policy'];
+
+    /** The ontology and graph are staff tools. A student or parent session gets nothing from them. */
+    protected function scope(Request $request): \App\Services\Mcp\McpRequestContext
+    {
+        $scope = parent::scope($request);
+
+        if ($scope->isStudent) {
+            throw new \Illuminate\Auth\Access\AuthorizationException('The knowledge graph is not available to this account.');
+        }
+
+        return $scope;
+    }
+
+    private function mayReadSensitive(\App\Services\Mcp\McpRequestContext $scope): bool
+    {
+        return app(\App\Services\Mcp\AdministratorCheck::class)->isAdministrator($scope);
+    }
+
+    /** @param  array<int, mixed>  $entityKeys */
+    private function refuseSensitive(\App\Services\Mcp\McpRequestContext $scope, array $entityKeys): void
+    {
+        if (! $this->mayReadSensitive($scope) && array_intersect(array_map('strval', $entityKeys), self::ADMIN_ONLY_ENTITIES) !== []) {
+            throw new \Illuminate\Auth\Access\AuthorizationException('That part of the knowledge graph is for administrators.');
+        }
+    }
+
     public function entities(Request $request)
     {
         try {
@@ -86,6 +117,8 @@ class OntologyController extends AiController
                 'search' => 'nullable|string|max:200',
                 'limit' => 'nullable|integer|min:1|max:200',
             ]);
+
+            $this->refuseSensitive($scope, [$validated['entity']]);
 
             return $this->success('Entities resolved.', [
                 'entity' => $validated['entity'],
@@ -143,9 +176,26 @@ class OntologyController extends AiController
                 'prefer_graph' => 'nullable|boolean',
             ]);
 
-            $spec = TraversalSpec::fromArray($validated);
+            $this->refuseSensitive($scope, array_merge([$validated['entity']], (array) ($validated['path'] ?? [])));
 
-            return $this->success('Graph traversal complete.', $this->graph->traverse($spec, $scope));
+            $spec = TraversalSpec::fromArray($validated);
+            $result = $this->graph->traverse($spec, $scope);
+
+            // A walk with no named path can still reach a restricted entity from a permitted one; those nodes, and the edges to them, are dropped.
+            if (! $this->mayReadSensitive($scope)) {
+                $blocked = [];
+                $result['nodes'] = array_values(array_filter((array) ($result['nodes'] ?? []), function ($node) use (&$blocked) {
+                    $restricted = in_array((string) ($node['entity'] ?? ''), self::ADMIN_ONLY_ENTITIES, true);
+                    if ($restricted) {
+                        $blocked[(string) ($node['entity'] ?? '') . ':' . (string) ($node['id'] ?? 'null')] = true;
+                    }
+
+                    return ! $restricted;
+                }));
+                $result['edges'] = array_values(array_filter((array) ($result['edges'] ?? []), fn ($edge) => ! isset($blocked[(string) ($edge['from'] ?? '')]) && ! isset($blocked[(string) ($edge['to'] ?? '')])));
+            }
+
+            return $this->success('Graph traversal complete.', $result);
         } catch (InvalidArgumentException $exception) {
             // A bad traversal request is the caller's error, and the message is safe.
             return $this->failure($exception->getMessage(), 422);

@@ -172,9 +172,19 @@ class GenerationService
 
         // The module's providers in the order its administrator ranked them. If the first fails or
         // its quota is spent the next answers; `lastUsed()` says which one did.
-        $client = $this->clients->for($module, $scope->selectedInstituteId, $template->moduleKey);
+        $pinNote = null;
+        $client = $this->clientFor($module, $scope, $template, $configuration, $pinNote);
 
         $requestId = $this->recordRequest($request, $template, $rendered, $scope, 'running', null, $configuration);
+
+        if ($pinNote !== null) {
+            $this->audit->record(AiAuditLogger::GENERATION_REQUESTED, $scope, [
+                'actor_type' => 'system',
+                'related_type' => 'ai_generation_requests',
+                'related_id' => $requestId,
+                'message' => $pinNote,
+            ]);
+        }
 
         $this->audit->record(AiAuditLogger::GENERATION_REQUESTED, $scope, [
             'actor_type' => 'system',
@@ -228,7 +238,7 @@ class GenerationService
             // Same rule as the request row: the provider that was actually called, which is
             // the template's when it pins one and the resolved configuration's otherwise.
             // A literal 'openrouter' here labelled every Gemini call as OpenRouter.
-            $template->provider ?? $configuration->provider,
+            $configuration->provider,
             $model,
             $latencyMs,
             $scope
@@ -252,7 +262,7 @@ class GenerationService
             structured: $validation['data'],
             requestId: $requestId,
             outputId: $outputId,
-            provider: $template->provider ?? $configuration->provider,
+            provider: $configuration->provider,
             model: $model,
             schemaValid: $validation['valid'],
             schemaErrors: $validation['errors'],
@@ -353,7 +363,19 @@ class GenerationService
             $template->moduleKey,
         );
 
+        $pinNote = null;
+        $pinnedClient = $this->clientFor(self::IMAGE_MODULE, $scope, $template, $configuration, $pinNote);
+
         $requestId = $this->recordRequest($request, $template, $rendered, $scope, 'running', null, $configuration);
+
+        if ($pinNote !== null) {
+            $this->audit->record(AiAuditLogger::GENERATION_REQUESTED, $scope, [
+                'actor_type' => 'system',
+                'related_type' => 'ai_generation_requests',
+                'related_id' => $requestId,
+                'message' => $pinNote,
+            ]);
+        }
 
         $this->audit->record(AiAuditLogger::GENERATION_REQUESTED, $scope, [
             'actor_type' => 'system',
@@ -389,10 +411,18 @@ class GenerationService
 
         try {
             // The module's providers in order; only those that can generate images are tried.
-            $client = $this->clients->for(self::IMAGE_MODULE, $scope->selectedInstituteId, $template->moduleKey);
+            $client = $pinnedClient;
 
             $prompt = trim(($rendered['system'] ?? '') . "\n\n" . $rendered['user']);
             $image = $client->generateImage($prompt, $model);
+
+            // A fallback provider may have answered: record what really ran, as the text path does.
+            $used = $client->lastUsed();
+            if ($used !== null && ($used->provider !== $configuration->provider || $used->model !== $configuration->model)) {
+                $configuration = $used;
+                $model = $used->model ?? $model;
+                $this->recordActualProvider($requestId, $used->provider, $model);
+            }
 
             $path = sprintf(
                 'ai-generated/%s/%s.%s',
@@ -423,7 +453,7 @@ class GenerationService
             $caption,
             ['valid' => true, 'errors' => [], 'data' => null],
             $outputSafety,
-            $template->provider ?? $configuration->provider,
+            $configuration->provider,
             $model,
             $latencyMs,
             $scope,
@@ -445,7 +475,7 @@ class GenerationService
             structured: $structured,
             requestId: $requestId,
             outputId: $outputId,
-            provider: $template->provider ?? $configuration->provider,
+            provider: $configuration->provider,
             model: $model,
             schemaValid: true,
             schemaErrors: [],
@@ -585,8 +615,8 @@ class GenerationService
             // variable that only existed further down `generate()`, so every refusal of a
             // template with no pinned provider raised "Undefined variable $configuration"
             // and the workspace Create tab answered 500 instead of saying why it refused.
-            'provider' => $template?->provider
-                ?? $configuration?->provider
+            // A template's own `provider` column is NOT honoured by the call (the module's ranked clients answer), so it is not what is recorded.
+            'provider' => $configuration?->provider
                 ?? $this->clients->configurationFor(self::MODULE, $scope->selectedInstituteId)->provider,
             'model' => $request->modelOverride ?? $template?->model ?? $this->client->defaultModel(),
             'subject_entity_key' => $request->subjectEntityKey,
@@ -603,6 +633,43 @@ class GenerationService
             'created_at' => now(),
             'updated_at' => now(),
         ]);
+    }
+
+    /**
+     * The client for this call.
+     *
+     * A template with no pinned provider uses the module's ranked chain. A template that pins a provider has that provider tried FIRST,
+     * with the module's own chain behind it as the explicit fallback (some seeded templates still name a provider the school no longer
+     * has, and refusing them outright would take them down). If the pinned provider has no usable key here, `$pinNote` says so and the
+     * chain answers. Either way the rows record the provider that REALLY answered (see recordActualProvider), never the pin by assumption.
+     */
+    private function clientFor(string $module, $scope, $template, &$configuration, ?string &$pinNote): \App\Domain\AI\Support\FallbackChainModelClient
+    {
+        $pin = $template->provider !== null ? strtolower(trim((string) $template->provider)) : '';
+
+        if ($pin === '') {
+            return $this->clients->for($module, $scope->selectedInstituteId, $template->moduleKey);
+        }
+
+        $chain = $this->clients->chainFor($module, $scope->selectedInstituteId, $template->moduleKey);
+        $pinned = null;
+        foreach ($chain as $candidate) {
+            if (strtolower((string) $candidate->provider) === $pin && $candidate->hasKey()) {
+                $pinned = $candidate;
+                break;
+            }
+        }
+
+        if ($pinned === null) {
+            $pinNote = sprintf('Template %s pins provider "%s", which is not set up with a key for this module; the module\'s own providers answer instead.', $template->key, $template->provider);
+
+            return $this->clients->for($module, $scope->selectedInstituteId, $template->moduleKey);
+        }
+
+        $configuration = $pinned;
+        $rest = array_values(array_filter($chain, fn ($c) => $c !== $pinned));
+
+        return $this->clients->forConfigurations($module, array_merge([$pinned], $rest), $scope->selectedInstituteId);
     }
 
     /** The provider and model that actually answered, when a fallback did. */

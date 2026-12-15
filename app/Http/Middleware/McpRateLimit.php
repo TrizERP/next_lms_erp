@@ -23,6 +23,7 @@ class McpRateLimit
 
         if ($this->rateLimiter->tooManyAttempts($key, $maxAttempts)) {
             $retryAfter = $this->rateLimiter->availableIn($key);
+            $this->audit($request, 'Too many requests.');
 
             return response()->json([
                 'success' => false,
@@ -42,6 +43,8 @@ class McpRateLimit
             $schoolDay = 'mcp:school:' . $schoolId . ':d';
             if ($this->rateLimiter->tooManyAttempts($schoolMinute, (int) config('mcp.rate_limit.school_per_minute', 600))
                 || $this->rateLimiter->tooManyAttempts($schoolDay, (int) config('mcp.rate_limit.school_per_day', 20000))) {
+                $this->audit($request, 'School usage limit reached.');
+
                 return response()->json(['success' => false, 'message' => 'This school has reached its AI usage limit. Try again later.', 'data' => null, 'errors' => null], 429);
             }
             $this->rateLimiter->hit($schoolMinute, 60);
@@ -55,6 +58,15 @@ class McpRateLimit
         $response->headers->set('X-RateLimit-Remaining', (string) max(0, $maxAttempts - $this->rateLimiter->attempts($key)));
 
         return $response;
+    }
+
+    private function audit(Request $request, string $reason): void
+    {
+        try {
+            app(\App\Services\Mcp\McpAuditService::class)->logRejection($request, 429, $reason);
+        } catch (\Throwable) {
+            // A rejection is still a rejection if the audit trail cannot be written.
+        }
     }
 
     private function resolveKey(Request $request): string

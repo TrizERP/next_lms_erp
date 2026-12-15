@@ -78,6 +78,97 @@ abstract class AbstractMcpTool extends Tool implements McpToolInterface
     }
 
     /**
+     * This tool's own contract version (semver). Bump it when the input schema or the result shape changes in a way
+     * a client could notice; the registry publishes it, and a client pins or checks it. Independent per tool — it is
+     * not the server version.
+     */
+    public function version(): string
+    {
+        return '1.0.0';
+    }
+
+    /**
+     * What the tool can do, as a short list a client can filter on: `read` or `write`, `confirm` when a write needs a
+     * confirmation, and `module:<name>` from the tool's name. A tool may add its own (for example `external:github`).
+     *
+     * @return array<int, string>
+     */
+    public function capabilities(): array
+    {
+        $capabilities = [$this->isReadOnly() ? 'read' : 'write'];
+
+        if ($this instanceof ConfirmableMcpToolInterface) {
+            $capabilities[] = 'confirm';
+        }
+
+        $capabilities[] = 'module:'.strtok($this->name(), '.');
+
+        return $capabilities;
+    }
+
+    /**
+     * Whose data the tool reaches. `institute`: only the caller's selected institute, taken from the verified token
+     * (a tool never accepts an institute as an argument). `platform`: not institute data at all — an external system
+     * the platform itself owns, such as GitHub — so the tool carries its own allow-list instead.
+     */
+    public function tenantScope(): string
+    {
+        return 'institute';
+    }
+
+    /** The longest this tool may run, in seconds. A per-tool override in config wins. */
+    public function timeoutSeconds(): int
+    {
+        // Serialising a tool must not need a booted application (the schema unit tests build tools without one).
+        if (! \Illuminate\Container\Container::getInstance()->bound('config')) {
+            return 60;
+        }
+
+        $overrides = (array) config('mcp.execution.tool_timeouts', []);
+
+        return (int) ($overrides[$this->name()] ?? config('mcp.execution.default_timeout_seconds', 60));
+    }
+
+    /**
+     * Permission metadata, one shape for every tool: who may call it, which named permission it maps to, and its risk.
+     *
+     * @return array<string, mixed>
+     */
+    public function permissions(): array
+    {
+        $annotations = $this->toolAnnotations();
+        $confirmable = $this instanceof ConfirmableMcpToolInterface;
+
+        return [
+            'roles' => $this->allowedRoles(),
+            'required_permission' => (string) ($annotations['required_permission'] ?? $this->name()),
+            'risk' => (string) ($annotations['risk'] ?? ($this->isReadOnly() ? 'read' : ($confirmable ? 'approval' : 'write'))),
+            'requires_confirmation' => $confirmable,
+            'idempotent_writes' => ! $this->isReadOnly(),
+            'sandbox_only' => (bool) ($annotations['sandbox_only'] ?? false),
+        ];
+    }
+
+    /**
+     * The registry's whole description of this tool beyond its schema: what clients read to discover, pin and gate it.
+     *
+     * @return array<string, mixed>
+     */
+    public function registryEntry(): array
+    {
+        return [
+            'name' => $this->name(),
+            'version' => $this->version(),
+            'capabilities' => $this->capabilities(),
+            'tenant_scope' => $this->tenantScope(),
+            'permissions' => $this->permissions(),
+            'timeout_seconds' => $this->timeoutSeconds(),
+            // Changes whenever the contract does, so a client can detect a tool that changed under it.
+            'fingerprint' => hash('sha256', json_encode([$this->version(), $this->normalisedSchema(), $this->capabilities(), $this->permissions()], JSON_THROW_ON_ERROR)),
+        ];
+    }
+
+    /**
      * The registry-facing definition, unchanged from before the migration.
      *
      * The lifecycle planner, the module bindings test and the compatibility façade all
@@ -92,6 +183,10 @@ abstract class AbstractMcpTool extends Tool implements McpToolInterface
             'name' => $this->name(),
             'description' => $this->description(),
             'input_schema' => $this->normalisedSchema(),
+            'version' => $this->version(),
+            'capabilities' => $this->capabilities(),
+            'tenant_scope' => $this->tenantScope(),
+            'permissions' => $this->permissions(),
             'annotations' => array_merge(
                 [
                     'read_only' => $this->isReadOnly(),
@@ -158,18 +253,76 @@ abstract class AbstractMcpTool extends Tool implements McpToolInterface
         $arguments = $request->all();
 
         // The token authorises a call; it is never business input, so it is taken off
-        // before the arguments reach a service and its validator.
+        // before the arguments reach a service and its validator. The idempotency key
+        // is the same kind of thing: it names the attempt, not the business request.
         $confirmationToken = $arguments['confirmation_token'] ?? null;
-        unset($arguments['confirmation_token']);
+        $idempotencyKey = $arguments['idempotency_key'] ?? null;
+        unset($arguments['confirmation_token'], $arguments['idempotency_key']);
 
-        return Response::structured([
-            'tool' => $this->name(),
-            'result' => $registry->execute(
+        $http = request();
+        $idempotencyKey = is_string($idempotencyKey) && $idempotencyKey !== '' ? $idempotencyKey : $http->header('Idempotency-Key');
+
+        try {
+            [$client, $clientVerified] = app(\App\Services\Mcp\McpClientPolicy::class)->identify(
+                $http->header('X-MCP-Client'), $http->header('X-MCP-Client-Timestamp'), $http->header('X-MCP-Client-Signature'), $http->bearerToken(),
+            );
+            $result = $registry->execute(
                 $this->name(),
                 $arguments,
                 $context,
                 is_string($confirmationToken) ? $confirmationToken : null,
-            ),
+                is_string($idempotencyKey) && $idempotencyKey !== '' ? $idempotencyKey : null,
+                is_string($client) && $client !== '' ? $client : null,
+            );
+        } catch (\Throwable $e) {
+            $this->audit($http, $context, $arguments, null, $client ?? $http->header('X-MCP-Client'), $e, $clientVerified ?? false);
+
+            throw $e;
+        }
+
+        $this->audit($http, $context, $arguments, $result, $client, null, $clientVerified);
+
+        return Response::structured([
+            'tool' => $this->name(),
+            'result' => $result,
+        ]);
+    }
+
+    /**
+     * One audit row per call over the official transport — success, replay, denial or failure. The REST shim writes
+     * its own rows; this closes the gap for the JSON-RPC path, which used to leave no trace at all.
+     *
+     * @param  array<string, mixed>  $arguments
+     * @param  array<string, mixed>|null  $result
+     */
+    private function audit(\Illuminate\Http\Request $http, McpRequestContext $context, array $arguments, ?array $result, ?string $client, ?\Throwable $error, bool $clientVerified = false): void
+    {
+        $status = 200;
+        $code = null;
+
+        if ($error !== null) {
+            [$status, $code] = match (true) {
+                $error instanceof AuthorizationException => [403, 'forbidden'],
+                $error instanceof \Illuminate\Validation\ValidationException => [422, 'invalid_parameters'],
+                $error instanceof \Symfony\Component\HttpKernel\Exception\ConflictHttpException => [409, 'conflict'],
+                default => [500, 'internal_error'],
+            };
+        }
+
+        $outcome = $error !== null ? 'error' : (($result['idempotent_replay'] ?? false) ? 'replayed' : (($result['mode'] ?? '') === 'preview' ? 'preview' : 'success'));
+
+        app(\App\Services\Mcp\McpAuditService::class)->log([
+            'request_id' => $http->headers->get('X-Request-Id'),
+            'endpoint' => $http->path().'#tools/call',
+            'tool_name' => $this->name(),
+            'user_id' => $context->userId,
+            'sub_institute_id' => $context->selectedInstituteId,
+            'status_code' => $status,
+            'outcome' => $outcome,
+            'input_payload' => ['arguments' => $arguments, 'client' => $client, 'client_verified' => $clientVerified, 'version' => $this->version()],
+            'response_payload' => $result,
+            'error_code' => $code,
+            'error_message' => $error?->getMessage(),
         ]);
     }
 
@@ -199,11 +352,30 @@ abstract class AbstractMcpTool extends Tool implements McpToolInterface
             'format' => 'uuid',
             'description' => 'Confirmation token returned by a previous preview for a consequential tool.',
         ];
+        if (! $this->isReadOnly()) {
+            $properties['idempotency_key'] = [
+                'type' => 'string',
+                'maxLength' => 128,
+                'description' => 'Names this attempt. The same key repeats the first result instead of acting again.',
+            ];
+        }
         // An object, as Laravel MCP normalises its own schemas: a properties map that
         // happens to be empty must still serialise as {} rather than [].
         $schema['properties'] = (object) $properties;
 
         $readOnly = $this->isReadOnly();
+
+        // The registry entry rides in the protocol's own `_meta` slot, so a standard MCP client discovers version,
+        // capabilities, tenant scope and permissions from tools/list without a second endpoint.
+        $entry = $this->registryEntry();
+        $this->meta = array_merge($this->meta ?? [], [
+            'lms/version' => $entry['version'],
+            'lms/capabilities' => $entry['capabilities'],
+            'lms/tenant_scope' => $entry['tenant_scope'],
+            'lms/permissions' => $entry['permissions'],
+            'lms/timeout_seconds' => $entry['timeout_seconds'],
+            'lms/fingerprint' => $entry['fingerprint'],
+        ]);
 
         return $this->mergeMeta($this->mergeIcons([
             'name' => $this->name(),
@@ -213,7 +385,7 @@ abstract class AbstractMcpTool extends Tool implements McpToolInterface
             'annotations' => [
                 'readOnlyHint' => $readOnly,
                 'destructiveHint' => ! $readOnly,
-                'openWorldHint' => false,
+                'openWorldHint' => $this->tenantScope() === 'platform',
             ],
         ]));
     }

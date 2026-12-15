@@ -395,4 +395,97 @@ class OrchestrationController extends AiController
             return $this->handle($exception);
         }
     }
+
+    /**
+     * Two-way control: start a module's own automation from AI Overview without duplicating records.
+     */
+    public function startAutomation(Request $request, string $target)
+    {
+        try {
+            $scope = $this->scope($request);
+            if (! $this->adminCheck->isAdministrator($scope)) {
+                return $this->failure('Starting module automation requires administrator privileges.', 403);
+            }
+
+            $interval = $request->filled('interval_seconds') ? (int) $request->input('interval_seconds') : null;
+            $runImmediately = $request->has('run_immediately') ? $request->boolean('run_immediately') : true;
+            $options = $request->only([
+                'standard_name', 'standard_id', 'standard_ids', 'subject_id', 'subject_ids',
+                'chapter_id', 'chapter_ids', 'teaching_approach', 'student_experiences',
+                'selected_resources', 'selected_template', 'template', 'generate_assessment',
+                'check_only', 'days', 'threshold', 'limit', 'chapter_ids', 'easy_pct', 'hard_pct', 'auto_approve',
+            ]);
+
+            $result = app(\App\Domain\AI\Orchestration\ModuleAutomationSyncService::class)
+                ->start($target, $scope, $interval, $options, $runImmediately);
+
+            return $this->success('Module automation started and synchronized.', $result);
+        } catch (\InvalidArgumentException $exception) {
+            return $this->failure($exception->getMessage(), 404);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+
+    /**
+     * Two-way control: pause / stop a module's own automation from AI Overview.
+     */
+    public function pauseAutomation(Request $request, string $target)
+    {
+        try {
+            $scope = $this->scope($request);
+            if (! $this->adminCheck->isAdministrator($scope)) {
+                return $this->failure('Pausing module automation requires administrator privileges.', 403);
+            }
+
+            $result = app(\App\Domain\AI\Orchestration\ModuleAutomationSyncService::class)->stop($target, $scope);
+
+            return $this->success('Module automation paused and synchronized.', $result);
+        } catch (\InvalidArgumentException $exception) {
+            return $this->failure($exception->getMessage(), 404);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+
+    /**
+     * Two-way control: resume a module's own automation from AI Overview.
+     */
+    public function resumeAutomation(Request $request, string $target)
+    {
+        try {
+            $scope = $this->scope($request);
+            if (! $this->adminCheck->isAdministrator($scope)) {
+                return $this->failure('Resuming module automation requires administrator privileges.', 403);
+            }
+
+            $interval = $request->filled('interval_seconds') ? (int) $request->input('interval_seconds') : null;
+            $runImmediately = $request->boolean('run_immediately', false);
+            $result = app(\App\Domain\AI\Orchestration\ModuleAutomationSyncService::class)
+                ->resume($target, $scope, $interval, [], $runImmediately);
+
+            return $this->success('Module automation resumed and synchronized.', $result);
+        } catch (\InvalidArgumentException $exception) {
+            return $this->failure($exception->getMessage(), 404);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+
+    /**
+     * Two-way state check reading the exact same DB/cache state used by the module UI.
+     */
+    public function automationState(Request $request, string $target)
+    {
+        try {
+            $scope = $this->scope($request);
+            $result = app(\App\Domain\AI\Orchestration\ModuleAutomationSyncService::class)->state($target, $scope);
+
+            return $this->success('Synchronized automation state loaded.', $result);
+        } catch (\InvalidArgumentException $exception) {
+            return $this->failure($exception->getMessage(), 404);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
 }

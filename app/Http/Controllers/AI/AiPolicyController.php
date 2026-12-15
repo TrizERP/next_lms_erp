@@ -36,6 +36,17 @@ class AiPolicyController extends AiController
         ['value' => 'activity', 'label' => 'Activity'],
     ];
 
+    /**
+     * Where a scope id of each verifiable type can come from: [table, column], every table carrying `sub_institute_id`.
+     * `course`, `assessment` and `activity` are deliberately absent: no table is recorded for them.
+     */
+    private const OWNERSHIP_SOURCES = [
+        'academic_year' => [['academic_year', 'id'], ['academic_year', 'syear']],
+        'grade' => [['standard', 'id'], ['academic_section', 'id']],
+        'class' => [['standard', 'id'], ['division', 'id']],
+        'assignment' => [['lms_assignments', 'id']],
+    ];
+
     public function __construct(
         private readonly AiPolicyResolver $resolver,
         private readonly AiAuditLogger $audit,
@@ -76,7 +87,8 @@ class AiPolicyController extends AiController
     {
         try {
             $scope = $this->scope($request);
-            $this->ensureDefaultExamplePolicy($scope);
+            // Read-only on purpose: opening the list must never write. The example policy
+            // is not seeded here; an administrator creates policies through store().
             $institute = $scope->selectedInstituteId;
 
             $moduleKey = trim((string) $request->input('module_key', ''));
@@ -105,6 +117,7 @@ class AiPolicyController extends AiController
                     $exists->from('ai_policy_assignments as a')
                         ->whereColumn('a.policy_id', 'p.id')
                         ->where('a.scope_type', 'module')
+                        ->where(fn ($q) => $q->where('a.sub_institute_id', $institute)->orWhereNull('a.sub_institute_id'))
                         ->whereIn('a.scope_id', $moduleIds);
                 });
             }
@@ -182,6 +195,9 @@ class AiPolicyController extends AiController
     {
         try {
             $scope = $this->scope($request);
+            if (! $scope->isAdmin) {
+                return $this->failure('Only administrators may modify AI policies.', 403);
+            }
             $institute = $scope->selectedInstituteId;
 
             $row = $this->findPolicyRow($id);
@@ -245,6 +261,9 @@ class AiPolicyController extends AiController
     {
         try {
             $scope = $this->scope($request);
+            if (! $scope->isAdmin) {
+                return $this->failure('Only administrators may modify AI policies.', 403);
+            }
             $institute = $scope->selectedInstituteId;
 
             $row = $this->findPolicyRow($id);
@@ -331,49 +350,56 @@ class AiPolicyController extends AiController
             ];
         }, $validated['assignments'] ?? []);
 
+        $this->assertAssignmentsBelongToSchool($validated['assignments'], $this->scope($request)->selectedInstituteId);
+
         return $validated;
     }
 
-    private function ensureDefaultExamplePolicy(object $scope): void
+    /**
+     * An assignment names a thing (a module, a grade) by id. The id must be one this school can see; otherwise a school could pin a
+     * policy to another school's record. `global` takes no id. Types whose source table this controller cannot resolve (course, class,
+     * assignment, assessment, activity, academic_year) are stored under the school's own `sub_institute_id`, which is what the resolver
+     * filters on, so they can only ever match this school's requests.
+     *
+     * @param  array<int, array{scope_type: string, scope_id: int|null, status: int}>  $assignments
+     */
+    private function assertAssignmentsBelongToSchool(array $assignments, int|string|null $institute): void
     {
-        $exists = DB::table('ai_policies')->where('is_example', 1)->exists();
+        foreach ($assignments as $i => $a) {
+            $type = $a['scope_type'];
+            $id = $a['scope_id'];
 
-        if ($exists) {
-            return;
+            if ($type === 'global' && $id !== null) {
+                throw \Illuminate\Validation\ValidationException::withMessages(["assignments.{$i}.scope_id" => ['A global assignment cannot name a specific item.']]);
+            }
+            if ($id === null) {
+                continue;
+            }
+
+            if ($type === 'module') {
+                $owned = Schema::hasTable('ai_modules') && DB::table('ai_modules')->where('id', $id)
+                    ->where(fn ($q) => $q->where('sub_institute_id', $institute)->orWhereNull('sub_institute_id'))->exists();
+            } elseif (isset(self::OWNERSHIP_SOURCES[$type])) {
+                // The id must be a row of this school in at least one of the tables that can hold it. Which one a given id means is not recorded
+                // anywhere, so any of them counts; what is guaranteed is that it is never another school's row.
+                $owned = false;
+                foreach (self::OWNERSHIP_SOURCES[$type] as [$table, $column]) {
+                    if (Schema::hasTable($table) && DB::table($table)->where($column, $id)->where('sub_institute_id', $institute)->exists()) {
+                        $owned = true;
+                        break;
+                    }
+                }
+            } else {
+                // course, assessment, activity: nothing in the schema says which table these ids point at, so they cannot be verified and are refused.
+                throw \Illuminate\Validation\ValidationException::withMessages(["assignments.{$i}.scope_id" => [
+                    "A specific {$type} cannot be verified for this school yet, so it cannot be assigned. Assign the policy to the whole school, a module, a grade or a class instead.",
+                ]]);
+            }
+
+            if (! $owned) {
+                throw \Illuminate\Validation\ValidationException::withMessages(["assignments.{$i}.scope_id" => ['That item does not belong to this school.']]);
+            }
         }
-
-        $exampleId = DB::table('ai_policies')->insertGetId([
-            'sub_institute_id' => null,
-            'name' => 'K-12 Assignment – AI Assisted Learning Policy',
-            'description' => 'Students are allowed to use AI tools for learning support, brainstorming, concept explanations, and grammar assistance. However, students must create and submit their final assignment work themselves and must disclose any AI assistance used.',
-            'policy_type' => 'ai_assisted',
-            'is_example' => 1,
-            'status' => 1,
-            'require_disclosure' => 1,
-            'require_acknowledgement' => 1,
-            'ai_detection_required' => 0,
-            'plagiarism_check_required' => 0,
-            'detection_provider' => null,
-            'detection_threshold' => null,
-            'created_by' => $scope->userId,
-            'updated_by' => $scope->userId,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-
-        $this->saveRules($exampleId, [
-            'use_ai_for_brainstorming' => true,
-            'use_ai_for_grammar_spelling' => true,
-            'use_ai_for_explanations' => true,
-            'use_ai_for_summarization' => true,
-            'use_ai_for_rewriting' => true,
-            'use_ai_for_generating_answers' => false,
-            'use_ai_for_generating_code' => false,
-            'use_ai_for_generating_images' => false,
-            'use_ai_for_completing_assignments' => false,
-        ]);
-
-        $this->saveAssignments($exampleId, [], $scope->selectedInstituteId, $scope->userId);
     }
 
     /**
@@ -490,8 +516,10 @@ class AiPolicyController extends AiController
             $rules[$rule->rule_key] = (bool) $rule->rule_value;
         }
 
+        // A shared platform policy carries assignment rows written by many schools; a school sees only its own.
         $assignments = DB::table('ai_policy_assignments')
             ->where('policy_id', $id)
+            ->where(fn ($q) => $q->where('sub_institute_id', $institute)->orWhereNull('sub_institute_id'))
             ->orderBy('id')
             ->get()
             ->map(fn ($assignment) => [

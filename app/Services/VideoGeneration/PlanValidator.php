@@ -161,7 +161,7 @@ class PlanValidator
         }
 
         // --- maths claims (features.math_verify) -----------------------------------------------------------------------------
-        foreach ($this->mathIssues($scenes, $plan) as $i) {
+        foreach ($this->verifiedMathIssues($scenes, $plan) as $i) {
             $issues[] = $i;
         }
 
@@ -237,8 +237,12 @@ class PlanValidator
         if (count($scenes) > $maxScenes) {
             $add('too_many_scenes', 'error', null, 'The plan has ' . count($scenes) . ' scenes but the limit is ' . $maxScenes . '. Nothing was dropped: raise the scene limit (video_generation.max_scenes) or split the chapter into two videos.');
         }
-        foreach ($this->mathIssues($scenes) as $i) {
-            $issues[] = $i;
+        // Written-out arithmetic is always recomputed locally (no Node, no flag). With the claim checker on, it already covers the same
+        // equations (and more), so they are not reported twice.
+        if (!MathVerifier::enabled()) {
+            foreach ($this->mathIssues($scenes) as $i) {
+                $issues[] = $i;
+            }
         }
 
         // --- visual plan and renderer ---------------------------------------------------------------------------------------
@@ -349,7 +353,7 @@ class PlanValidator
      * @param array<string,mixed> $plan
      * @return list<array<string,mixed>>
      */
-    private function mathIssues(array $scenes, array $plan): array
+    private function verifiedMathIssues(array $scenes, array $plan): array
     {
         if (!MathVerifier::enabled()) {
             return [];
@@ -449,6 +453,211 @@ class PlanValidator
         $walk((array) ($scene['visual']['params'] ?? []), 'visual.params', 0);
 
         return $out;
+    }
+
+    /**
+     * Errors that stop a plan from being approved: every error left in the report. Kept in one place so the generator (which stores the
+     * list with the plan) and the approve step agree on what "critical" means.
+     *
+     * @param list<array<string,mixed>> $issues
+     * @return list<array<string,mixed>>
+     */
+    public static function critical(array $issues): array
+    {
+        return array_values(array_filter($issues, fn ($i) => ($i['severity'] ?? '') === 'error'));
+    }
+
+    /**
+     * Arithmetic written out in a scene is recomputed: "12 × 3 = 36" is right, "12 × 3 = 38" is an error the model must fix. A chain such
+     * as "2 + 3 × 4 = 14" is evaluated with the usual order of operations. Only digits are checked (no units, no words), so a sentence
+     * that merely contains numbers and an equals sign is not misread; rounded results are allowed a 1% tolerance.
+     *
+     * @param list<array<string,mixed>> $scenes
+     * @return list<array<string,mixed>>
+     */
+    public function mathIssues(array $scenes): array
+    {
+        $issues = [];
+        foreach ($scenes as $s) {
+            $texts = array_merge([(string) ($s['narration'] ?? '')], array_map('strval', (array) ($s['on_screen_text'] ?? [])), $this->flatStrings((array) ($s['visual']['params'] ?? [])));
+            $seen = [];
+            foreach ($texts as $text) {
+                // Exact arithmetic: integers, decimals, fractions, negatives, percentages, brackets, powers and multi-step chains.
+                foreach (MathExpression::equations($text) as $eq) {
+                    if ($eq['ok'] || isset($seen[$eq['raw']])) {
+                        continue;
+                    }
+                    $seen[$eq['raw']] = true;
+                    $issues[] = ['code' => 'math_error', 'severity' => 'error', 'scene' => $s['id'], 'message' => 'Scene ' . $s['id'] . ' has a wrong calculation: "' . $eq['raw'] . '" (the left side works out to ' . $eq['lhs'] . ' and the right side to ' . $eq['rhs'] . '). Recompute it step by step and correct it everywhere it appears.'];
+                }
+            }
+        }
+
+        return $issues;
+    }
+
+    /** @return list<string> every string value inside nested params */
+    private function flatStrings(array $v): array
+    {
+        $out = [];
+        array_walk_recursive($v, function ($x) use (&$out) {
+            if (is_string($x)) {
+                $out[] = $x;
+            }
+        });
+
+        return $out;
+    }
+
+    /**
+     * Visual quality checks that only ever warn (the engine can still draw the scene): an animation cue that is an instruction instead of
+     * something that appears, cues that do not follow the narration, more items than the engine lays out, a formula whose symbols are not
+     * explained, and diagram labels the narration never says.
+     *
+     * @param array<string,mixed> $s
+     * @param list<array<string,mixed>> $beats
+     * @return list<array{0:string,1:string}>
+     */
+    private function visualWarnings(array $s, string $template, array $beats, int $sentenceCount): array
+    {
+        $out = [];
+        $id = $s['id'];
+        foreach ($beats as $b) {
+            if (preg_match('/^\s*(show|display|present|add)\b|\b(slide|bullet|title card|text appears|on screen text)\b/i', (string) ($b['action'] ?? ''))) {
+                $out[] = ['weak_animation', 'Scene ' . $id . ' has an animation cue that reads like a slide instruction ("' . mb_substr((string) $b['action'], 0, 50) . '"). Name what appears or changes instead.'];
+                break;
+            }
+        }
+        $at = array_values(array_unique(array_map(fn ($b) => (int) ($b['at_sentence'] ?? 0), $beats)));
+        if ($sentenceCount >= 5 && count($at) < (int) ceil($sentenceCount / 3)) {
+            $out[] = ['sparse_animation', 'Scene ' . $id . ' animates only ' . count($at) . ' of its ' . $sentenceCount . ' sentences; the visual would sit still while the narration goes on.'];
+        }
+        $params = (array) ($s['visual']['params'] ?? []);
+        foreach ($params as $name => $v) {
+            $list = is_array($v) && array_is_list($v) ? $v : (is_array($v) && isset($v['items']) ? (array) $v['items'] : null);
+            if ($list !== null && count($list) > 6) {
+                $out[] = ['engine_limits', 'Scene ' . $id . ' has ' . count($list) . ' items in "' . $name . '"; the engine lays out at most 6 clearly.'];
+            }
+        }
+        foreach ($this->flatStrings($params) as $text) {
+            if (mb_strlen($text) > 160) {
+                $out[] = ['engine_limits', 'Scene ' . $id . ' has on-screen text of ' . mb_strlen($text) . ' characters, which will not fit; keep each item short.'];
+                break;
+            }
+        }
+        $onScreen = array_values(array_filter(array_map('strval', (array) ($s['on_screen_text'] ?? []))));
+        if (count($onScreen) > 3) {
+            $out[] = ['on_screen_text', 'Scene ' . $id . ' has ' . count($onScreen) . ' on-screen labels; use at most 3 and only what the picture needs.'];
+        }
+        foreach ($onScreen as $label) {
+            if (Narration::wordCount($label) > 8) {
+                $out[] = ['on_screen_text', 'Scene ' . $id . ' has an on-screen label of more than 8 words ("' . mb_substr($label, 0, 40) . '..."): that is a sentence, not a label.'];
+                break;
+            }
+        }
+        // math_model draws numbers, so every item label must be a plain number or fraction the renderer can place.
+        if ($template === 'math_model') {
+            $kind = (string) ($params['kind'] ?? '');
+            if (!in_array($kind, ['number_line', 'fraction_bar'], true)) {
+                $out[] = ['bad_math_model', 'Scene ' . $id . ' (math_model) needs kind "number_line" or "fraction_bar".'];
+            }
+            foreach ((array) ($params['items'] ?? []) as $it) {
+                $label = is_array($it) ? (string) ($it['label'] ?? '') : (string) $it;
+                $v = MathExpression::evaluate($label);
+                if ($v === null || !preg_match('/^[-+−]?\s*\d+(?:\.\d+)?(?:\s*\/\s*\d+)?$/u', trim($label))) {
+                    $out[] = ['bad_math_model', 'Scene ' . $id . ' has a math_model item "' . mb_substr($label, 0, 30) . '" that is not a plain number or fraction (write -3/4, 0.5 or 2).'];
+                    break;
+                }
+                if ($kind === 'fraction_bar' && ($v[0] < 0 || $v[1] > 12 || $v[0] > 2 * $v[1])) {
+                    $out[] = ['bad_math_model', 'Scene ' . $id . ' draws "' . $label . '" as a fraction bar, which shows positive fractions with a denominator up to 12 and at most two wholes.'];
+                    break;
+                }
+            }
+        }
+        // Beats that name items: they must exist, and a sequence is revealed in its own order.
+        $listName = ((array) config('video_visuals.item_lists'))[$template] ?? null;
+        $listLen = $listName !== null ? count((array) ($params[$listName] ?? [])) : 0;
+        $lastItem = -1;
+        foreach ($beats as $b) {
+            foreach ((array) ($b['items'] ?? []) as $it) {
+                $it = (int) $it;
+                if ($listName === null) {
+                    $out[] = ['bad_item', 'Scene ' . $id . ' (' . $template . ') numbers items in an animation step, but this template has no item list; the numbers are ignored.'];
+                    break 2;
+                }
+                if ($it > $listLen || ($it === 0 && $template !== 'cause_effect')) {
+                    $out[] = ['bad_item', 'Scene ' . $id . ' names item ' . $it . ' but its "' . $listName . '" list has ' . $listLen . ' items.'];
+                    break 2;
+                }
+                if (in_array($template, ['process_flow', 'cycle', 'timeline'], true) && $it < $lastItem) {
+                    $out[] = ['item_order', 'Scene ' . $id . ' reveals step ' . $it . ' after step ' . $lastItem . '; a sequence is revealed in order.'];
+                    break 2;
+                }
+                $lastItem = max($lastItem, $it);
+            }
+        }
+        if ($template === 'knowledge_check') {
+            $options = (array) ($params['options'] ?? []);
+            $reveal = array_values(array_filter($beats, fn ($b) => ($b['reveal'] ?? false) === true));
+            if (isset($params['answer_index']) && ((int) $params['answer_index'] < 0 || (int) $params['answer_index'] >= count($options))) {
+                $out[] = ['bad_answer', 'Scene ' . $id . ' has an answer_index that is not one of its options.'];
+            }
+            if ($reveal === []) {
+                $out[] = ['knowledge_check', 'Scene ' . $id . ' does not mark the sentence that gives the answer ("reveal": true), so the answer is shown at a default time instead of when it is spoken.'];
+            } elseif ($sentenceCount >= 4 && (int) $reveal[0]['at_sentence'] < 3) {
+                $out[] = ['knowledge_check', 'Scene ' . $id . ' reveals the answer at sentence ' . (int) $reveal[0]['at_sentence'] . ', before the learner has heard the options and had time to think.'];
+            }
+            if (trim((string) ($params['explanation'] ?? '')) === '') {
+                $out[] = ['knowledge_check', 'Scene ' . $id . ' has no short explanation of why the answer is correct.'];
+            }
+        } elseif (array_filter($beats, fn ($b) => ($b['reveal'] ?? false) === true)) {
+            $out[] = ['knowledge_check', 'Scene ' . $id . ' marks an answer reveal but is not a knowledge check; it is ignored.'];
+        }
+        $narration = $this->brief->key((string) ($s['narration'] ?? ''));
+        if ($template === 'labeled_diagram') {
+            foreach ((array) ($params['parts'] ?? []) as $p) {
+                $label = $this->brief->key((string) ($p['label'] ?? ''));
+                if ($label !== '' && !str_contains($narration, $label)) {
+                    $out[] = ['unspoken_label', 'Scene ' . $id . ' labels "' . $p['label'] . '" in the diagram but the narration never says it.'];
+                    break;
+                }
+            }
+        }
+        if ($template === 'equation_walkthrough') {
+            $symbols = [];
+            preg_match_all('/(?<![A-Za-z])[A-Za-z](?![A-Za-z])/', (string) ($params['expression'] ?? ''), $sym);
+            foreach (array_unique($sym[0]) as $x) {
+                $symbols[] = $x;
+            }
+            $labels = implode(' ', array_map(fn ($t) => (string) ($t['label'] ?? ''), (array) ($params['terms'] ?? [])));
+            foreach ($symbols as $x) {
+                if (!preg_match('/(?<![A-Za-z])' . preg_quote($x, '/') . '(?![A-Za-z])/', $labels)) {
+                    $out[] = ['formula_terms', 'Scene ' . $id . ' uses the symbol "' . $x . '" in its formula but does not explain it in the terms.'];
+                    break;
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    /** True when every sentence that says $number (or the one before it) introduces it as an example, so it is illustrative and not a textbook fact. */
+    private function illustrative(string $narration, string $number): bool
+    {
+        $marker = '/\b(for example|for instance|suppose|imagine|let us (take|say)|let\'s (take|say)|say we have|sample|consider)\b/i';
+        $sentences = Narration::sentences($narration);
+        $found = false;
+        foreach ($sentences as $i => $sentence) {
+            if (!preg_match('/(?<![0-9.])' . preg_quote($number, '/') . '(?![0-9])/', $sentence)) {
+                continue;
+            }
+            $found = true;
+            if (!preg_match($marker, $sentence) && !($i > 0 && preg_match($marker, $sentences[$i - 1]))) {
+                return false;
+            }
+        }
+
+        return $found;
     }
 
     /** @return list<string> */

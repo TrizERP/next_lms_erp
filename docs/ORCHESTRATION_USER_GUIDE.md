@@ -167,7 +167,7 @@ Everything below is **off by default**. Nothing in this section changes behaviou
 
 ## 9. One engine
 
-The PHP engine in `app/Domain/AI/Orchestration` is the only orchestrator. It is not a second system next to LangGraph: it provides the same ideas (a graph of steps, saved state after every step, stop and resume, human-in-the-loop, plan → act → observe → decide → replan) over the existing Laravel services. No Python service is used.
+The PHP engine in `app/Domain/AI/Orchestration` is the only orchestrator. It is not a second system next to LangGraph: it provides the same ideas (a graph of steps, saved state after every step, stop and resume, human-in-the-loop, plan → act → observe → decide → replan) over the existing Laravel services. A separate LangGraph service now exists beside it for the requirement-to-task Autonomous Development workflow: `services/orchestrator-py` (Python, the one to use) and the earlier `services/orchestrator-ts`. It does not replace this engine: it drives the existing `/api/ai/autonomous-dev` endpoints with the signed-in administrator's own session token, and Laravel stays the system of record. See `services/orchestrator-py/README.md` for authentication, environments, operations and what has and has not been verified against a real backend. The LMS K12 console is `/ai/autonomous-dev` (relay settings `ORCHESTRATOR_URL` and optional `ORCHESTRATOR_BACKEND_ENV`).
 
 | Piece | Class | Job |
 |---|---|---|
