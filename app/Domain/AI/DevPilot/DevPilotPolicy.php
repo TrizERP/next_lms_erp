@@ -150,7 +150,7 @@ class DevPilotPolicy
 
     public function maxFiles(): int
     {
-        return max(1, (int) $this->c('max_files', 300));
+        return max(1, (int) $this->c('max_files', 400));
     }
 
     public function commandTimeout(): int

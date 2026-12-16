@@ -57,13 +57,18 @@ final class SandboxWorkspace
         if ($seed === '' || ! is_dir($seed)) {
             throw new SandboxViolation('The sample repository to start from is not available.');
         }
-        self::copyTree(realpath($seed), realpath($repo), $policy, new PathGuard((string) realpath($repo), $policy));
 
-        $ws = self::assemble($policy, $instituteId, $runKey, $base, $mirror);
-        $ws->runner->initRepository();
-        $ws->audit->record('dev_pilot.workspace.created', ['seed' => basename($seed), 'files' => count($ws->tree())]);
+        try {
+            self::copyTree(realpath($seed), realpath($repo), $policy, new PathGuard((string) realpath($repo), $policy));
+            $ws = self::assemble($policy, $instituteId, $runKey, $base, $mirror);
+            $ws->runner->initRepository();
+            $ws->audit->record('dev_pilot.workspace.created', ['seed' => basename($seed), 'files' => count($ws->tree())]);
 
-        return $ws;
+            return $ws;
+        } catch (\Throwable $e) {
+            self::removeTree($base);
+            throw $e;
+        }
     }
 
     /** @param (Closure(string, array<string, mixed>): void)|null $mirror */
@@ -289,15 +294,31 @@ final class SandboxWorkspace
             if ($item->isLink() || preg_match('#(^|/)\.git(/|$)#', $rel) === 1 || $guard->isSecret($rel)) {
                 continue;
             }
-            if (++$count > $policy->maxFiles()) {
-                throw new SandboxViolation('The sample repository is too large.');
-            }
             $target = $to . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $rel);
             if ($item->isDir()) {
                 @mkdir($target, 0775, true);
             } else {
+                if (++$count > $policy->maxFiles()) {
+                    throw new SandboxViolation('The sample repository is too large.');
+                }
                 copy($item->getPathname(), $target);
             }
         }
+    }
+
+    private static function removeTree(string $dir): void
+    {
+        if (! is_dir($dir)) {
+            return;
+        }
+        $it = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::CHILD_FIRST
+        );
+        foreach ($it as $f) {
+            @chmod($f->getPathname(), 0777);
+            $f->isDir() ? @rmdir($f->getPathname()) : @unlink($f->getPathname());
+        }
+        @rmdir($dir);
     }
 }

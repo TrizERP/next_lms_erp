@@ -279,13 +279,53 @@ final class GitPublishService
     private function git(string $cwd, array $args, int $timeout = 30): array
     {
         $env = ['GIT_TERMINAL_PROMPT' => '0', 'GIT_ASKPASS' => 'echo', 'LC_ALL' => 'C'];
-        if (($home = $this->gitHome()) !== null) {
-            $env += ['HOME' => $home, 'USERPROFILE' => $home];
+        $home = $this->gitHome();
+        if (DIRECTORY_SEPARATOR === '\\') {
+            // Web SAPIs and `php artisan serve` can omit Windows OS variables; without SystemRoot/WINDIR, git's
+            // libcurl DNS resolver fails with "getaddrinfo() thread failed to start".
+            $winDefaults = [
+                'SystemRoot' => 'C:\\Windows',
+                'WINDIR' => 'C:\\Windows',
+                'SYSTEMDRIVE' => 'C:',
+                'COMSPEC' => 'C:\\Windows\\system32\\cmd.exe',
+                'TEMP' => sys_get_temp_dir(),
+                'TMP' => sys_get_temp_dir(),
+            ];
+            foreach (['SystemRoot', 'WINDIR', 'SYSTEMDRIVE', 'COMSPEC', 'PATH', 'TEMP', 'TMP', 'APPDATA', 'LOCALAPPDATA'] as $var) {
+                $val = getenv($var);
+                if ((! is_string($val) || $val === '') && $var === 'PATH') {
+                    $val = getenv('Path');
+                }
+                if (is_string($val) && $val !== '') {
+                    $env[$var] = $val;
+                } elseif (isset($_SERVER[$var]) && is_string($_SERVER[$var]) && $_SERVER[$var] !== '') {
+                    $env[$var] = $_SERVER[$var];
+                } elseif ($var === 'PATH' && isset($_SERVER['Path']) && is_string($_SERVER['Path']) && $_SERVER['Path'] !== '') {
+                    $env[$var] = $_SERVER['Path'];
+                } elseif (isset($winDefaults[$var])) {
+                    $env[$var] = $winDefaults[$var];
+                }
+            }
+            if ($home !== null) {
+                if (! isset($env['APPDATA']) && is_dir($home . '\\AppData\\Roaming')) {
+                    $env['APPDATA'] = $home . '\\AppData\\Roaming';
+                }
+                if (! isset($env['LOCALAPPDATA']) && is_dir($home . '\\AppData\\Local')) {
+                    $env['LOCALAPPDATA'] = $home . '\\AppData\\Local';
+                }
+            }
+        }
+        if ($home !== null) {
+            $env['HOME'] = $home;
+            $env['USERPROFILE'] = $home;
         }
         $name = $this->policy->gitSetting('git_author_name');
         $email = $this->policy->gitSetting('git_author_email');
         if ($name !== '' && $email !== '') {
-            $env += ['GIT_AUTHOR_NAME' => $name, 'GIT_AUTHOR_EMAIL' => $email, 'GIT_COMMITTER_NAME' => $name, 'GIT_COMMITTER_EMAIL' => $email];
+            $env['GIT_AUTHOR_NAME'] = $name;
+            $env['GIT_AUTHOR_EMAIL'] = $email;
+            $env['GIT_COMMITTER_NAME'] = $name;
+            $env['GIT_COMMITTER_EMAIL'] = $email;
         }
         $p = new Process(array_merge(['git'], $args), $cwd, $env);
         $p->setTimeout($timeout);

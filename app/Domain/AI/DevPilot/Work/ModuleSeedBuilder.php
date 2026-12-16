@@ -95,11 +95,22 @@ final class ModuleSeedBuilder
         }
 
         $rel = array_values(array_filter(array_keys($files), fn (string $f) => $this->copyable($base, $f)));
-        sort($rel);
-        $rel = array_slice($rel, 0, self::MAX_FILES);
-        if ($rel === [] && $front === []) {
+        $frontRel = array_keys($front);
+        if ($rel === [] && $frontRel === []) {
             throw WorkException::invalid('No code was found for the chosen module(s), so there is nothing for the agents to work on.');
         }
+
+        // Keep total files (backend + frontend + tests/run.php + SCHEMA.md) within the sandbox cap, keeping target module files first.
+        $budget = max(0, $this->policy->maxFiles() - 2);
+        $rel = array_slice($rel, 0, self::MAX_FILES);
+        $frontRel = array_slice($frontRel, 0, self::MAX_FRONTEND_FILES);
+        if ($budget > 0 && count($rel) + count($frontRel) > $budget) {
+            $frontCap = $rel === [] ? $budget : min(count($frontRel), max(1, min(self::MAX_FRONTEND_FILES, intdiv($budget, 3))));
+            $frontRel = array_slice($frontRel, 0, $frontCap);
+            $rel = array_slice($rel, 0, max(0, $budget - count($frontRel)));
+        }
+        sort($rel);
+        sort($frontRel);
 
         $target = rtrim($this->policy->seedBuildRoot(), '/\\') . '/' . $instituteId . '/' . date('Ymd-His') . '-' . substr(bin2hex(random_bytes(3)), 0, 6);
         // A big source module (Fees has hundreds of routes) can take longer than the web request's 60 s: lift the limit
@@ -113,7 +124,6 @@ final class ModuleSeedBuilder
             }
             copy($base . '/' . $f, $dest);
         }
-        $frontRel = array_keys($front);
         foreach ($frontRel as $f) {
             $dest = $target . '/frontend/' . $f;
             if (! is_dir(dirname($dest)) && ! @mkdir(dirname($dest), 0775, true) && ! is_dir(dirname($dest))) {
