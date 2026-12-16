@@ -52,6 +52,23 @@ class AiAuditLogger
     public const ASSISTANCE_TICKET_CREATED = 'assistance.ticket.created';
 
     /**
+     * One shared-context assembly (App\Domain\SharedContext\ContextAssembler).
+     * Optional per CONTEXT_LAYER_DESIGN.md §4 -- assembly is usually implicit
+     * in the decision event that follows it; this gives the shared-context
+     * endpoint its own visibility since it has no such follow-on event.
+     */
+    public const CONTEXT_ASSEMBLED = 'context.assembled';
+
+    /** Shared Evidence Contract: one RagEvidenceResult was retrieved. */
+    public const EVIDENCE_RETRIEVED = 'evidence.retrieved';
+
+    /** Shared Evidence Contract: a model's citations were validated against retrieved evidence. */
+    public const EVIDENCE_CITED = 'evidence.cited';
+
+    /** Shared Evidence Contract: a retrieval/token/wall-clock budget trimmed the evidence set. */
+    public const EVIDENCE_TRUNCATED = 'evidence.truncated';
+
+    /**
      * Build the row this event would write, without writing it.
      *
      * Pure and DB-free on purpose: this is the part of `record()` worth unit testing

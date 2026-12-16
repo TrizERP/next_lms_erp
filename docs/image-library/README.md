@@ -4,8 +4,10 @@ An in-house library of real, licensed K-12 pictures, stored with descriptions th
 so PPT and video generation stop using random web images. It is separate from the Document Library (its own tables,
 API, search and storage); the Document Library only hosts an `Images` tab as navigation.
 
-Status: **the library, its review queue, the Commons harvest and the NCERT figure import are built. 221 Std 10 pictures are in the queue
-(67 Commons candidates + 150 NCERT figures; 4 rejected); none has been approved by a person, so nothing is visible to schools or agents yet.** The AI picture check that must sit in front of the
+Status (end of 2026-12-02): **the library, its review queue, the Commons harvest, the NCERT figure import, AI review, and bilingual search are built.
+109 Std 10 pictures are live (24 Commons + 85 NCERT), all marked `ai_checked`: approved by two AI reviewers who looked at each picture, NOT by a
+teacher (the owner has none). 106 were rejected by those reviewers, and 100 newer, unreviewed Commons/NCERT candidates are waiting. Harvesting is
+paused by the owner until the next session.** The AI picture check that must sit in front of the
 queue is built but cannot run until it has its own paid AI key (see "The picture check").
 
 | Part | Where | State |
@@ -121,6 +123,46 @@ their caption is printed on (the PDF's page is used). Not recovered (not importe
 needs the PDFs (public at ncert.nic.in; the code pattern is in `document_extractions.pdf_url`) re-processed, by re-setting up MinerU
 (models were deleted; see `D:\pdf-extraction-keep\RESTORE.txt`) or by clip-rendering with PyMuPDF. That step does not exist yet.
 
+### AI review and approval (no teachers, no paid key)
+
+The owner has no teachers and no paid AI key, and chose to have the pictures reviewed, described and approved by AI. It is done by AI reviewers
+who LOOK at each picture (no provider key needed), under rules written down in `tools/AI_REVIEW_INSTRUCTIONS.md` and `AiReviewPolicy`:
+
+```
+php docs/image-library/tools/export_review_batches.php <dir>      # copies queued pictures + context into batches
+# reviewer A describes and grades each picture; php docs/image-library/tools/make_b_batches.php <dir> builds B's batches
+# reviewer B grades the pictures A passed, without seeing A's grade, and checks A's alt text
+php artisan image-library:apply-ai-review <dir> [--reconsider] --apply
+```
+
+- **A picture is approved only when TWO reviewers both grade it 2 or 3** and neither reports a visible watermark, text bleeding in from the page,
+  a possible minor in a photograph, or a brand logo. A rejection by the first reviewer stands. **A map is never approved by AI** (India's boundary vs
+  Survey of India cannot be certified from a picture): it is held for a person.
+- **Honest labels.** Approved pictures are `ai_checked`, never `teacher_verified`; the history entry has no user and says so; the licence stays
+  `unverified`; the screens show an "AI-checked" chip. Every decision is in `<dir>/applied.json`. Undo: the `approved` log entries with no user are exactly these.
+- **First run (217 pictures):** 106 approved, 111 rejected (first reviewer grade 1: 77; visible watermark: 48; not a teaching picture: 20; second reviewer
+  disagreed: 24 of 130). A random check of 16 approvals found all 16 sound; a check of 12 rejections found 2 wrongly rejected (a drawn silhouette
+  flagged as a "minor"), so the rule now applies to photographs only and `--reconsider` re-opened those AI rejections (never a person's).
+- **Limits.** The reviewers are the same AI family as each other, so they share blind spots; the earlier evaluation measured a single AI judge letting a wrong
+  picture through up to about 1 time in 3. The two-reviewer rule is meant to lower that, and it has not been measured. A teacher can overrule anything.
+
+### Search: English, Hindi and Gujarati
+
+Search is still MariaDB full-text (no Elasticsearch/Meilisearch exists here, MariaDB 10.11 has no vector type, and there is no embedding key), but widened:
+- The tokenizer used to split Devanagari and Gujarati words into fragments (vowel signs and the virama are "marks", not letters), so a Hindi query never matched.
+  `QueryExpander` keeps words whole, and Hindi/Gujarati words and phrases are matched by substring.
+- A query naming a curriculum topic in ANY language is widened with the topic's other names from the briefs, and pictures linked to the topic are boosted
+  ("चुंबकीय क्षेत्र" and "ચુંબકીય ક્ષેત્ર" find the same pictures as "magnetic field"). Generic descriptors are deliberately NOT used to widen a query.
+- Every approved picture carries its own English, Hindi and Gujarati keywords written during review, and its description in the search text.
+- Real semantic search (embeddings) or Elasticsearch needs a server or an AI key: not built. The search sits behind one method, so it can be swapped.
+
+### Hindi and Gujarati keywords
+
+The 665 topic briefs' Hindi and Gujarati terms were checked by an independent AI reviewer (a Hindi/Gujarati textbook teacher role), NOT a native speaker: 353 topics
+changed, 312 already right; 91 topics have no Hindi and 92 no Gujarati terms left, because the reviewer would not vouch for any. Each term also passes an objective
+script check (`BriefTermCheck`: Devanagari for Hindi, Gujarati script for Gujarati, no English mixed in). The CSV files in `briefs/std-10/` were rewritten too, so
+a re-import does not undo it. `review_status` is unchanged: the English search phrases have not been checked by anyone.
+
 ### The picture check
 
 ```
@@ -228,17 +270,19 @@ deleting anything. This is a working policy, not legal advice.
 
 ## What comes next
 
-Done: schema, storage, licence gate, review queue, search API, the `Images` tab, the Commons harvest, the evaluation, the picture check.
+Done: schema, storage, licence gate, review queue, search API (English/Hindi/Gujarati), the `Images` tab, the Commons harvest, the evaluation, the NCERT import,
+descriptions and Hindi/Gujarati keywords, AI review and approval of the first 217 pictures, the picture-check code.
 
-1. **A paid AI key for the module "Image Library Picture Check"** (central AI settings). Everything below that spends AI waits on it.
-2. Measure the check on the production provider (`eval/tools/judge_provider.php`, then `compare_judge.php`), then run
-   `image-library:check-pictures` over the 67 queued pictures and resume the harvest (priority 1, then 2 and 3, then Std 9, 8...).
-3. Someone approves pictures in the review queue. Until a person approves, no picture is visible to schools or agents; that is the
-   rule the evaluation supports, because no method tested was accurate enough to list a picture unseen.
+**Next session (the owner paused picture work on 2026-12-02):**
+1. Review the 100 unreviewed candidates (94 Commons from the paused harvest wave + 6 reopened NCERT figures that still need their second review):
+   `export_review_batches.php <dir> 20 233`, reviewers A and B, then `apply-ai-review --apply`.
+2. Resume the harvest: `php artisan image-library:harvest-commons --standard=43 --priority=1 --no-check` (it resumes; about 55 of 332 core Std 10 topics are done),
+   then priority 2 and 3, then Std 9, 8... Each wave needs the AI review pass above, because there is no key for the automatic picture check.
+3. **If a paid AI key for the module "Image Library Picture Check" appears**, the automatic check can replace most of the manual review pass (measure it first).
 4. Other sources through the same licence gate and ingest door: NASA, NIAID BioArt, Smithsonian, ESA, StoryWeaver.
-5. NCERT figures for the other 103 chapters (needs the PDFs re-processed; see "NCERT figures").
-6. Switch the deck source on once there are approved pictures (`IMAGE_LIBRARY_USE_IN_DECKS`), then a Credits slide listing each
-   library picture's credit, and the video contract (`use=video` excludes CC BY-SA; the search already filters on it).
+5. Switch the deck source on (`IMAGE_LIBRARY_USE_IN_DECKS`) when ready, then a Credits slide listing each library picture's credit, and the video contract.
+6. Still open: a person (or a licence reviewer) confirming licences, since AI-approved pictures are `unverified`; Elasticsearch / semantic search if a server or key is provided.
+(Dropped by the owner: NCERT figures for the other 103 chapters.)
 
 ### Using the library from deck generation
 

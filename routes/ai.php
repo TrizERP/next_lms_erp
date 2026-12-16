@@ -15,6 +15,7 @@ use App\Http\Controllers\AI\FeesNextBestActionController;
 use App\Http\Controllers\AI\FeesPredictiveInsightController;
 use App\Http\Controllers\AI\CurriculumPlanningRecommendationIntelligenceController;
 use App\Http\Controllers\AI\EngagementRecommendationIntelligenceController;
+use App\Http\Controllers\AI\EvidenceRagController;
 use App\Http\Controllers\AI\ExamAssessmentRecommendationIntelligenceController;
 use App\Http\Controllers\AI\FeesRecommendationIntelligenceController;
 use App\Http\Controllers\AI\GenerationController;
@@ -87,6 +88,18 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
             | `model_unavailable` when it cannot. See KnowledgeRagController.
             */
             Route::post('/knowledge-rag/ask', [KnowledgeRagController::class, 'ask']);
+
+            /*
+            | Shared Evidence Contract — the evidence-backed "ask" endpoint.
+            |
+            | Retrieves over ContentEmbeddingService::searchChunks() (+ the
+            | PAL coherence map when concept_id/student_id are given), wraps
+            | the result in the shared RagEvidenceItem contract, and answers
+            | only from what was actually retrieved, with citations
+            | validated against it. Additive alongside KnowledgeRagController
+            | above, which stays unmodified.
+            */
+            Route::post('/evidence/ask', [EvidenceRagController::class, 'ask']);
 
             /*
             | AI Provider & Model Management — the write half of the console.

@@ -335,6 +335,19 @@ final class AiModuleRegistry
             'runtime' => 'model',
             'gap' => null,
         ],
+        [
+            'key' => 'evidence_rag',
+            'label' => 'Evidence & Coherence RAG',
+            'description' => 'The Shared Evidence Contract\'s "ask" endpoint — answers a question over ContentEmbeddingService::searchChunks() results (and, when a concept + student are named, the student\'s coherence-map context), citing only the evidence actually retrieved. Resolved through this configuration via EvidenceRagController::ask().',
+            'wired' => true,
+            'consumer' => 'App\Http\Controllers\AI\EvidenceRagController',
+            'requires' => ['chat'],
+            'min_output_tokens' => 1024,
+            'offered' => ['gemini', 'deepseek', 'openai'],
+            'inherits' => null,
+            'runtime' => 'model',
+            'gap' => null,
+        ],
     ];
 
     /** @return array<int, array<string, mixed>> */

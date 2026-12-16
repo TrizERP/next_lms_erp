@@ -2,6 +2,8 @@
 
 namespace App\Services\PAL\Integration;
 
+use App\Domain\SharedContext\ContextAssemblyContract;
+use App\Domain\SharedContext\ContextObject;
 use App\Services\PAL\Coherence\CoherenceMapRepository;
 use App\Services\PAL\Pedagogy\PedagogyOrchestrationService;
 use Carbon\Carbon;
@@ -206,6 +208,8 @@ class PedagogySuggestedContentService
             ? 'Pedagogy-Enhanced Content Loaded'
             : 'Pedagogy profile loaded, but no mapped content was found for this chapter';
 
+        $sharedContextProvenance = $this->resolveSharedContextProvenance($learnerId, $subInstituteId);
+
         $auditLogId = $this->contextRecorder->record(
             $learnerId,
             $subInstituteId,
@@ -214,7 +218,9 @@ class PedagogySuggestedContentService
             $standardId ?: null,
             $studentLevel,
             $enrichedWeakConcepts,
-            $contentData
+            $contentData,
+            $sharedContextProvenance['role_category'],
+            $sharedContextProvenance['knowledge_graph_source']
         );
 
         return [
@@ -264,6 +270,59 @@ class PedagogySuggestedContentService
             ?? $context['user_id']
             ?? session()->get('user_id', 0)
         );
+    }
+
+    /**
+     * Additive (Shared Context Graph Phase 2, production-integration gate):
+     * ADDITIONALLY calls the shared-context assembler so the existing
+     * PedagogySuggestedContentContextRecorder audit call can ALSO record
+     * `role_category`/`knowledge_graph_source` for provenance. This is
+     * observability only -- it never changes scoring/selection logic, the
+     * returned array, or the response sent to the frontend, and a failure
+     * here must never break the live suggested-content path (same defensive
+     * stance this class already takes around its own CoherenceMapRepository
+     * calls further up in getSuggestions()).
+     *
+     * The suggested-content read is always self-scoped (a learner's own
+     * suggestions), so the scope assembled here is role=student/self for
+     * that same learner -- the only shape ContextAssembler::assemble() can
+     * grant without a richer caller identity than this service receives.
+     *
+     * @return array{role_category: string|null, knowledge_graph_source: string|null}
+     */
+    private function resolveSharedContextProvenance(int $learnerId, int $subInstituteId): array
+    {
+        $empty = ['role_category' => null, 'knowledge_graph_source' => null];
+
+        if ($learnerId <= 0 || $subInstituteId <= 0) {
+            return $empty;
+        }
+
+        try {
+            $assembled = app(ContextAssemblyContract::class)->assemble([
+                'tenant_id' => $subInstituteId,
+                'user_id' => $learnerId,
+                'role' => 'student',
+                'entity_type' => 'student',
+                'entity_id' => $learnerId,
+            ]);
+        } catch (Throwable $exception) {
+            Log::info('[pedagogy-suggested-content] shared context assembly unavailable', [
+                'learner_id' => $learnerId,
+                'error' => $exception->getMessage(),
+            ]);
+
+            return $empty;
+        }
+
+        if (! $assembled instanceof ContextObject) {
+            return $empty;
+        }
+
+        return [
+            'role_category' => $assembled->roleCategory,
+            'knowledge_graph_source' => $assembled->knowledgeGraphSource,
+        ];
     }
 
     private function getOrCreateStudentProfile(int $learnerId)

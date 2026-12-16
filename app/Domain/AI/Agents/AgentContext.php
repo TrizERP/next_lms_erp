@@ -11,6 +11,9 @@ use App\Domain\Governance\GovernanceReport;
 use App\Domain\Governance\Verb;
 use App\Domain\KnowledgeGraph\GraphQueryService;
 use App\Domain\Ontology\EntityResolver;
+use App\Domain\SharedContext\ContextAssemblyContract;
+use App\Domain\SharedContext\ContextObject;
+use App\Domain\SharedContext\Rejected;
 use App\Services\Mcp\McpRequestContext;
 use App\Services\PAL\ContextGraph\ContextGraphResolver;
 use RuntimeException;
@@ -49,6 +52,15 @@ class AgentContext
         private readonly ExplanationBuilder $explanations,
         private readonly RecommendationDrafter $recommendations,
         private readonly ContextGraphResolver $contextGraph,
+        // Additive (Shared Context Graph Phase 2 integration). Nullable with
+        // a lazy container fallback in sharedContextFor() below, deliberately
+        // -- not a hard constructor requirement -- so every pre-existing
+        // `new AgentContext(...)` call site (ExistingAgentExecutor's
+        // code-agent path, and the two DevPilot test files that construct
+        // this class directly) keeps compiling and behaving unchanged
+        // without having to be touched. Only AgentRunner is updated to pass
+        // the real resolved contract explicitly, per this phase's own scope.
+        private readonly ?ContextAssemblyContract $sharedContext = null,
     ) {
     }
 
@@ -111,6 +123,46 @@ class AgentContext
         $this->assertEntity($entityKey);
 
         return $this->contextGraph->forSubject($entityKey, $id, (int) $this->scope->selectedInstituteId);
+    }
+
+    /**
+     * The shared Context Object for one subject, per
+     * docs/context-graph/CONTEXT_LAYER_DESIGN.md §5/§8 and
+     * SHARED_CONTEXT_CONTRACT_V1.md. Builds `$scope` from this
+     * AgentContext's own already-resolved, already-verified
+     * McpRequestContext -- never from agent input -- with `entity_type`/
+     * `entity_id` from this method's own parameters.
+     *
+     * Pure addition: no existing agent is required to call this. Gated by
+     * the same entity allow-list every other read here is gated by, so an
+     * agent not licensed to read an entity cannot read its shared context
+     * either.
+     *
+     * Fail-closed rule for callers (SHARED_CONTEXT_CONTRACT_V1.md §5):
+     * `Rejected(unauthorized)`/`Rejected(ambiguous_scope)` must be treated as
+     * an outright refusal -- never a silent fallback to a broader request.
+     * Only `Rejected(not_found)` may fall through to whatever the caller's
+     * own baseline (no-context) behavior already is. This method itself does
+     * not enforce that (it cannot know a caller's baseline); the pilot
+     * caller (AcademicRiskAgent) applies it at its own call site.
+     */
+    public function sharedContextFor(string $entityKey, int|string $id): ContextObject|Rejected
+    {
+        $this->assertEntity($entityKey);
+
+        $sharedContext = $this->sharedContext ?? app(ContextAssemblyContract::class);
+
+        return $sharedContext->assemble([
+            'tenant_id' => (int) $this->scope->selectedInstituteId,
+            'user_id' => (int) $this->scope->userId,
+            'role' => $this->scope->role,
+            'is_admin' => $this->scope->isAdmin,
+            'is_student' => $this->scope->isStudent,
+            'user_profile_id' => $this->scope->userProfileId,
+            'client_id' => $this->scope->clientId,
+            'entity_type' => $entityKey,
+            'entity_id' => $id,
+        ]);
     }
 
     // ---- Writing (each gated by the manifest) ------------------------------
