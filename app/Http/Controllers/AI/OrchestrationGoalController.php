@@ -133,6 +133,111 @@ class OrchestrationGoalController extends AiController
         }
     }
 
+    /**
+     * Answer the question a paused task asked (for example which academic year to use). The answer is stored against
+     * that run and that task only, then the run is resumed from its checkpoint: finished stages are kept and the waiting
+     * agent continues with the answer. Administrators only.
+     */
+    public function answer(Request $request, string $runReference)
+    {
+        try {
+            $scope = $this->scope($request);
+            if ($scope->isStudent || ! $this->adminCheck->isAdministrator($scope)) {
+                return $this->failure('Only an administrator can answer a question raised by an orchestration run.', 403);
+            }
+
+            $field = (string) $request->input('field', '');
+            $value = trim((string) $request->input('value', ''));
+            $taskId = (string) $request->input('task_id', '');
+            if (! array_key_exists($field, \App\Domain\AI\Orchestration\PipelineStageRunner::ANSWERABLE)) {
+                return $this->failure('That field cannot be answered here.', 422);
+            }
+            if ($field === 'academic_year' && ! preg_match('/^(19|20)\d{2}$/', $value)) {
+                return $this->failure('Enter the academic year as four digits, for example 2025.', 422);
+            }
+
+            $checkpoint = $this->orchestrator->checkpointOf($runReference, $scope->selectedInstituteId);
+            $task = $checkpoint['tasks'][$taskId] ?? null;
+            if ($checkpoint === null || ! is_array($task) || ($task['status'] ?? '') !== 'awaiting_input') {
+                return $this->failure('That run has no task waiting for an answer.', 409);
+            }
+            if (($task['result']['_orchestration']['input_request']['field'] ?? null) !== $field) {
+                return $this->failure('That task is not asking for this field.', 409);
+            }
+
+            $ledgers = new \App\Domain\AI\Orchestration\PipelineStageLedger();
+            $agent = (string) $task['agent_key'];
+            $ledger = $ledgers->load($scope->selectedInstituteId, $runReference, $agent);
+            if ($ledger === null) {
+                return $this->failure('The saved stage record for that task could not be found.', 409);
+            }
+            $ledger['input_answers'][$field] = $value;
+            $ledger['answered_by'] = $scope->userId;
+            $ledger['answered_at'] = now()->toIso8601String();
+            $ledgers->save($scope->selectedInstituteId, $runReference, $agent, $ledger);
+
+            @set_time_limit($this->policy->runTimeout() + 60);
+            $run = $this->orchestrator->resume($runReference, $scope);
+
+            return $this->success('Answer saved; the run continued from its checkpoint.', ['run' => $run]);
+        } catch (\InvalidArgumentException $e) {
+            return $this->failure($e->getMessage(), 422);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+
+    /**
+     * Answer the input an EXISTING module automation is stuck on (an academic year). The answer is saved into that
+     * automation's own options and its next cycle is made due; its own scheduler runs it. Administrators only.
+     */
+    public function answerAutomation(Request $request)
+    {
+        try {
+            $scope = $this->scope($request);
+            if ($scope->isStudent || ! $this->adminCheck->isAdministrator($scope)) {
+                return $this->failure('Only an administrator can answer a question raised by an automation.', 403);
+            }
+            $key = (string) $request->input('agent_key', '');
+            if (! preg_match('/^pipeline:[a-z0-9\-]+$/', $key)) {
+                return $this->failure('Unknown automation.', 422);
+            }
+            $r = app(\App\Domain\AI\Orchestration\FleetMonitor::class)->answerAutomationInput($key, $scope->selectedInstituteId, (string) $request->input('field', ''), trim((string) $request->input('value', '')));
+            if (empty($r['saved'])) {
+                return $this->failure((string) ($r['reason'] ?? 'The answer was not saved.'), 422);
+            }
+
+            return $this->success('Answer saved. The automation will run its next cycle with it.', ['result' => $r]);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+
+    /**
+     * Administrator-pressed recovery of ONE existing automation, through the supervisor's own mechanisms: continue a cut-off cycle
+     * from its last finished stage, or start the existing pipeline worker. The press is the approval; nothing else runs.
+     */
+    public function recoverAutomation(Request $request)
+    {
+        try {
+            $scope = $this->scope($request);
+            if ($scope->isStudent || ! $this->adminCheck->isAdministrator($scope)) {
+                return $this->failure('Only an administrator can recover an automation.', 403);
+            }
+            $key = (string) $request->input('agent_key', '');
+            if (! preg_match('/^pipeline:[a-z0-9\-]+$/', $key)) {
+                return $this->failure('Unknown automation.', 422);
+            }
+            @set_time_limit(660);
+            $r = app(\App\Domain\AI\Orchestration\FleetMonitor::class)->recoverAutomation($key, $scope->selectedInstituteId);
+            \Illuminate\Support\Facades\Log::info('Orchestrator recovery requested by an administrator', ['agent_key' => $key, 'sub_institute_id' => $scope->selectedInstituteId, 'user_id' => $scope->userId, 'action' => $r['action'], 'done' => $r['done']]);
+
+            return $this->success((string) $r['reason'], ['result' => $r]);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+
     /** Runs, agent success rates, durations, retries, tokens, cost and autonomous decisions for the caller's institute. */
     public function metrics(Request $request)
     {

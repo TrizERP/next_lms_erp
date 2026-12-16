@@ -33,6 +33,66 @@ class DevPilotPolicy
         return (bool) $this->c('enabled', false);
     }
 
+    /** Off by default: nothing the agents wrote in a sandbox reaches the real application unless this is switched on. */
+    public function liveApplyEnabled(): bool
+    {
+        return (bool) $this->c('live_apply_enabled', false);
+    }
+
+    /** The application folder approved sandbox changes are written into. Paths in the sandbox are relative to this folder. */
+    public function liveRoot(): string
+    {
+        $set = (string) $this->c('live_root', '');
+
+        return $set !== '' ? $set : base_path();
+    }
+
+    /** Where seed folders built automatically from a module's real files are kept. Always an allowed seed root. */
+    public function seedBuildRoot(): string
+    {
+        $set = (string) $this->c('seed_build_root', '');
+
+        return $set !== '' ? $set : dirname(__DIR__, 4) . '/storage/app/dev-seeds';
+    }
+
+    /** The Next.js (frontend) application folder. Sandbox paths starting with "frontend/" belong here. Empty when it is not on this machine. */
+    public function frontendRoot(): string
+    {
+        $set = (string) $this->c('frontend_root', '');
+        if ($set !== '') {
+            return $set;
+        }
+        $guess = dirname(__DIR__, 5) . DIRECTORY_SEPARATOR . 'lms_k12';
+
+        return is_dir($guess) ? $guess : '';
+    }
+
+    /** Off by default: committing and pushing applied changes to the administrator's git branch needs this switch AND a confirmation. */
+    public function gitPublishEnabled(): bool
+    {
+        return (bool) $this->c('git_publish_enabled', false);
+    }
+
+    /** A git identity/home setting (git_author_name, git_author_email, git_home); '' when not set. */
+    public function gitSetting(string $key): string
+    {
+        return (string) $this->c($key, '');
+    }
+
+    /** Branches changes are never committed to directly. @return array<int, string> */
+    public function protectedBranches(): array
+    {
+        $set = (string) $this->c('protected_branches', 'main,master,production,prod,release');
+
+        return array_values(array_filter(array_map('trim', explode(',', $set))));
+    }
+
+    /** Off by default: running a database migration an agent wrote needs this switch AND an administrator's confirmation. */
+    public function migrateEnabled(): bool
+    {
+        return (bool) $this->c('migrate_enabled', false);
+    }
+
     public function sandboxRoot(): string
     {
         $set = $this->c('sandbox_root', null);

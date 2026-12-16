@@ -525,10 +525,12 @@ class ExamAssessmentGraphReasoningEngine
         // 1. Try Neo4j Assessment graph traversal
         if ($this->neo4j) {
             try {
-                $cypher = "MATCH (a:Assessment {id: \$examId})-[r:ASSESSES|HAS_QUESTION*1..2]->(c:Concept)
-                           RETURN c.id as id, c.name as name, c.definition as definition
+                // Both ends are constrained to this school: the paper must be its own, and a concept its own or a shared baseline one.
+                $cypher = "MATCH (a:Assessment {assId: \$examId, sub_institute_id: \$tenant})-[r:ASSESSES|HAS_QUESTION*1..2]->(c:Concept)
+                           WHERE c.sub_institute_id IS NULL OR c.sub_institute_id = \$tenant
+                           RETURN c.conceptId as id, c.name as name, c.definition as definition
                            LIMIT 5";
-                $res = $this->neo4j->run($cypher, ['examId' => (string) $examId]);
+                $res = $this->neo4j->run($cypher, ['examId' => $examId, 'tenant' => $tenant]);
                 foreach ($res as $record) {
                     $concepts[] = [
                         'id' => $record->get('id'),
@@ -603,13 +605,16 @@ class ExamAssessmentGraphReasoningEngine
         if ($this->neo4j && !empty($concepts)) {
             try {
                 foreach ($concepts as $c) {
-                    $cid = (string) ($c['id'] ?? '');
-                    if (!$cid) continue;
+                    // The graph keys a Concept on `conceptId` (an integer), as GraphSchema and the projections write it.
+                    $cid = (int) ($c['id'] ?? 0);
+                    if ($cid <= 0) continue;
 
-                    $cypher = "MATCH (p:Concept)-[r:PREREQUISITE_OF]->(c:Concept {id: \$cid})
-                               RETURN p.id as prereq_id, p.name as prereq_name, r.reason as reason, r.link_type as link_type
+                    $cypher = "MATCH (p:Concept)-[r:PREREQUISITE_OF]->(c:Concept {conceptId: \$cid})
+                               WHERE (c.sub_institute_id IS NULL OR c.sub_institute_id = \$tenant)
+                                 AND (p.sub_institute_id IS NULL OR p.sub_institute_id = \$tenant)
+                               RETURN p.conceptId as prereq_id, p.name as prereq_name, r.reason as reason, r.link_type as link_type
                                LIMIT 3";
-                    $res = $this->neo4j->run($cypher, ['cid' => $cid]);
+                    $res = $this->neo4j->run($cypher, ['cid' => $cid, 'tenant' => $tenant]);
                     foreach ($res as $record) {
                         $blockers[] = [
                             'concept_id' => $cid,

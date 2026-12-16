@@ -106,7 +106,13 @@ class AiPolicyResolver
     public function activePoliciesForInstitute(int|string|null $subInstituteId): array
     {
         $rows = DB::table('ai_policies as p')
-            ->leftJoin('ai_policy_assignments as a', 'a.policy_id', '=', 'p.id')
+            ->leftJoin('ai_policy_assignments as a', function ($join) use ($subInstituteId) {
+                // Only this school's own assignment rows: the shared platform policy carries other schools' rows too.
+                $join->on('a.policy_id', '=', 'p.id')
+                    ->where(function ($q) use ($subInstituteId) {
+                        $q->where('a.sub_institute_id', $subInstituteId)->orWhereNull('a.sub_institute_id');
+                    });
+            })
             ->where('p.status', 1)
             ->where(function ($query) use ($subInstituteId) {
                 $query->where('p.sub_institute_id', $subInstituteId)
@@ -206,6 +212,11 @@ class AiPolicyResolver
                     $query->where('a.sub_institute_id', $subInstituteId)
                         ->orWhereNull('a.sub_institute_id');
                 })
+                // The policy itself must also be this school's or the shared platform one.
+                ->where(function ($query) use ($subInstituteId) {
+                    $query->where('p.sub_institute_id', $subInstituteId)
+                        ->orWhereNull('p.sub_institute_id');
+                })
                 ->where('a.scope_type', $scopeType)
                 ->when($scopeId !== null, fn ($query) => $query->where('a.scope_id', $scopeId))
                 ->when($scopeType === 'global', fn ($query) => $query->whereNull('a.scope_id'))
@@ -214,7 +225,7 @@ class AiPolicyResolver
                 ->first();
 
             if ($row !== null) {
-                $matches[] = $row + ['priority' => $level];
+                $matches[] = (array) $row + ['priority' => $level];
             }
         }
 

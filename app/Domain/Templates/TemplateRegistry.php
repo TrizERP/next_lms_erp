@@ -50,10 +50,11 @@ class TemplateRegistry
                 }
             });
 
+        // Only a published row ever runs. A pinned version used to skip this, so pinning could serve an archived or draft prompt.
+        $query->where('status', 'published');
+
         if ($version !== null) {
             $query->where('version', $version);
-        } else {
-            $query->where('status', 'published');
         }
 
         $row = $query

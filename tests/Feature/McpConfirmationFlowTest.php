@@ -39,11 +39,8 @@ class McpConfirmationFlowTest extends TestCase
      *
      * @var array<string, string>
      */
-    private const UNCONFIRMED_WRITES = [
-        'admissions.updateEnquiry' => 'Data entry on an unconfirmed enquiry. The consequential act in this '
-            . 'flow is admissions.confirm, which creates the enrolment and carries its own admin gate and '
-            . 'token; confirming each field edit would train users to click through confirmations.',
-    ];
+    // Empty since admissions.updateEnquiry became confirmable (2026-12): no write tool is excused any more.
+    private const UNCONFIRMED_WRITES = [];
 
     public function test_every_write_tool_is_confirmable_or_explicitly_excused(): void
     {

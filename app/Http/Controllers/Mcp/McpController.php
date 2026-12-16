@@ -9,6 +9,7 @@ use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\HttpKernel\Exception\TooManyRequestsHttpException;
 use Throwable;
@@ -55,6 +56,7 @@ abstract class McpController extends Controller
             $exception instanceof TooManyRequestsHttpException => [429, 'Too many requests.', null, 'rate_limited'],
             $exception instanceof ValidationException => [422, 'Invalid tool parameters.', $exception->errors(), 'invalid_parameters'],
             $exception instanceof AuthorizationException => [403, 'User does not have permission.', null, 'forbidden'],
+            $exception instanceof ConflictHttpException => [409, 'A request with this idempotency key is already in progress.', null, 'conflict'],
             $exception instanceof NotFoundHttpException => [404, 'Record not found.', null, 'not_found'],
             default => [500, 'Internal Laravel failure.', null, 'internal_error'],
         };

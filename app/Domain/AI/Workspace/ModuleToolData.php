@@ -124,8 +124,20 @@ class ModuleToolData
                 // No arguments. A page-level question has no filters of its own, and
                 // every one of these tools treats "no filter" as its default view —
                 // which is the view the page itself is showing.
-                $result = $tool->execute([], $context->scope);
-            } catch (\Throwable) {
+                //
+                // Through the registry, like every other caller: the published schema, the role gate, the platform-administrator
+                // rule and the client policy apply here too, and the read is audited. It used to call the tool directly and skip all of it.
+                $envelope = $registry->execute($name, [], $context->scope);
+                $this->audit($name, $context->scope, null);
+
+                // A confirmable (write) tool answers with a preview, never data; it is not a source for grounding.
+                if (($envelope['mode'] ?? 'execute') !== 'execute') {
+                    continue;
+                }
+
+                $result = $envelope['result'] ?? [];
+            } catch (\Throwable $e) {
+                $this->audit($name, $context->scope, $e);
                 // One tool failing must not cost the others, and must not take the
                 // generate request down with it. A tool that throws contributes nothing,
                 // and the grounding guard decides what that means.
@@ -198,6 +210,15 @@ class ModuleToolData
      * @param  mixed  $result
      * @return array<string, mixed>
      */
+    private function audit(string $tool, \App\Services\Mcp\McpRequestContext $scope, ?\Throwable $error): void
+    {
+        try {
+            app(\App\Services\Mcp\McpAuditService::class)->logInProcess($tool, [], $scope, 'module_tool_data', $error);
+        } catch (\Throwable) {
+            // The audit trail must never take a grounding read down.
+        }
+    }
+
     private function unwrap($result): array
     {
         if (! is_array($result)) {

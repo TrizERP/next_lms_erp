@@ -35,6 +35,42 @@ class GraphBrowserController extends AiController
     }
 
     /**
+     * Labels only an administrator may browse: staff, payroll and fee records. The
+     * Explorer is tenant-scoped, but tenant scope alone would let any teacher read them.
+     */
+    private const ADMIN_ONLY_LABELS = [
+        'StuDetail', 'Staff', 'StaffShift', 'LeaveType', 'PayrollType', 'SalaryStructure', 'SalaryCertificate',
+        'FeeHead', 'FeeTitle', 'FeeTitleMaster', 'FeeOtherHead', 'FeeConfig', 'LateFeeRule', 'FeeMonth',
+        'FeeCircular', 'FeeCancelType', 'FeeRecord', 'FeePayment', 'Bank', 'ReceiptBook', 'PettyCashHead',
+        'Donation',
+    ];
+
+    /** The Explorer is a staff tool: student and parent sessions get nothing from it. */
+    protected function scope(Request $request): McpRequestContext
+    {
+        $scope = parent::scope($request);
+
+        if ($scope->isStudent) {
+            throw new \Illuminate\Auth\Access\AuthorizationException('The knowledge graph explorer is not available to this account.');
+        }
+
+        return $scope;
+    }
+
+    /** A graph outage is a service error, not an empty result. */
+    protected function success(string $message, mixed $data = null, int $status = 200): \Illuminate\Http\JsonResponse
+    {
+        if (is_array($data) && ! empty($data['unavailable'])) {
+            return $this->failure(
+                'The knowledge graph is temporarily unavailable. Please try again shortly.',
+                503
+            );
+        }
+
+        return parent::success($message, $data, $status);
+    }
+
+    /**
      * Student-reachability restriction for this caller: `null` (today's
      * unrestricted behaviour) for a real administrator, otherwise exactly
      * the students this teacher's `class_teacher`/`timetable` rows reach —
@@ -189,6 +225,17 @@ class GraphBrowserController extends AiController
      */
     private function globallyDisabledLabels(McpRequestContext $scope): array
     {
+        $labels = $this->settingsDisabledLabels($scope);
+
+        if (! $this->administrators->isAdministrator($scope)) {
+            $labels = array_values(array_unique(array_merge($labels, self::ADMIN_ONLY_LABELS)));
+        }
+
+        return $labels;
+    }
+
+    private function settingsDisabledLabels(McpRequestContext $scope): array
+    {
         $cacheKey = (string) $scope->selectedInstituteId;
 
         if (isset($this->disabledLabelsCache[$cacheKey])) {
@@ -299,6 +346,10 @@ class GraphBrowserController extends AiController
                 'sample_size' => 'nullable|integer|min:1|max:100',
                 'limit' => 'nullable|integer|min:1|max:1000',
             ]);
+
+            if (! is_numeric($label) && in_array($label, $this->globallyDisabledLabels($scope), true)) {
+                return $this->failure('That node is not available here.', 404);
+            }
 
             if (is_numeric($label)) {
                 return $this->success('Graph loaded.', $this->browser->graphForSubmodule(

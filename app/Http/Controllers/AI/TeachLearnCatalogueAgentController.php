@@ -114,6 +114,9 @@ class TeachLearnCatalogueAgentController extends AiController
         try {
             $instituteId = $this->resolveInstituteId($request);
             $state = $this->validator->getAgentState($instituteId);
+            if (!empty($state['is_active'])) {
+                \App\Services\AI\Pipeline\BackgroundTick::ensureWorker();
+            }
             $latestRun = $this->validator->getLatestRun($instituteId);
             $contentStats = $this->contentAgentService->getContentStats($instituteId);
 
@@ -121,6 +124,7 @@ class TeachLearnCatalogueAgentController extends AiController
                 'state' => $state,
                 'latest_run' => $latestRun,
                 'content_stats' => $contentStats,
+                'pipeline_options' => $this->validator->getPipelineOptions($instituteId),
                 'server_time' => Carbon::now()->toIso8601String(),
             ]);
         } catch (Throwable $e) {
@@ -138,8 +142,14 @@ class TeachLearnCatalogueAgentController extends AiController
             $instituteId = $this->resolveInstituteId($request);
             $intervalSeconds = (int) ($request->input('interval_seconds') ?: 60);
             $intervalSeconds = max(10, min(86400, $intervalSeconds));
+            $runImmediately = $request->has('run_immediately') ? $request->boolean('run_immediately') : true;
+            $options = $request->only([
+                'standard_name', 'standard_id', 'standard_ids', 'subject_id', 'subject_ids',
+                'chapter_id', 'chapter_ids', 'teaching_approach', 'student_experiences',
+                'selected_resources', 'selected_template', 'template', 'generate_assessment', 'check_only',
+            ]);
 
-            $result = $this->validator->activateContinuousMonitoring($instituteId, $intervalSeconds);
+            $result = $this->validator->activateContinuousMonitoring($instituteId, $intervalSeconds, $options, $runImmediately);
             $state = $this->validator->getAgentState($instituteId);
 
             return $this->success('Continuous monitoring loop started successfully.', [
@@ -215,6 +225,7 @@ class TeachLearnCatalogueAgentController extends AiController
                         'next_run_at' => $now->copy()->addSeconds($intervalSeconds),
                         'updated_at' => $now,
                     ]);
+                \App\Domain\AI\Orchestration\FleetMonitor::flushSnapshot($instituteId);
             }
 
             $state = $this->validator->getAgentState($instituteId);
@@ -263,12 +274,17 @@ class TeachLearnCatalogueAgentController extends AiController
             $enabled = (bool) $request->input('enabled', true);
 
             if (Schema::hasTable('lms_catalogue_agent_state')) {
-                DB::table('lms_catalogue_agent_state')
-                    ->where('sub_institute_id', $instituteId)
-                    ->update([
+                $now = Carbon::now();
+                DB::table('lms_catalogue_agent_state')->updateOrInsert(
+                    ['sub_institute_id' => $instituteId],
+                    [
+                        'agent_key' => 'k12_course_catalogue',
                         'auto_generate_content' => $enabled,
-                        'updated_at' => Carbon::now(),
-                    ]);
+                        'content_agent_status' => $enabled ? 'active' : 'paused',
+                        'updated_at' => $now,
+                    ]
+                );
+                \App\Domain\AI\Orchestration\FleetMonitor::flushSnapshot($instituteId);
             }
 
             $state = $this->validator->getAgentState($instituteId);
@@ -330,7 +346,10 @@ class TeachLearnCatalogueAgentController extends AiController
             $options = $request->all();
             $options['sub_institute_id'] = $instituteId; // Enforce dynamic authenticated tenant
 
+            $this->validator->savePipelineOptions($instituteId, $options);
             $report = $this->pipelineService->runPipeline($instituteId, $options);
+            $this->validator->syncExternalPipelineRun($instituteId, $report, $options);
+            $state = $this->validator->getAgentState($instituteId);
 
             if (!($report['success'] ?? false)) {
                 return $this->failure(
@@ -342,6 +361,7 @@ class TeachLearnCatalogueAgentController extends AiController
 
             return $this->success('Teach/Learn 3-agent synchronized pipeline completed successfully.', [
                 'report' => $report,
+                'state' => $state,
                 'server_time' => Carbon::now()->toIso8601String(),
             ]);
         } catch (Throwable $e) {

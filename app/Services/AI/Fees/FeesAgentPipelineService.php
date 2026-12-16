@@ -29,6 +29,8 @@ use Throwable;
  */
 class FeesAgentPipelineService
 {
+    use \App\Services\AI\Pipeline\Concerns\ReportsOpaqueCycle;
+
     public const STATE_AGENT_KEY = 'fees_pipeline';
 
     public const DEFAULT_INTERVAL_SECONDS = 300;
@@ -43,13 +45,40 @@ class FeesAgentPipelineService
 
     public function runPipeline(int $subInstituteId, array $options = []): array
     {
-        $scope = $this->buildContext($subInstituteId, $options);
+        // Cycle reporting for the central orchestrator; the module's own method below runs unchanged.
+        return $this->observeCycle($subInstituteId, fn (): array => $this->runPipelineUnobserved($subInstituteId, $options));
+    }
+
+    private function runPipelineUnobserved(int $subInstituteId, array $options = []): array
+    {
         $results = [];
 
         foreach (self::AGENT_KEYS as $agentKey) {
-            $results[$agentKey] = $this->runner->run($agentKey, $scope, $options, 'pipeline', 'fees_agent_pipeline');
+            $results[$agentKey] = $this->runGovernedAgent($subInstituteId, $options, $agentKey);
         }
 
+        return $this->completeSweep($subInstituteId, $results);
+    }
+
+    /** @return array<int, string> the governed agents this sweep runs, in order */
+    public function governedAgentKeys(): array
+    {
+        return self::AGENT_KEYS;
+    }
+
+    /** Run ONE of the sweep's governed agents (the same call the sweep makes for it). Used by the orchestrator to checkpoint between them. */
+    public function runGovernedAgent(int $subInstituteId, array $options, string $agentKey): array
+    {
+        if (! in_array($agentKey, self::AGENT_KEYS, true)) {
+            throw new \InvalidArgumentException("'{$agentKey}' is not an agent of this sweep.");
+        }
+
+        return $this->runner->run($agentKey, $this->buildContext($subInstituteId, $options), $options, 'pipeline', 'fees_agent_pipeline');
+    }
+
+    /** The sweep's closing step: summarise what the agents returned and record the state. */
+    public function completeSweep(int $subInstituteId, array $results): array
+    {
         $summary = [
             'students_with_arrears' => $results['k12_fees']['result']['students_with_arrears'] ?? 0,
             'students_with_worsening_trend' => $results['k12_fees_predictive']['result']['students_with_worsening_trend'] ?? 0,
@@ -130,15 +159,17 @@ class FeesAgentPipelineService
         $this->persistState($subInstituteId, [
             'is_active' => true,
             'interval_seconds' => $intervalSeconds,
+            'next_run_at' => Carbon::now(),
             'last_heartbeat_at' => Carbon::now(),
         ]);
+        \App\Services\AI\Pipeline\BackgroundTick::ensureWorker();
 
         return ['activated' => true, 'interval_seconds' => $intervalSeconds, 'sub_institute_id' => $subInstituteId];
     }
 
     public function deactivate(int $subInstituteId): array
     {
-        $this->persistState($subInstituteId, ['is_active' => false]);
+        $this->persistState($subInstituteId, ['is_active' => false, 'next_run_at' => null, 'daemon_pid' => null]);
 
         return ['deactivated' => true, 'sub_institute_id' => $subInstituteId];
     }
@@ -250,16 +281,24 @@ class FeesAgentPipelineService
 
         $payload['updated_at'] = Carbon::now();
 
-        $exists = DB::table('fees_agent_state')
+        $existingRow = DB::table('fees_agent_state')
             ->where('sub_institute_id', $subInstituteId)
             ->where('agent_key', self::STATE_AGENT_KEY)
-            ->exists();
+            ->first(['is_active', 'interval_seconds']);
 
-        if ($exists) {
+        $interval = (int) ($payload['interval_seconds'] ?? ($existingRow->interval_seconds ?? self::DEFAULT_INTERVAL_SECONDS));
+        $isActive = array_key_exists('is_active', $payload) ? (bool) $payload['is_active'] : ($existingRow ? (bool) $existingRow->is_active : false);
+        if ($isActive && isset($payload['last_run_at']) && ! array_key_exists('next_run_at', $payload)) {
+            $payload['next_run_at'] = Carbon::now()->addSeconds(max(60, $interval));
+            $payload['last_heartbeat_at'] = $payload['last_heartbeat_at'] ?? Carbon::now();
+        }
+
+        if ($existingRow !== null) {
             DB::table('fees_agent_state')
                 ->where('sub_institute_id', $subInstituteId)
                 ->where('agent_key', self::STATE_AGENT_KEY)
                 ->update($payload);
+            \App\Domain\AI\Orchestration\FleetMonitor::flushSnapshot($subInstituteId);
 
             return;
         }
@@ -268,8 +307,9 @@ class FeesAgentPipelineService
             'sub_institute_id' => $subInstituteId,
             'agent_key' => self::STATE_AGENT_KEY,
             'is_active' => $payload['is_active'] ?? false,
-            'interval_seconds' => $payload['interval_seconds'] ?? self::DEFAULT_INTERVAL_SECONDS,
+            'interval_seconds' => $interval,
             'created_at' => Carbon::now(),
         ]));
+        \App\Domain\AI\Orchestration\FleetMonitor::flushSnapshot($subInstituteId);
     }
 }

@@ -114,7 +114,7 @@ final class ParallelWaveRunner
         $claimFrom = $clock() + $claimWait;
         $ids = array_values($stepIds);
         $byStep = array_flip($stepIds);
-        $done = ['completed', 'failed', 'skipped', 'awaiting_approval'];
+        $done = ['completed', 'failed', 'skipped', 'awaiting_approval', 'awaiting_input'];
 
         while (true) {
             $rows = $board->readSteps($ids);

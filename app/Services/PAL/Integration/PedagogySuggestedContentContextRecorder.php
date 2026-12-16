@@ -39,6 +39,14 @@ class PedagogySuggestedContentContextRecorder
      * @param  array<string, array<int, array<string, mixed>>>  $contentData  The
      *         categorised content as returned to the caller (remediation/practice/
      *         enrichment/misconception_content).
+     * @param  string|null  $roleCategory  Additive (Shared Context Graph Phase 2):
+     *         the caller's normalized role category (`learner`/`educator`/`admin`/
+     *         `staff`), from ContextAssemblyContract::assemble() when available.
+     *         Observability only -- never used for authorization, and absent
+     *         entirely (not a fabricated value) when assembly was unavailable.
+     * @param  string|null  $knowledgeGraphSource  Additive (Shared Context Graph
+     *         Phase 2): the same call's aggregate `knowledge_graph_source`, for
+     *         provenance -- see SHARED_CONTEXT_CONTRACT_V1.md §2. Advisory only.
      */
     public function record(
         int $learnerId,
@@ -48,7 +56,9 @@ class PedagogySuggestedContentContextRecorder
         ?int $standardId,
         string $studentLevel,
         array $weakConcepts,
-        array $contentData
+        array $contentData,
+        ?string $roleCategory = null,
+        ?string $knowledgeGraphSource = null
     ): ?int {
         try {
             $evidence = array_map(function (array $item) {
@@ -86,6 +96,10 @@ class PedagogySuggestedContentContextRecorder
                     'student_level' => $studentLevel,
                     'weak_concepts' => $evidence,
                     'content_counts' => $contentCounts,
+                    // Additive (Shared Context Graph Phase 2) -- provenance
+                    // only, never consumed by scoring/selection.
+                    'role_category' => $roleCategory,
+                    'knowledge_graph_source' => $knowledgeGraphSource,
                 ],
                 'knowledge_graph_used' => $usedKnowledgeGraph,
                 'sub_institute_id' => $subInstituteId,

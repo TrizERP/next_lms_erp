@@ -123,6 +123,29 @@ class LibraryReportController extends Controller
         return is_mobile($type, "library/reports/bookIssueDue", $res, "view");
     }
 
+    public static function getStudentPendingFeesQuery($sub_institute_id)
+    {
+        return DB::table('tblstudent_fees_master as sfm')
+            ->join('tblstudent_fees_details as sfd', 'sfd.fees_master_id', '=', 'sfm.id')
+            ->whereColumn('sfm.student_id', 's.id')
+            ->where('sfm.sub_institute_id', $sub_institute_id)
+            ->where('sfd.status', '!=', 'paid')
+            ->selectRaw('IFNULL(SUM(sfd.amount - sfd.discount - sfd.paid_amount), 0)');
+    }
+
+    public function getStudentPendingFees(Request $request)
+    {
+        $student_id = $request->input('student_id');
+        $sub_institute_id = session()->get('sub_institute_id');
+        $pending_fees = DB::table('tblstudent_fees_master as sfm')
+            ->join('tblstudent_fees_details as sfd', 'sfd.fees_master_id', '=', 'sfm.id')
+            ->where('sfm.student_id', $student_id)
+            ->where('sfm.sub_institute_id', $sub_institute_id)
+            ->where('sfd.status', '!=', 'paid')
+            ->sum(DB::raw('sfd.amount - sfd.discount - sfd.paid_amount'));
+        return response()->json(['pending_fees' => $pending_fees]);
+    }
+
     public function bookIssueDueReportCreate(Request $request)
     {
         $type = $request->type;
@@ -154,6 +177,7 @@ class LibraryReportController extends Controller
                 $join->on('lb.id', '=', 'library_book_circulations.book_id')->where('lb.sub_institute_id', '=', $sub_institute_id);
             })
             ->selectRaw('s.id as student_id,s.enrollment_no,concat_ws(" ",s.first_name,s.middle_name,s.last_name) as student_name,s.mobile,library_book_circulations.book_id,std.name as standard,d.name as division,IFNULL(li.item_code,"-") as item_code,lb.title as book_title,lb.sub_title as book_sub_title,lb.publisher_name,lb.author_name,library_book_circulations.issued_date,library_book_circulations.due_date,library_book_circulations.return_date')
+            ->addSelect(['pending_fees' => self::getStudentPendingFeesQuery($sub_institute_id)])
             ->when($name, function ($q) use ($name) {
                 $q->where('s.first_name', $name)->oRwhere('s.last_name', $name)->oRwhere('s.middle_name', $name);
             })

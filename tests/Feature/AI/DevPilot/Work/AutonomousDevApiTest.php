@@ -58,7 +58,7 @@ final class AutonomousDevApiTest extends DevStackTestCase
         \Illuminate\Support\Facades\Facade::clearResolvedInstance('router');
         require dirname(__DIR__, 5) . '/routes/ai.php';
 
-        $routes = array_values(array_filter($router->getRoutes()->getRoutes(), fn ($r) => str_contains($r->uri(), 'autonomous-dev')));
+        $routes = array_values(array_filter($router->getRoutes()->getRoutes(), fn ($r) => str_contains($r->uri(), 'autonomous-dev') && ! str_contains($r->uri(), 'module-automation')));
         $this->assertCount(32, $routes);
         foreach ($routes as $route) {
             [$class, $method] = explode('@', $route->getActionName());

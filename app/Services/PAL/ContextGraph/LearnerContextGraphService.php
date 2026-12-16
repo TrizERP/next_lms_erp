@@ -66,6 +66,13 @@ class LearnerContextGraphService
             'edges' => [],
             'stats' => [],
             'root_blockers' => [],
+            // Additive (Shared Context Graph Phase 1): distinguishes "a clean
+            // read genuinely found no projected map yet" (not_synced, the
+            // default here) from "the read itself failed" (graph_unavailable,
+            // set only in the catch below) -- never converting an exception
+            // into an indistinguishable empty result. Absent entirely once
+            // `available` flips true, below.
+            'unavailable_reason' => 'not_synced',
         ];
 
         if ($standardId && $resolvedSubjectId) {
@@ -109,7 +116,10 @@ class LearnerContextGraphService
                     ];
                 }
             } catch (\Throwable) {
-                // Non-blocking if graph connection fails
+                // Non-blocking if graph connection fails -- but the caller
+                // must still be able to tell this apart from a clean read
+                // that found nothing (see 'unavailable_reason' above).
+                $knowledgeGraph['unavailable_reason'] = 'graph_unavailable';
             }
         }
 

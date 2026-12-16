@@ -32,6 +32,8 @@ use Throwable;
  */
 abstract class ModuleAgentPipeline
 {
+    use Concerns\ReportsCycleProgress;
+
     protected const STATE_TTL_SECONDS = 3600;
 
     /** @var array<int, array<string, mixed>> what the agent now running actually did, in order */
@@ -316,7 +318,18 @@ abstract class ModuleAgentPipeline
         return $u ? trim($u->first_name . ' ' . $u->last_name) : null;
     }
 
-    /** Take the cycle lease for a new run. False when another cycle holds it. */
+    /**
+     * The ONE execution lock for a module + institute, held by whichever path is running its pipeline: this module's own
+     * automation cycle, or an orchestrated run (PipelineStageRunner). It is atomic and owner-checked, so the two can never
+     * run together, one path can never release the other's hold, and a crashed holder frees itself when the lock expires.
+     * Other institutes and other modules have their own lock and are never blocked.
+     */
+    public static function execLockName(string $module, int $inst): string
+    {
+        return 'pipeline_exec:' . $module . ':' . $inst;
+    }
+
+    /** Take the cycle lease for a new run. False when another cycle (or an orchestrated run) holds it. */
     private function autoLease(int $inst, string $runId): bool
     {
         $s = $this->autoRaw($inst);
@@ -324,10 +337,25 @@ abstract class ModuleAgentPipeline
         if ($lease && ($lease['until'] ?? 0) > time()) {
             return false;
         }
+        if ($lease && ! empty($lease['run_id'])) {
+            // The previous holder's own lease has run out (its worker died): free the lock IT owned, and only that one.
+            $this->autoUnlock($inst, (string) $lease['run_id']);
+        }
+        if (! Cache::lock(self::execLockName($this->module(), $inst), self::AUTO_LEASE_SECONDS, 'auto|' . $runId)->get()) {
+            return false;
+        }
         $s['lease'] = ['run_id' => $runId, 'until' => time() + self::AUTO_LEASE_SECONDS];
         $this->autoSave($inst, $s);
 
         return true;
+    }
+
+    /** Release the execution lock only if this run still owns it. */
+    private function autoUnlock(int $inst, ?string $runId): void
+    {
+        if ($runId !== null && $runId !== '') {
+            Cache::restoreLock(self::execLockName($this->module(), $inst), 'auto|' . $runId)->release();
+        }
     }
 
     /** Close a cycle: release the lease, stamp the outcome and schedule the next one if still active. */
@@ -338,6 +366,7 @@ abstract class ModuleAgentPipeline
         if (($s['lease']['run_id'] ?? null) === $state['run_id']) {
             $s['lease'] = null;
         }
+        $this->autoUnlock($inst, (string) $state['run_id']);
         $s['last_cycle_at'] = Carbon::now()->toIso8601String();
         $s['last_cycle_status'] = $status;
         $s['last_cycle_run_id'] = $state['run_id'];
@@ -383,7 +412,18 @@ abstract class ModuleAgentPipeline
         if ($n === 1) {
             $scope = $this->resolveScope($inst, $base, $options);
             if (! $scope['year']) {
-                return $this->failure(1, 'No academic year could be resolved for this institute: ' . ($scope['error'] ?? 'no records exist for it.'));
+                $why = 'No academic year could be resolved for this institute: ' . ($scope['error'] ?? 'no records exist for it.');
+                if (! empty($options['auto'])) {
+                    // Make the reason visible to the orchestrator. Only the error text is recorded: the schedule and the cycle count are untouched.
+                    $raw = $this->autoRaw($inst);
+                    if (! empty($raw['active'])) {
+                        $raw['last_error'] = mb_substr($why, 0, 300);
+                        $raw['last_cycle_status'] = 'failed';
+                        $this->autoSave($inst, $raw);
+                    }
+                }
+
+                return $this->failure(1, $why);
             }
 
             $state = [
@@ -540,6 +580,7 @@ abstract class ModuleAgentPipeline
         $state['steps'][array_key_last($state['steps'])] = $record;
         $state['next_step'] = $n + 1;
         Cache::put($this->stateKey($inst, $state['run_id']), $state, self::STATE_TTL_SECONDS);
+        $this->markCycleProgress($inst, $state['run_id'], $n + 1);
         $next = $this->agents()[$n + 1];
 
         return [
@@ -607,6 +648,120 @@ abstract class ModuleAgentPipeline
         return $this->module() . '_pipeline:' . $inst . ':' . $runId;
     }
 
+    // ───────────────── central-orchestrator hooks (see Concerns\ReportsCycleProgress) ─────────────────
+
+    protected function cycleStateKey(int $inst, string $runId): string
+    {
+        return $this->stateKey($inst, $runId);
+    }
+
+    protected function cycleStageNames(): array
+    {
+        return array_map(static fn (array $a): string => (string) $a['name'], $this->agents());
+    }
+
+    protected function cycleContext(int $inst): ?McpRequestContext
+    {
+        $s = $this->autoRaw($inst);
+        if (empty($s['active']) || empty($s['ctx'])) {
+            return null;
+        }
+        $c = $s['ctx'];
+
+        return new McpRequestContext((int) $c['user'], (string) $c['role'], $inst, [$inst], $c['profile'] ?? null, $c['client'] ?? null, null, $c['term'] ?? null, true, false);
+    }
+
+    protected function cycleLeaseHeld(int $inst): bool
+    {
+        return (bool) $this->autoState($inst)['cycle_running'];
+    }
+
+    /** Seconds since the live lease was taken or last renewed (the lease runs AUTO_LEASE_SECONDS from then). */
+    protected function cycleLeaseAge(int $inst): ?int
+    {
+        $lease = $this->autoRaw($inst)['lease'] ?? null;
+        $until = is_array($lease) ? (int) ($lease['until'] ?? 0) : 0;
+
+        return $until > time() ? max(0, self::AUTO_LEASE_SECONDS - ($until - time())) : null;
+    }
+
+    protected function cycleLeasedRunId(int $inst): ?string
+    {
+        return $this->autoState($inst)['running_run_id'] ?? null;
+    }
+
+    protected function cycleLastOutcome(int $inst): ?array
+    {
+        $a = $this->autoState($inst);
+        if (empty($a['last_cycle_at']) && empty($a['last_error'])) {
+            return null;
+        }
+        $err = $a['last_error'] ? (string) $a['last_error'] : null;
+
+        return [
+            'status' => $a['last_cycle_status'],
+            'at' => $a['last_cycle_at'],
+            'error' => $err,
+            'diagnosis' => $err ? \App\Domain\AI\Orchestration\FailureDiagnosis::classify($err) : null,
+        ];
+    }
+
+    /** The automation failed because a required input (an academic year) is missing; the Admin can answer it. */
+    protected function cyclePendingInput(int $inst): ?array
+    {
+        $a = $this->autoState($inst);
+        $err = (string) ($a['last_error'] ?? '');
+        if (empty($a['active']) || $err === '' || ! in_array((string) $a['last_cycle_status'], ['failed', 'error'], true) || stripos($err, 'academic year') === false) {
+            return null;
+        }
+        $d = \App\Domain\AI\Orchestration\FailureDiagnosis::classify($err);
+
+        return in_array($d['cause'], ['missing_input', 'no_data'], true)
+            ? ['field' => 'academic_year', 'question' => 'Which academic year should this automation use? (for example 2025)', 'why' => mb_substr($err, 0, 300)]
+            : null;
+    }
+
+    /**
+     * Save the Admin's answer into this automation's own options and make its next cycle due now. The automation's own
+     * scheduler then runs it exactly as it always does; nothing is run here and nothing is duplicated.
+     *
+     * @return array<string, mixed>
+     */
+    public function answerAutoInput(int $inst, string $field, string $value): array
+    {
+        if ($field !== 'academic_year' || ! preg_match('/^(19|20)\d{2}$/', $value)) {
+            return ['saved' => false, 'reason' => 'Enter the academic year as four digits, for example 2025.'];
+        }
+        $s = $this->autoRaw($inst);
+        if (empty($s['active']) || $this->cyclePendingInput($inst) === null) {
+            return ['saved' => false, 'reason' => 'This automation is not waiting for an academic year.'];
+        }
+        $s['options'] = ($s['options'] ?? []) + [];
+        $s['options']['academic_year'] = (int) $value;
+        $s['last_error'] = null;
+        $s['next_run_at'] = Carbon::now()->toIso8601String();
+        $this->autoSave($inst, $s);
+
+        return ['saved' => true, 'next_run_at' => $s['next_run_at']];
+    }
+
+    protected function takeCycleLease(int $inst): bool
+    {
+        $runId = (string) (Cache::get($this->cycleProgressKey($inst))['run_id'] ?? '');
+
+        return $runId !== '' && $this->autoLease($inst, $runId);
+    }
+
+    protected function releaseCycleLease(int $inst): void
+    {
+        $s = $this->autoRaw($inst);
+        if (! empty($s['lease'])) {
+            $this->autoUnlock($inst, (string) ($s['lease']['run_id'] ?? ''));
+            $s['lease'] = null;
+            $this->autoSave($inst, $s);
+        }
+    }
+
     // ───────────────────────── trace helpers ─────────────────────────
 
     /**
@@ -671,6 +826,7 @@ abstract class ModuleAgentPipeline
         $t = microtime(true);
         try {
             $raw = $this->registry->execute($tool, $args, $ctx);
+            app(\App\Services\Mcp\McpAuditService::class)->logInProcess($tool, $args, $ctx, 'module_pipeline');
             $result = $raw['result'] ?? $raw;
             if (! is_array($result)) {
                 $result = ['success' => false, 'message' => 'Tool returned no result.'];
@@ -678,6 +834,7 @@ abstract class ModuleAgentPipeline
                 $result = ['success' => true, 'message' => (string) ($result['headline'] ?? ''), 'data' => $result];
             }
         } catch (Throwable $e) {
+            app(\App\Services\Mcp\McpAuditService::class)->logInProcess($tool, $args, $ctx, 'module_pipeline', $e);
             $result = ['success' => false, 'message' => $e->getMessage(), 'data' => null];
         }
 

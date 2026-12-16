@@ -72,6 +72,13 @@ abstract class AiController extends Controller
             return $this->failure($exception->getMessage(), 403);
         }
 
+        if ($exception instanceof \App\Exceptions\GraphUnavailableException) {
+            // The message names the Bolt URI and credentials; the caller gets a fixed one.
+            report($exception);
+
+            return $this->failure('The knowledge graph is temporarily unavailable. Please try again shortly.', 503);
+        }
+
         if ($exception instanceof \RuntimeException) {
             // Domain-level refusals — governance, decisions, workflow state — are
             // meaningful to the caller and safe to show.

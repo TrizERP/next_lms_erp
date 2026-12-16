@@ -87,6 +87,49 @@ ContextAssemblyContract
 product's adapter class implements this by calling its existing service(s) (§2 above) and mapping the
 result; the contract itself has no implementation of its own and is not a new runtime dependency.
 
+### 5.1 K-12 — Implemented (2026-12-14)
+
+Gate 3+ approved and built for K-12 only (G2G/Enterprise Brain are separate, independent efforts per
+product). Per §1's own constraint, every wrapped class below is called, never modified.
+
+- **New**: `app/Domain/SharedContext/ContextAssemblyContract.php`, `ContextObject.php` (readonly DTO,
+  the schema from `SHARED_CONTEXT_MODEL.md` §2/§8, 24 fields incl. `contextSchemaVersion = 1`),
+  `Rejected.php` (readonly, single `reason` field, validated against the three documented values),
+  `ContextAssembler.php` (the adapter).
+- **New route/controller**: `GET /api/pal/shared-context/{entityType?}/{entityId?}` →
+  `App\Http\Controllers\api\PAL\SharedContextController`, inside the existing `api/pal` + `pal.auth`
+  group, alongside `context-graph`/`course-context`/`assessment-context`. Both segments optional so
+  `ambiguous_scope` (type without id) and a valid sparse object (neither given) are both reachable over
+  real HTTP, not only by calling the assembler directly.
+- **Wrapped, unmodified**: `AiContextService::resolve()` (module/`authorizationScope`, enrichment only —
+  wrapped in try/catch, degrades to empty on failure rather than failing assembly, per §6's error-recovery
+  rule applied generally), `ContextGraphResolver::forSubject()` (knowledge/activity data — the only
+  graph-reading path used; no new Cypher), `TeacherClassScopeService::isStudentInTeacherScope()`/
+  `allowedStudentIds()`, `DecisionGate::historyFor()`, `RoleWorkspaceApiController::roleKeyFor()` (for the
+  native `role` field, since `pal_auth`'s own role is coarse — student/admin/staff only).
+- **One sanctioned additive change**: `AiAuditLogger::CONTEXT_ASSEMBLED = 'context.assembled'` constant,
+  per §4's own "may be added" allowance. `ai_audit_logs` unchanged.
+- **Authorization**: re-checked inside `ContextAssembler::assemble()`, not assumed from `$scope` (§2's own
+  rule) — replicates `PalApiAuth::authorizeLearner()`'s self-check/admin-bypass/teacher-class-scope logic,
+  because this route's params aren't named `learnerId`/`learner_id`/`sessionId`, so PalApiAuth's own
+  per-route scoping never fires for it (same reason `CourseContextController`/`AssessmentContextController`
+  already re-check their own scope rather than relying on the middleware).
+- **Deviation from this section's literal signature** (documented, not silent): `historyFor()` here takes
+  an additional optional `$scope` parameter. The real callee, `DecisionGate::historyFor(int, McpRequestContext)`,
+  requires a tenant-scoped context to enforce `sub_institute_id` isolation — calling it with none would mean
+  either hard-coding a tenant or re-deriving trust inside the method, both against this initiative's own
+  "never trust tenant/user from anywhere but the verified caller" rule. See `ContextAssemblyContract.php`'s
+  own docblock for the full reasoning.
+- **Not implemented, deliberately**: the fine-grained subject-teacher scope check
+  (`isCourseInTeacherScope`) that `CourseContextController`/`AssessmentContextController` apply for their
+  own dedicated (standard, subject) endpoints is not replicated for this generic route's non-student entity
+  grains (teacher/curriculum/assessment) — only a same-tenant check applies there. Full detail in
+  `K12_IMPLEMENTATION.md` (Shared Context Graph section).
+- **Verified**: `php -l` on every new/modified file; `tests/Feature/Pal` (baseline, unchanged) and new
+  `tests/Feature/SharedContext/K12ContextAssemblerTest.php`; a live `php artisan tinker` check against the
+  real dev database for the happy path and the cross-tenant/cross-student denial path, sentinel rows
+  deleted afterward. See `K12_IMPLEMENTATION.md` for exact counts and evidence.
+
 ## 6. Context Lifecycle
 
 | Stage | Behavior | Reuses |

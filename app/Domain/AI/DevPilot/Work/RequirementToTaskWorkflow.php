@@ -112,6 +112,13 @@ final class RequirementToTaskWorkflow
 
         return $this->locked($scope, $requirementId, function () use ($scope, $requirementId, $onEvent): array {
             $requirement = $this->requirements->find($scope, $requirementId);
+            // A request killed mid-analysis (server restart, timeout) leaves the requirement 'analysing' for ever; after the
+            // run's own time limit plus a margin nothing can still be working on it, so let it be started again.
+            if ($requirement->status === RequirementStatus::Analysing->value
+                && $requirement->updated_at !== null
+                && $requirement->updated_at->lt(now()->subSeconds($this->policy->runTimeout() + 180))) {
+                $requirement->forceFill(['status' => RequirementStatus::Draft->value])->save();
+            }
             if (! RequirementStatus::from($requirement->status)->canStartAnalysis()) {
                 throw WorkException::conflict("Requirement {$requirement->reference} is {$requirement->status}; continue its run instead of starting a new one.");
             }
@@ -171,7 +178,7 @@ final class RequirementToTaskWorkflow
                 $emit('orchestration.resumed', ['run_reference' => $reference, 'rerun' => [], 'resumes' => $state['resumes']]);
             }
             $this->supersede($state, $scope);
-            $this->retryFailed($state, $requirement);
+            $this->retryFailed($state, $scope, $requirement);
 
             return $this->run($state, $scope, $requirement, $emit, $startedAt, (int) ($state['duration_ms'] ?? 0));
         });
@@ -292,7 +299,23 @@ final class RequirementToTaskWorkflow
             'phase' => $phase,
             'questions' => $requirement->status === RequirementStatus::NeedsClarification->value ? array_values((array) $requirement->clarification_questions) : [],
             'tasks' => ['total' => $tasks->count(), 'by_status' => $tasks->countBy('status')->all()],
-            'pending_approvals' => $pending->map(static fn (DevApproval $a) => $a->only(['id', 'subject_type', 'subject_id', 'kind', 'summary']))->all(),
+            'pending_approvals' => $pending->map(static function (DevApproval $a): array {
+                $row = $a->only(['id', 'subject_type', 'subject_id', 'kind', 'summary']);
+                // The change itself, so the approver decides on the actual code and not on a one-line summary.
+                $details = (array) ($a->details ?? []);
+                $diff = '';
+                foreach ((array) ($details['diffs'] ?? []) as $path => $text) {
+                    $diff .= (string) $text . "\n";
+                }
+                if ($diff === '' && is_string($details['diff'] ?? null)) {
+                    $diff = $details['diff'];
+                }
+                if ($diff !== '') {
+                    $row['diff'] = mb_substr($diff, 0, 30000);
+                }
+
+                return $row;
+            })->all(),
             'startable' => $startable,
             'stuck' => $stuck,
         ];
@@ -306,6 +329,7 @@ final class RequirementToTaskWorkflow
      */
     private function run(array $state, McpRequestContext $scope, DevRequirement $requirement, callable $emit, float $startedAt, int $carriedMs): array
     {
+        @set_time_limit($this->policy->runTimeout() + 60);
         $deadline = time() + $this->policy->runTimeout();
 
         // Whatever the run already holds: the planning steps, or the steps reopened above.
@@ -345,6 +369,11 @@ final class RequirementToTaskWorkflow
     {
         if (! in_array($requirement->status, [RequirementStatus::Approved->value, RequirementStatus::InProgress->value], true)) {
             return null;
+        }
+        foreach ($state['tasks'] as $entry) {
+            if (($entry['origin'] ?? '') === 'dev_fix' && ($entry['status'] ?? '') === 'awaiting_approval') {
+                return null;
+            }
         }
         $workspace = (string) $requirement->workspace_key;
         $this->syncSandboxDecisions($scope, $requirement);
@@ -446,8 +475,20 @@ final class RequirementToTaskWorkflow
     private function reconcile(array &$state, McpRequestContext $scope, callable $emit): void
     {
         foreach ($state['tasks'] as $tid => $entry) {
-            if (($entry['origin'] ?? '') !== 'dev_task' || ! empty($entry['dev_reconciled'])
-                || ! in_array($entry['status'], OrchestrationRunStore::TERMINAL, true)) {
+            if (! empty($entry['dev_reconciled']) || ! in_array($entry['status'], OrchestrationRunStore::TERMINAL, true)) {
+                continue;
+            }
+            if (($entry['origin'] ?? '') === 'dev_fix') {
+                if ($entry['status'] === 'completed') {
+                    $this->store->appendLog($state, 'info', 'dev.task.fixed', (string) ($entry['summary'] ?? 'Error fixing finished.'), ['task_id' => $tid]);
+                    $this->store->updateTask($state, (string) $tid, ['dev_reconciled' => true], $scope);
+                } elseif ($entry['status'] !== 'awaiting_approval') {
+                    $this->store->appendLog($state, 'warning', 'dev.task.fix_skipped', (string) ($entry['error'] ?? $entry['summary'] ?? 'Error fixing did not complete.'), ['task_id' => $tid]);
+                    $this->store->updateTask($state, (string) $tid, ['status' => 'skipped', 'dev_reconciled' => true], $scope);
+                }
+                continue;
+            }
+            if (($entry['origin'] ?? '') !== 'dev_task') {
                 continue;
             }
             $task = $this->taskOf($scope, (string) $tid);
@@ -477,7 +518,7 @@ final class RequirementToTaskWorkflow
             $result = (array) ($entry['result'] ?? []);
             $verdict = self::verdict($record->agent_key, $result);
             if ($verdict !== null) {
-                $this->executions->fail($scope, $record->id, $verdict[0], $verdict[1]);
+                $this->executions->fail($scope, $record->id, $verdict[0], $verdict[1], $result);
                 $this->note($state, $emit, 'warning', 'dev.task.failed', "{$task->reference}: {$verdict[1]}", $task);
 
                 return;
@@ -603,7 +644,7 @@ final class RequirementToTaskWorkflow
     private function supersede(array &$state, McpRequestContext $scope): void
     {
         foreach ($state['tasks'] as $tid => $entry) {
-            if (($entry['origin'] ?? '') !== 'dev_task' || $entry['status'] !== 'pending') {
+            if (! in_array($entry['origin'] ?? '', ['dev_task', 'dev_fix'], true) || $entry['status'] !== 'pending') {
                 continue;
             }
             $task = $this->taskOf($scope, (string) $tid);
@@ -636,14 +677,63 @@ final class RequirementToTaskWorkflow
      *
      * @param  array<string, mixed>  $state
      */
-    private function retryFailed(array &$state, DevRequirement $requirement): void
+    private function retryFailed(array &$state, McpRequestContext $scope, DevRequirement $requirement): void
     {
         $failed = DevTask::forInstitute($requirement->sub_institute_id)->where('requirement_id', $requirement->id)
             ->where('status', TaskStatus::Failed->value)->orderBy('id')->get();
         foreach ($failed as $task) {
+            if ($task->task_type === TaskType::Testing->value) {
+                $this->queueFixForFailedTests($state, $scope, $requirement, $task);
+            }
             $this->tasks->move($task, TaskStatus::Ready);
             $this->store->appendLog($state, 'info', 'dev.task.retry', "{$task->reference} is tried again.", ['dev_task_id' => $task->id]);
         }
+    }
+
+    /**
+     * When a testing task failed because tests or TypeScript checks failed, run the error-fixing agent in the same
+     * sandbox before re-running the tests; otherwise retrying tests on unchanged code would fail identically forever.
+     *
+     * @param  array<string, mixed>  $state
+     */
+    private function queueFixForFailedTests(array &$state, McpRequestContext $scope, DevRequirement $requirement, DevTask $task): void
+    {
+        $latest = DevExecutionRecord::forInstitute($requirement->sub_institute_id)
+            ->where('task_id', $task->id)->latest('id')->first();
+        if ($latest === null || $latest->error_code !== 'tests_failed') {
+            return;
+        }
+        $descriptor = $this->agents->find('dev_error_fixing', $requirement->sub_institute_id);
+        if ($descriptor === null) {
+            return;
+        }
+        $testResult = is_array($latest->output) && $latest->output !== []
+            ? $latest->output
+            : [
+                'passed' => false,
+                'command' => $requirement->repository?->test_command ?: $this->policy->testCommand(),
+                'output' => (string) ($latest->safe_error ?? ''),
+            ];
+        $this->store->addTasks($state, [[
+            'task_id' => sprintf('dev_fix_%d_%d', $task->id, count($state['tasks']) + 1),
+            'agent_key' => 'dev_error_fixing',
+            'agent_name' => $descriptor->name,
+            'product' => self::PRODUCT,
+            'module' => self::MODULE,
+            'execution_mode' => 'sequential',
+            'depends_on' => [],
+            'input' => [
+                'workspace' => (string) $requirement->workspace_key,
+                'requirement' => TaskInputBuilder::requirementText($requirement),
+                'requirement_id' => $requirement->id,
+                'task_id' => $task->id,
+                'task_reference' => $task->reference,
+                'test_result' => $testResult,
+            ],
+            'max_retries' => 0,
+            'origin' => 'dev_fix',
+            'reason' => mb_substr("Fix test/compile failures before retrying {$task->reference}", 0, 240),
+        ]], $scope);
     }
 
     // --- helpers -----------------------------------------------------------------------------------------------------

@@ -189,6 +189,15 @@ return [
             'max_output_tokens' => (int) env('DEEPSEEK_MAX_OUTPUT_TOKENS', 0),
             'api_type' => env('DEEPSEEK_API_TYPE', 'DEEPSEEK_API_KEY'),
         ],
+
+        'anthropic' => [
+            'api_key' => env('ANTHROPIC_API_KEY'),
+            'base_url' => env('ANTHROPIC_BASE_URL', 'https://api.anthropic.com/v1'),
+            'model' => env('ANTHROPIC_MODEL', 'claude-sonnet-4-20250514'),
+            'timeout' => (int) env('ANTHROPIC_REQUEST_TIMEOUT', 120),
+            'max_output_tokens' => (int) env('ANTHROPIC_MAX_OUTPUT_TOKENS', 8192),
+            'api_type' => env('ANTHROPIC_API_TYPE', 'anthropic'),
+        ],
     ],
 
     'rate_limit' => [
@@ -2311,6 +2320,21 @@ return [
     */
     'dev_pilot' => [
         'enabled' => (bool) env('AI_DEV_PILOT_ENABLED', false),
+        // Lets an administrator write an approved, tested sandbox change into the real application (see LiveApplyService). Off by default.
+        'live_apply_enabled' => (bool) env('AI_DEV_PILOT_LIVE_APPLY', false),
+        'live_root' => env('AI_DEV_PILOT_LIVE_ROOT', ''),
+        'seed_build_root' => env('AI_DEV_PILOT_SEED_BUILD_ROOT', ''),
+        // The Next.js frontend folder (sandbox paths "frontend/..." are written and committed there). Empty: a sibling "lms_k12" folder if present.
+        'frontend_root' => env('AI_DEV_PILOT_FRONTEND_ROOT', ''),
+        // Lets an administrator commit and push applied changes to their git branch (GitPublishService). Off by default.
+        'git_publish_enabled' => (bool) env('AI_DEV_PILOT_GIT_PUBLISH', false),
+        'protected_branches' => env('AI_DEV_PILOT_PROTECTED_BRANCHES', 'main,master,production,prod,release'),
+        // Optional: the identity commits are made under, and the folder holding the administrator's .gitconfig, for servers that run without HOME.
+        'git_author_name' => env('AI_DEV_PILOT_GIT_AUTHOR_NAME', ''),
+        'git_author_email' => env('AI_DEV_PILOT_GIT_AUTHOR_EMAIL', ''),
+        'git_home' => env('AI_DEV_PILOT_GIT_HOME', ''),
+        // Lets an administrator run an additive migration an agent wrote (MigrationApplyService). Off by default; needs live_apply_enabled too.
+        'migrate_enabled' => (bool) env('AI_DEV_PILOT_MIGRATE', false),
         'sandbox_root' => env('AI_DEV_PILOT_SANDBOX_ROOT'),
         'seed_path' => env('AI_DEV_PILOT_SEED_PATH'),
         'ai_module' => env('AI_DEV_PILOT_MODULE', 'agent_reasoning'),

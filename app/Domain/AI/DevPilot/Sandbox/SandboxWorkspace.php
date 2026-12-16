@@ -57,7 +57,7 @@ final class SandboxWorkspace
         if ($seed === '' || ! is_dir($seed)) {
             throw new SandboxViolation('The sample repository to start from is not available.');
         }
-        self::copyTree(realpath($seed), realpath($repo), $policy);
+        self::copyTree(realpath($seed), realpath($repo), $policy, new PathGuard((string) realpath($repo), $policy));
 
         $ws = self::assemble($policy, $instituteId, $runKey, $base, $mirror);
         $ws->runner->initRepository();
@@ -98,7 +98,10 @@ final class SandboxWorkspace
         $guard = new PathGuard($repo, $policy);
         $audit = new DevAuditTrail($control, $runKey, $instituteId, $mirror);
 
-        return new self($runKey, $instituteId, $realBase, $repo, $control, $guard, new CommandRunner($guard, $policy, $audit, $repo, $control), $audit, $policy);
+        $runner = new CommandRunner($guard, $policy, $audit, $repo, $control);
+        $runner->relocateGitDir();
+
+        return new self($runKey, $instituteId, $realBase, $repo, $control, $guard, $runner, $audit, $policy);
     }
 
     public function repoPath(): string
@@ -237,6 +240,26 @@ final class SandboxWorkspace
     }
 
     /**
+     * What writing these files would change, as unified diffs against the files as they are now. Shown to the approver next to
+     * the new content, so a decision is made on the actual change.
+     *
+     * @param  array<string, string>  $files
+     * @return array<string, string> path => diff
+     */
+    public function diffFor(array $files): array
+    {
+        $out = [];
+        foreach ($files as $path => $content) {
+            $rel = $this->guard->clean((string) $path);
+            $abs = $this->repo . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $rel);
+            $old = is_file($abs) && ! is_link($abs) ? (string) file_get_contents($abs) : null;
+            $out[$rel] = mb_substr(UnifiedDiff::make($rel, $old, (string) $content), 0, 20000);
+        }
+
+        return $out;
+    }
+
+    /**
      * @param  array<string, string>  $files
      * @return array<string, string>
      */
@@ -253,7 +276,7 @@ final class SandboxWorkspace
         return $out;
     }
 
-    private static function copyTree(string $from, string $to, DevPilotPolicy $policy): void
+    private static function copyTree(string $from, string $to, DevPilotPolicy $policy, PathGuard $guard): void
     {
         $count = 0;
         $iterator = new \RecursiveIteratorIterator(
@@ -262,7 +285,8 @@ final class SandboxWorkspace
         );
         foreach ($iterator as $item) {
             $rel = str_replace('\\', '/', substr($item->getPathname(), strlen($from) + 1));
-            if ($item->isLink() || preg_match('#(^|/)\.git(/|$)#', $rel) === 1) {
+            // Credentials (.env, keys, ...) are never copied in: a script run in the sandbox could read them.
+            if ($item->isLink() || preg_match('#(^|/)\.git(/|$)#', $rel) === 1 || $guard->isSecret($rel)) {
                 continue;
             }
             if (++$count > $policy->maxFiles()) {

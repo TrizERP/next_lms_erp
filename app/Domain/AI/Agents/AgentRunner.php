@@ -11,6 +11,7 @@ use App\Domain\AI\Support\AiAuditLogger;
 use App\Domain\Governance\GovernanceValidator;
 use App\Domain\KnowledgeGraph\GraphQueryService;
 use App\Domain\Ontology\EntityResolver;
+use App\Domain\SharedContext\ContextAssemblyContract;
 use App\Services\Mcp\McpRequestContext;
 use App\Services\PAL\ContextGraph\ContextGraphResolver;
 use Illuminate\Contracts\Container\Container;
@@ -47,6 +48,21 @@ class AgentRunner
         private readonly ExplanationBuilder $explanations,
         private readonly RecommendationDrafter $recommendations,
         private readonly ContextGraphResolver $contextGraph,
+        // Additive (Shared Context Graph Phase 2). Threaded into every
+        // AgentContext this runner builds, so AgentContext::sharedContextFor()
+        // has a real resolved contract rather than falling back to its own
+        // lazy app() resolution. No existing agent is required to call it.
+        //
+        // Nullable with a default, deliberately -- not a hard constructor
+        // requirement. AgentRunner is directly constructed with positional
+        // arguments (bypassing the container, and this exact 12-argument
+        // list) in two existing DevPilot test files
+        // (DevPilotWorkflowTest.php, Work/DevStackTestCase.php). A required
+        // 13th argument there is a hard ArgumentCountError, not a
+        // behavior change -- the AiServiceProvider binding (the only
+        // production call site) still passes the real resolved contract
+        // explicitly, unaffected by this default.
+        private readonly ?ContextAssemblyContract $sharedContext = null,
     ) {
     }
 
@@ -119,6 +135,7 @@ class AgentRunner
             explanations: $this->explanations,
             recommendations: $this->recommendations,
             contextGraph: $this->contextGraph,
+            sharedContext: $this->sharedContext,
         );
 
         $this->audit->record(AiAuditLogger::AGENT_RUN_STARTED, $scope, [

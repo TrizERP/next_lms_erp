@@ -58,6 +58,18 @@ class Kernel extends ConsoleKernel
             app(\App\Services\Lms\CourseCatalogueHierarchyValidator::class)->tickActiveAgents();
         })->everyMinute()->name('course-catalogue-agent-tick')->withoutOverlapping();
 
+        $schedule->call(function () {
+            app(\App\Services\Lms\PalAgentPipelineService::class)->tickActiveAgents();
+        })->everyMinute()->name('pal-agent-tick')->withoutOverlapping();
+
+        $schedule->call(function () {
+            app(\App\Services\Lms\EngagementAgentPipelineService::class)->tickActiveAgents();
+        })->everyMinute()->name('engagement-agent-tick')->withoutOverlapping();
+
+        $schedule->call(function () {
+            app(\App\Services\Lms\CurriculumPlanningAgentPipelineService::class)->tickActiveAgents();
+        })->everyMinute()->name('curriculum-planning-agent-tick')->withoutOverlapping();
+
         // Fees Agentic Intelligence: sweeps k12_fees + k12_fees_predictive for
         // every tenant with continuous monitoring switched on
         // (POST /api/ai/fees/agent/start) and due per its own interval. A

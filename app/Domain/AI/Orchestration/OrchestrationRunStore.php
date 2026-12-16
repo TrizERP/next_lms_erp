@@ -184,7 +184,7 @@ final class OrchestrationRunStore implements StepBoard
     }
 
     /** Task statuses that are final for a pass over the DAG. */
-    public const TERMINAL = ['completed', 'skipped', 'failed', 'rejected', 'timed_out', 'blocked_by_dependency', 'awaiting_approval'];
+    public const TERMINAL = ['completed', 'skipped', 'failed', 'rejected', 'timed_out', 'blocked_by_dependency', 'awaiting_approval', 'awaiting_input'];
 
     /**
      * Save the full run state to workflow_runs.state and renew the worker's lease (timeout_at). This is what makes a
@@ -577,6 +577,7 @@ final class OrchestrationRunStore implements StepBoard
                     'product' => is_array($state) ? ($state['product'] ?? 'shared') : 'shared',
                     'request' => is_array($state) ? ($state['request'] ?? '') : '',
                     'task_count' => is_array($state) ? count((array) ($state['tasks'] ?? [])) : 0,
+                    'tasks' => $this->briefTasks($state),
                     'handoff_count' => is_array($state) ? count((array) ($state['handoffs'] ?? [])) : 0,
                     'knowledge_graph_used' => is_array($state) ? (bool) ($state['knowledge_graph_used'] ?? false) : false,
                     'summary' => is_array($state) ? ($state['summary'] ?? null) : null,
@@ -603,6 +604,7 @@ final class OrchestrationRunStore implements StepBoard
                     'product' => $state['product'] ?? 'shared',
                     'request' => $state['request'] ?? '',
                     'task_count' => count((array) ($state['tasks'] ?? [])),
+                    'tasks' => $this->briefTasks($state),
                     'handoff_count' => count((array) ($state['handoffs'] ?? [])),
                     'knowledge_graph_used' => (bool) ($state['knowledge_graph_used'] ?? false),
                     'summary' => $state['summary'] ?? null,
@@ -618,6 +620,52 @@ final class OrchestrationRunStore implements StepBoard
         }
 
         return array_slice($out, 0, $limit);
+    }
+
+    /**
+     * One short line per task for the run list: which agent, in which module, how it ended. The same fields the run detail
+     * already shows, trimmed; no agent input or output is included.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function briefTasks(mixed $state): array
+    {
+        if (! is_array($state)) {
+            return [];
+        }
+
+        $out = [];
+        foreach ((array) ($state['tasks'] ?? []) as $task) {
+            if (! is_array($task)) {
+                continue;
+            }
+            $summary = trim((string) ($task['summary'] ?? ''));
+            $error = trim((string) ($task['error'] ?? ''));
+            $status = (string) ($task['status'] ?? 'pending');
+            // The stage ledger / question / approval a staged pipeline attached (PipelineStageRunner), and a named cause
+            // for any failure: all read from what the task really recorded.
+            $orch = is_array($task['result'] ?? null) && is_array($task['result']['_orchestration'] ?? null) ? $task['result']['_orchestration'] : [];
+            $diagnosis = $orch['diagnosis'] ?? (in_array($status, ['failed', 'timed_out', 'rejected'], true) ? FailureDiagnosis::classify($error !== '' ? $error : $summary) : null);
+            $out[] = array_filter([
+                'task_id' => (string) ($task['task_id'] ?? ''),
+                'agent_key' => (string) ($task['agent_key'] ?? ''),
+                'agent_name' => (string) ($task['agent_name'] ?? $task['agent_key'] ?? ''),
+                'module' => (string) ($task['module'] ?? ''),
+                'status' => $status,
+                'summary' => $summary !== '' ? mb_substr($summary, 0, 200) : null,
+                'error' => $error !== '' ? mb_substr($error, 0, 200) : null,
+                'stages' => $orch['stages'] ?? null,
+                'completed_stages' => $orch['completed_stages'] ?? null,
+                'stage_count' => $orch['stage_count'] ?? null,
+                'resumes' => $orch['resumes'] ?? null,
+                'notes' => $orch['notes'] ?? null,
+                'diagnosis' => $diagnosis,
+                'input_request' => $orch['input_request'] ?? null,
+                'approval' => $orch['approval'] ?? null,
+            ], static fn ($v) => $v !== null);
+        }
+
+        return $out;
     }
 
     private function cacheState(array $state): void
@@ -760,6 +808,7 @@ final class OrchestrationRunStore implements StepBoard
             'running' => 'running',
             'skipped', 'blocked_by_dependency' => 'skipped',
             'awaiting_approval' => 'awaiting_approval',
+            'awaiting_input' => 'awaiting_input',
             'failed', 'rejected', 'timed_out' => 'failed',
             default => 'pending',
         };
@@ -770,7 +819,7 @@ final class OrchestrationRunStore implements StepBoard
         return match ($status) {
             'completed', 'completed_with_warnings', 'partial' => 'completed',
             'failed' => 'failed',
-            'awaiting_approval' => 'awaiting_approval',
+            'awaiting_approval', 'awaiting_input' => 'awaiting_approval',
             'cancelled' => 'cancelled',
             default => 'running',
         };

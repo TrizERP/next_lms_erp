@@ -245,24 +245,64 @@ class AdmissionMcpService
      * @param  array<string, mixed>  $arguments
      * @return array<string, mixed>
      */
-    public function updateEnquiry(McpRequestContext $context, array $arguments): array
+    /**
+     * Show what an update WOULD change, and write nothing. The same checks as the write itself (writable fields, a real enquiry in this
+     * school and year, a registration where one is needed), so a preview that passes is one the write will accept.
+     *
+     * @return array<string, mixed>
+     */
+    public function previewUpdateEnquiry(McpRequestContext $context, array $arguments): array
+    {
+        $plan = $this->planUpdateEnquiry($context, $arguments);
+
+        if (isset($plan['failure'])) {
+            return $plan['failure'];
+        }
+
+        $changes = [];
+
+        foreach ($plan['clean'] as $field => $value) {
+            $table = $this->fieldOwners[$field];
+            $row = $table === 'admission_enquiry' ? $plan['enquiry'] : $plan['registration'];
+            $changes[] = [
+                'field' => $field,
+                'label' => $this->requiredFields[$field],
+                'from' => $row !== null && isset($row->{$field}) && $row->{$field} !== '' ? (string) $row->{$field} : null,
+                'to' => $value,
+            ];
+        }
+
+        return ToolResult::success(
+            'admissions.updateEnquiry',
+            sprintf('These %d change%s will be written to enquiry #%d once you confirm.', count($changes), count($changes) === 1 ? '' : 's', $plan['enquiry_id']),
+            ['enquiry_id' => $plan['enquiry_id'], 'changes' => $changes],
+            ['requiresConfirmation' => true]
+        );
+    }
+
+    /**
+     * Validate an update and work out where each value goes. Writes nothing.
+     *
+     * @return array{failure: array}|array{enquiry_id: int, clean: array<string, string>, byTable: array, enquiry: object, registration: ?object}
+     */
+    private function planUpdateEnquiry(McpRequestContext $context, array $arguments): array
     {
         $enquiryId = (int) ($arguments['enquiry_id'] ?? 0);
         $updates = is_array($arguments['updates'] ?? null) ? $arguments['updates'] : [];
 
         if ($enquiryId <= 0) {
-            return ToolResult::failure('admissions.updateEnquiry', 'A valid enquiry is required.', 'MISSING_ENQUIRY_ID');
+            return ['failure' => ToolResult::failure('admissions.updateEnquiry', 'A valid enquiry is required.', 'MISSING_ENQUIRY_ID')];
         }
 
         $rejected = array_values(array_diff(array_keys($updates), array_keys($this->requiredFields)));
 
         if ($rejected !== []) {
-            return ToolResult::failure(
+            return ['failure' => ToolResult::failure(
                 'admissions.updateEnquiry',
                 'This tool may only set the fields required to confirm an admission.',
                 'FIELD_NOT_WRITABLE',
                 ['rejected_fields' => $rejected, 'writable_fields' => array_keys($this->requiredFields)]
-            );
+            )];
         }
 
         $clean = [];
@@ -276,11 +316,11 @@ class AdmissionMcpService
         }
 
         if ($clean === []) {
-            return ToolResult::failure(
+            return ['failure' => ToolResult::failure(
                 'admissions.updateEnquiry',
                 'No values were supplied to set.',
                 'NOTHING_TO_UPDATE'
-            );
+            )];
         }
 
         $enquiry = DB::table('admission_enquiry')
@@ -290,7 +330,7 @@ class AdmissionMcpService
             ->first();
 
         if (! $enquiry) {
-            return ToolResult::failure('admissions.updateEnquiry', 'Admission enquiry not found.', 'RECORD_NOT_FOUND');
+            return ['failure' => ToolResult::failure('admissions.updateEnquiry', 'Admission enquiry not found.', 'RECORD_NOT_FOUND')];
         }
 
         $byTable = [];
@@ -305,14 +345,28 @@ class AdmissionMcpService
             ->first();
 
         if (isset($byTable['admission_registration']) && ! $registration) {
-            return ToolResult::failure(
+            return ['failure' => ToolResult::failure(
                 'admissions.updateEnquiry',
                 'This enquiry has no registration record yet, so those fields cannot be set. '
                 . 'Register the applicant first.',
                 'NOT_REGISTERED',
                 ['fields_needing_registration' => array_keys($byTable['admission_registration'])]
-            );
+            )];
         }
+
+        return ['enquiry_id' => $enquiryId, 'clean' => $clean, 'byTable' => $byTable, 'enquiry' => $enquiry, 'registration' => $registration];
+    }
+
+    /** The write itself. Reached only through the tool's confirmation gate (see AdmissionsUpdateEnquiryTool). */
+    public function updateEnquiry(McpRequestContext $context, array $arguments): array
+    {
+        $plan = $this->planUpdateEnquiry($context, $arguments);
+
+        if (isset($plan['failure'])) {
+            return $plan['failure'];
+        }
+
+        ['enquiry_id' => $enquiryId, 'byTable' => $byTable] = $plan;
 
         $applied = [];
 

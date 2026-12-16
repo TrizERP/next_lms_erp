@@ -72,6 +72,17 @@ class AiPipelineWorkerCommand extends Command
                             ->where('is_active', true)
                             ->count();
                     }
+
+                    // LMS state-table module automations (Teach/Learn, PAL, Engagement, Curriculum Planning).
+                    app(\App\Services\Lms\CourseCatalogueHierarchyValidator::class)->tickActiveAgents();
+                    if (Schema::hasTable('lms_catalogue_agent_state')) {
+                        $active += (int) DB::table('lms_catalogue_agent_state')
+                            ->where('is_active', true)
+                            ->count();
+                    }
+                    $active += app(\App\Services\Lms\PalAgentPipelineService::class)->tickActiveAgents(BackgroundTick::GRACE_SECONDS);
+                    $active += app(\App\Services\Lms\EngagementAgentPipelineService::class)->tickActiveAgents(BackgroundTick::GRACE_SECONDS);
+                    $active += app(\App\Services\Lms\CurriculumPlanningAgentPipelineService::class)->tickActiveAgents(BackgroundTick::GRACE_SECONDS);
                 } catch (Throwable $e) {
                     Log::warning('ai:pipeline-worker round failed: ' . $e->getMessage());
                 }

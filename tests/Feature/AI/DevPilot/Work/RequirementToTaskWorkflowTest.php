@@ -89,6 +89,54 @@ final class RequirementToTaskWorkflowTest extends DevStackTestCase
         $this->assertSame('blocked', $again['progress']['phase']);
     }
 
+    public function test_retrying_a_failed_testing_task_runs_error_fixing_and_completes_when_fixed(): void
+    {
+        $r = $this->requirement();
+        $this->scriptAnalysis();
+        $this->model->queue('write code for one step', ['files' => [['path' => 'src/Calculator.php', 'content' => str_replace('divide', 'halve', self::CALCULATOR)]]]);
+        $this->workflow->start($this->scope, $r->id);
+        $this->workflow->decide($this->scope, $this->approval('task_plan')->id, true, true);
+
+        $blocked = $this->workflow->advance($this->scope, $r->id);
+        $this->assertSame('blocked', $blocked['progress']['phase']);
+        $failed = DevExecutionRecord::where('agent_key', 'dev_testing')->first();
+        $this->assertNotEmpty($failed->output['output'] ?? '');
+
+        $this->model->queue('fix failing tests', ['files' => [['path' => 'src/Calculator.php', 'edits' => [['find' => 'public function halve(', 'replace' => 'public function divide(']]]]]);
+        $this->model->queue('review a code change', ['verdict' => 'approve', 'findings' => []]);
+
+        $fixed = $this->workflow->advance($this->scope, $r->id);
+        $this->assertSame('done', $r->refresh()->status, json_encode($fixed['run']['steps']));
+        $this->assertSame('done', $fixed['progress']['phase']);
+        $this->assertSame(['completed'], array_values(array_unique(array_values($this->statuses($r)))));
+        $this->assertSame(['failed', 'completed'], DevExecutionRecord::where('agent_key', 'dev_testing')->orderBy('attempt')->pluck('status')->all());
+    }
+
+    public function test_retrying_a_failed_testing_task_rechecks_when_saved_output_is_missing_and_sees_large_files(): void
+    {
+        $r = $this->requirement();
+        $this->scriptAnalysis();
+        $bigInvalid = "<?php\n" . str_repeat("// padding comment\n", 400) . str_replace("<?php\n", '', str_replace('divide', 'halve', self::CALCULATOR));
+        $this->model->queue('write code for one step', ['files' => [['path' => 'src/Calculator.php', 'content' => $bigInvalid]]]);
+        $this->workflow->start($this->scope, $r->id);
+        $this->workflow->decide($this->scope, $this->approval('task_plan')->id, true, true);
+
+        $this->workflow->advance($this->scope, $r->id);
+        $failed = DevExecutionRecord::where('agent_key', 'dev_testing')->first();
+        // Simulate a failed record written before execution output was persisted on failure.
+        $failed->forceFill(['output' => null])->save();
+
+        $this->model->queue('fix failing tests', ['files' => [['path' => 'src/Calculator.php', 'edits' => [['find' => 'public function halve(', 'replace' => 'public function divide(']]]]]);
+        $this->model->queue('review a code change', ['verdict' => 'approve', 'findings' => []]);
+
+        $fixed = $this->workflow->advance($this->scope, $r->id);
+        $this->assertSame('done', $r->refresh()->status, json_encode($fixed['run']['steps']));
+        $fixCall = collect($this->model->calls)->first(fn (array $c) => str_contains($c['system'], 'fix failing tests'));
+        $this->assertNotNull($fixCall);
+        $this->assertStringContainsString('FAIL divide exists', $fixCall['user']);
+        $this->assertStringContainsString('=== current src/Calculator.php ===', $fixCall['user']);
+    }
+
     public function test_a_review_asking_for_changes_fails_its_task(): void
     {
         $this->assertSame(['changes_requested', 'The review asked for changes.'], RequirementToTaskWorkflow::verdict('dev_code_review', ['verdict' => 'changes_requested']));

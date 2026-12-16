@@ -276,8 +276,10 @@ final class WorkflowOrchestrator
         if ($counts['failed'] > 0 && $counts['completed'] === 0) {
             $state['status'] = 'failed';
         } elseif ($counts['awaiting'] > 0 && $counts['failed'] === 0) {
-            // Paused for a person, not broken: resume after the decision.
-            $state['status'] = 'awaiting_approval';
+            // Paused for a person, not broken: resume after the decision (or after the answer to a question).
+            $onlyInput = collect($state['tasks'])->contains(fn ($t) => $t['status'] === 'awaiting_input')
+                && ! collect($state['tasks'])->contains(fn ($t) => $t['status'] === 'awaiting_approval');
+            $state['status'] = $onlyInput ? 'awaiting_input' : 'awaiting_approval';
         } elseif ($counts['failed'] > 0 || $counts['blocked'] > 0) {
             $state['status'] = 'partial';
         } else {
@@ -556,6 +558,13 @@ final class WorkflowOrchestrator
             return;
         }
 
+        if ($status === 'awaiting_input') {
+            $this->store->appendLog($state, 'info', 'orchestration.task.awaiting_input', sprintf('Task %s (%s) needs an answer from an administrator: %s', $tid, $t['agent_key'], (string) ($t['error'] ?? '')), ['task_id' => $tid]);
+            $emit('orchestration.task.awaiting_input', ['task_id' => $tid, 'agent_key' => $t['agent_key'], 'status' => $status, 'message' => (string) ($t['error'] ?? '')]);
+
+            return;
+        }
+
         if (in_array($status, ['failed', 'rejected', 'timed_out'], true)) {
             $err = (string) ($t['error'] ?? $t['summary'] ?? 'Task failed.');
             $this->store->appendLog($state, 'error', 'orchestration.task.failed', sprintf('Task %s (%s) %s: %s', $tid, $t['agent_key'], $status, $err), ['task_id' => $tid]);
@@ -634,7 +643,7 @@ final class WorkflowOrchestrator
         $failed = [];
         foreach ((array) ($task['depends_on'] ?? []) as $depId) {
             $depStatus = $tasks[$depId]['status'] ?? 'pending';
-            if (in_array($depStatus, ['failed', 'rejected', 'timed_out', 'blocked_by_dependency', 'awaiting_approval'], true)) {
+            if (in_array($depStatus, ['failed', 'rejected', 'timed_out', 'blocked_by_dependency', 'awaiting_approval', 'awaiting_input'], true)) {
                 $failed[] = $depId;
             }
         }
@@ -650,7 +659,7 @@ final class WorkflowOrchestrator
                 'completed' => $counts['completed']++,
                 'skipped' => $counts['skipped']++,
                 'blocked_by_dependency' => $counts['blocked']++,
-                'awaiting_approval' => $counts['awaiting']++,
+                'awaiting_approval', 'awaiting_input' => $counts['awaiting']++,
                 default => $counts['failed']++,
             };
         }

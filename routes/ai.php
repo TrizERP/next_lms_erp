@@ -15,6 +15,7 @@ use App\Http\Controllers\AI\FeesNextBestActionController;
 use App\Http\Controllers\AI\FeesPredictiveInsightController;
 use App\Http\Controllers\AI\CurriculumPlanningRecommendationIntelligenceController;
 use App\Http\Controllers\AI\EngagementRecommendationIntelligenceController;
+use App\Http\Controllers\AI\EvidenceRagController;
 use App\Http\Controllers\AI\ExamAssessmentRecommendationIntelligenceController;
 use App\Http\Controllers\AI\FeesRecommendationIntelligenceController;
 use App\Http\Controllers\AI\GenerationController;
@@ -87,6 +88,18 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
             | `model_unavailable` when it cannot. See KnowledgeRagController.
             */
             Route::post('/knowledge-rag/ask', [KnowledgeRagController::class, 'ask']);
+
+            /*
+            | Shared Evidence Contract — the evidence-backed "ask" endpoint.
+            |
+            | Retrieves over ContentEmbeddingService::searchChunks() (+ the
+            | PAL coherence map when concept_id/student_id are given), wraps
+            | the result in the shared RagEvidenceItem contract, and answers
+            | only from what was actually retrieved, with citations
+            | validated against it. Additive alongside KnowledgeRagController
+            | above, which stays unmodified.
+            */
+            Route::post('/evidence/ask', [EvidenceRagController::class, 'ask']);
 
             /*
             | AI Provider & Model Management — the write half of the console.
@@ -195,10 +208,11 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
             */
             Route::get('/modules/{module}/models', [\App\Http\Controllers\AI\AiModuleModelController::class, 'index'])
                 ->where('module', '[a-z0-9_\-]+');
+            // Writes change which provider and key a module calls, so they are admin-only like the central console's.
             Route::put('/modules/{module}/models', [\App\Http\Controllers\AI\AiModuleModelController::class, 'update'])
-                ->where('module', '[a-z0-9_\-]+');
+                ->where('module', '[a-z0-9_\-]+')->middleware('admin.only');
             Route::delete('/modules/{module}/models', [\App\Http\Controllers\AI\AiModuleModelController::class, 'destroy'])
-                ->where('module', '[a-z0-9_\-]+');
+                ->where('module', '[a-z0-9_\-]+')->middleware('admin.only');
 
             /*
             | "Add New Model" — a module adding its OWN credential rather than picking one
@@ -209,10 +223,10 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
             | picker rather than sending anyone to AI & Intelligence.
             */
             Route::post('/modules/{module}/models/credentials', [\App\Http\Controllers\AI\AiModuleModelController::class, 'storeCredential'])
-                ->where('module', '[a-z0-9_\-]+');
+                ->where('module', '[a-z0-9_\-]+')->middleware('admin.only');
             Route::put('/modules/{module}/models/credentials/{credential}', [\App\Http\Controllers\AI\AiModuleModelController::class, 'updateCredential'])
                 ->where('module', '[a-z0-9_\-]+')
-                ->where('credential', '[0-9]+');
+                ->where('credential', '[0-9]+')->middleware('admin.only');
 
             /*
             | The module execution ledger.
@@ -358,6 +372,14 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
                 Route::post('/goal', [\App\Http\Controllers\AI\OrchestrationGoalController::class, 'goal']);
                 Route::post('/goal/stream', [\App\Http\Controllers\AI\OrchestrationGoalController::class, 'goalStream']);
                 Route::post('/runs/{runReference}/resume', [\App\Http\Controllers\AI\OrchestrationGoalController::class, 'resume'])->where('runReference', '[A-Za-z0-9_\-]+');
+                Route::post('/runs/{runReference}/answer', [\App\Http\Controllers\AI\OrchestrationGoalController::class, 'answer'])->where('runReference', '[A-Za-z0-9_\-]+');
+                Route::post('/automations/answer', [\App\Http\Controllers\AI\OrchestrationGoalController::class, 'answerAutomation']);
+                Route::post('/automations/recover', [\App\Http\Controllers\AI\OrchestrationGoalController::class, 'recoverAutomation']);
+                Route::get('/automations/{target}/state', [\App\Http\Controllers\AI\OrchestrationController::class, 'automationState'])->where('target', '[A-Za-z0-9_:\-]+');
+                Route::post('/automations/{target}/start', [\App\Http\Controllers\AI\OrchestrationController::class, 'startAutomation'])->where('target', '[A-Za-z0-9_:\-]+');
+                Route::post('/automations/{target}/pause', [\App\Http\Controllers\AI\OrchestrationController::class, 'pauseAutomation'])->where('target', '[A-Za-z0-9_:\-]+');
+                Route::post('/automations/{target}/stop', [\App\Http\Controllers\AI\OrchestrationController::class, 'pauseAutomation'])->where('target', '[A-Za-z0-9_:\-]+');
+                Route::post('/automations/{target}/resume', [\App\Http\Controllers\AI\OrchestrationController::class, 'resumeAutomation'])->where('target', '[A-Za-z0-9_:\-]+');
                 Route::get('/runs/{runReference}/usage', [\App\Http\Controllers\AI\OrchestrationGoalController::class, 'usage'])->where('runReference', '[A-Za-z0-9_\-]+');
                 Route::get('/metrics', [\App\Http\Controllers\AI\OrchestrationGoalController::class, 'metrics']);
             });
@@ -386,6 +408,19 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
                     $approvals = \App\Http\Controllers\AI\AutonomousDevApprovalController::class;
                     $contract = \App\Http\Controllers\AI\AutonomousDevContractController::class;
 
+                    // Module automation: analyse a module that has no agents, propose, test in isolation, approve, activate, start.
+                    $moduleAuto = \App\Http\Controllers\AI\AutonomousDevModuleAutomationController::class;
+                    Route::get('/module-automation/modules', [$moduleAuto, 'modules']);
+                    Route::get('/module-automation/proposals', [$moduleAuto, 'proposals']);
+                    Route::post('/module-automation/advise', [$moduleAuto, 'advise']);
+                    Route::post('/module-automation/analyze', [$moduleAuto, 'analyze']);
+                    Route::post('/module-automation/draft-approval', [$moduleAuto, 'approveDraft']);
+                    Route::get('/module-automation/{id}', [$moduleAuto, 'show'])->where('id', 'MA-[A-Z0-9]+');
+                    Route::post('/module-automation/{id}/test', [$moduleAuto, 'test'])->where('id', 'MA-[A-Z0-9]+');
+                    Route::post('/module-automation/{id}/approve', [$moduleAuto, 'approve'])->where('id', 'MA-[A-Z0-9]+');
+                    Route::post('/module-automation/{id}/activate', [$moduleAuto, 'activate'])->where('id', 'MA-[A-Z0-9]+');
+                    Route::post('/module-automation/{id}/start', [$moduleAuto, 'start'])->where('id', 'MA-[A-Z0-9]+');
+
                     Route::get('/workflow', [$contract, 'workflow']);
                     Route::get('/agents', [$contract, 'agents']);
 
@@ -407,6 +442,13 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
                     Route::post('/requirements/{requirement}/advance', [$requirements, 'advance']);
                     Route::get('/requirements/{requirement}/progress', [$requirements, 'progress']);
                     Route::post('/requirements/{requirement}/cancel', [$requirements, 'cancel']);
+                    Route::post('/module-requirements', [$requirements, 'forModule']);
+                    Route::get('/requirements/{requirement}/migrations', [$requirements, 'migrationsFor']);
+                    Route::post('/requirements/{requirement}/apply-migrations', [$requirements, 'applyMigrations']);
+                    Route::get('/requirements/{requirement}/live-changes', [$requirements, 'liveChanges']);
+                    Route::post('/requirements/{requirement}/apply-live', [$requirements, 'applyLive']);
+                    Route::get('/requirements/{requirement}/publish-preview', [$requirements, 'publishPreview']);
+                    Route::post('/requirements/{requirement}/publish', [$requirements, 'publish']);
                     Route::get('/requirements/{requirement}/tasks', [$requirements, 'tasks']);
                     Route::post('/requirements/{requirement}/tasks', [$tasks, 'store']);
 

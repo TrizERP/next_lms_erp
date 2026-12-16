@@ -72,8 +72,15 @@ final class RequirementAnalystAgent extends AbstractDevAgent
         }
         $this->requirements->move($requirement, RequirementStatus::Analysing);
 
-        $validator = new AnalysisValidator($workspace->guard(), $this->policy->maxTasksPerRequirement(), $this->policy->maxSubtasksPerTask());
-        $analysis = $validator->validate($this->ask($context, $this->instructions(), $this->brief($requirement, $workspace), 6000));
+        try {
+            $validator = new AnalysisValidator($workspace->guard(), $this->policy->maxTasksPerRequirement(), $this->policy->maxSubtasksPerTask());
+            $analysis = $validator->validate($this->ask($context, $this->instructions(), $this->brief($requirement, $workspace), 6000));
+        } catch (\Throwable $e) {
+            if ($requirement->refresh()->status === RequirementStatus::Analysing->value) {
+                $this->requirements->move($requirement, RequirementStatus::Draft);
+            }
+            throw $e;
+        }
 
         if ($analysis['needs_clarification']) {
             $this->requirements->askForClarification($requirement, $analysis['questions']);
