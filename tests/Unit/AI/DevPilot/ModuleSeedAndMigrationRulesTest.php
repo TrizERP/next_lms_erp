@@ -44,7 +44,8 @@ class ModuleSeedAndMigrationRulesTest extends TestCase
         $policy = new DevPilotPolicy(['seed_build_root' => $this->tmp . '/seeds', 'max_file_bytes' => 200000]);
         $none = new ModuleAnalyzer(static fn () => [], static fn () => [], static fn () => null);
 
-        return new ModuleSeedBuilder($policy, fn () => $this->tmp . '/live', $none);
+        // No frontend folder: these tests are about the backend files, whatever application sits beside this one.
+        return new ModuleSeedBuilder($policy, fn () => $this->tmp . '/live', $none, fn () => '');
     }
 
     public function test_the_seed_holds_the_module_files_at_their_application_paths_and_nothing_else(): void

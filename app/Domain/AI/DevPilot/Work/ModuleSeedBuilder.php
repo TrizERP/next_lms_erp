@@ -6,7 +6,6 @@ use App\Domain\AI\DevPilot\DevPilotPolicy;
 use App\Domain\AI\ModuleAutomation\ModuleAnalyzer;
 use Closure;
 use Illuminate\Support\Facades\Schema;
-use ReflectionClass;
 use Throwable;
 
 /**
@@ -87,7 +86,7 @@ final class ModuleSeedBuilder
                 }
             }
             if ($frontBase !== null) {
-                foreach ($this->frontendFiles($frontBase, (string) ($m['href'] ?? '')) as $ff) {
+                foreach ($this->frontendFiles($frontBase, (string) ($m['href'] ?? ''), $variants) as $ff) {
                     $front[$ff] = true;
                 }
             }
@@ -103,6 +102,10 @@ final class ModuleSeedBuilder
         }
 
         $target = rtrim($this->policy->seedBuildRoot(), '/\\') . '/' . $instituteId . '/' . date('Ymd-His') . '-' . substr(bin2hex(random_bytes(3)), 0, 6);
+        // A big source module (Fees has hundreds of routes) can take longer than the web request's 60 s: lift the limit
+        // for this build, and write the test runner FIRST so a seed is never left without it.
+        @set_time_limit(300);
+        $this->put($target . '/tests/run.php', self::RUNNER);
         foreach ($rel as $f) {
             $dest = $target . '/' . $f;
             if (! is_dir(dirname($dest)) && ! @mkdir(dirname($dest), 0775, true) && ! is_dir(dirname($dest))) {
@@ -119,12 +122,11 @@ final class ModuleSeedBuilder
             copy($frontBase . '/' . $f, $dest);
         }
         $this->put($target . '/SCHEMA.md', $this->schemaDoc(array_keys($tables)));
-        $this->put($target . '/tests/run.php', self::RUNNER);
 
         return ['path' => (string) realpath($target), 'files' => count($rel) + count($frontRel) + 2, 'frontend_files' => count($frontRel), 'per_module' => $per, 'tables' => array_keys($tables)];
     }
 
-    /** The runner the sandbox's tests execute: a PHP syntax check of every .php file in the seed. Needs no database. */
+    /** The runner the sandbox's tests execute: a PHP syntax check of every .php file in the seed. Needs no database. (The frontend TypeScript check runs outside the sandbox: see FrontendTypeCheck.) */
     private const RUNNER = <<<'PHP'
 <?php
 // Syntax check of every PHP file in this workspace. Exit code 1 when any file does not parse.
@@ -145,6 +147,7 @@ foreach ($it as $f) {
         echo 'FAIL ' . substr($p, strlen($root) + 1) . ': ' . $e->getMessage() . ' (line ' . $e->getLine() . ")\n";
     }
 }
+
 echo ($bad === 0 ? 'OK ' : 'FAILED ') . $count . " php file(s) checked\n";
 exit($bad === 0 ? 0 : 1);
 PHP;
@@ -164,13 +167,86 @@ PHP;
      *
      * @return array<int, string> paths relative to the frontend folder
      */
-    private function frontendFiles(string $base, string $href): array
+    private function frontendFiles(string $base, string $href, array $variants = []): array
+    {
+        $byRoute = $this->frontendFilesByRoute($base, $href);
+
+        return $byRoute !== [] ? $byRoute : $this->frontendFilesByName($base, $variants);
+    }
+
+    /**
+     * Most modules open at a generic route (/modules/transport/operations) that mounts screens kept in their own folder
+     * (app/Transportation/...). When the route has no folder of its own, find that screens folder by the module's name.
+     *
+     * @param  array<int, string>  $variants  the module's key and label in snake_case and kebab-case
+     * @return array<int, string> paths relative to the frontend folder
+     */
+    private function frontendFilesByName(string $base, array $variants): array
+    {
+        $key = static fn (string $v): string => (string) preg_replace('/[^a-z0-9]+/', '', strtolower($v));
+        $wanted = array_values(array_filter(array_unique(array_map($key, $variants)), static fn (string $v) => strlen($v) >= 5));
+        if ($wanted === [] || ! is_dir($base . '/app')) {
+            return [];
+        }
+        $dirs = [];
+        foreach (scandir($base . '/app') ?: [] as $d) {
+            if ($d === '.' || $d === '..' || $d[0] === '_' || $d[0] === '[' || ! is_dir($base . '/app/' . $d)) {
+                continue;
+            }
+            $name = $key($d);
+            foreach ($wanted as $w) {
+                if ($name === $w || str_starts_with($name, $w)) {
+                    $dirs[] = 'app/' . $d;
+                    break;
+                }
+            }
+        }
+        // Screens are also listed by route in the generated screen map; a route whose folder names carry the module's first word
+        // (visitor -> admin-services/add-visitor) belongs to the module even when it sits in a folder shared with others.
+        $map = $base . '/app/_lib/module-screens.generated.ts';
+        $tokens = array_values(array_unique(array_filter(array_map(static fn (string $v) => (string) preg_replace('/[^a-z0-9]+/', '', strtolower(explode('_', str_replace('-', '_', $v))[0])), $variants), static fn (string $t) => strlen($t) >= 5)));
+        if ($dirs === [] && $tokens !== [] && is_file($map)) {
+            preg_match_all("#'/([A-Za-z0-9_\\-/]+)': screen\\(\\(\\) => import\\('@/(app/[^']+)/page'\\)\\)#", (string) file_get_contents($map), $mm, PREG_SET_ORDER);
+            foreach ($mm as $hit) {
+                $last = strtolower(implode('/', array_slice(explode('/', $hit[1]), -2)));
+                foreach ($tokens as $t) {
+                    if (str_contains($last, $t)) {
+                        $dirs[] = $hit[2];
+                        break;
+                    }
+                }
+            }
+            $dirs = array_slice(array_values(array_unique($dirs)), 0, 12);
+        }
+        $all = [];
+        foreach ($dirs as $dir) {
+            foreach ($this->dirFiles($base, $dir) as $f) {
+                if (preg_match('/\.(tsx?|jsx?|css)$/i', $f) === 1 && $this->copyable($base, $f)) {
+                    $all[] = $f;
+                }
+            }
+        }
+        usort($all, static function (string $a, string $b): int {
+            $pa = preg_match('#/(page|layout)\.[tj]sx?$#', $a) === 1 ? 0 : 1;
+            $pb = preg_match('#/(page|layout)\.[tj]sx?$#', $b) === 1 ? 0 : 1;
+
+            return [$pa, $a] <=> [$pb, $b];
+        });
+
+        return array_slice($this->withImports($base, $all), 0, self::MAX_FRONTEND_FILES);
+    }
+
+    /** @return array<int, string> */
+    private function frontendFilesByRoute(string $base, string $href): array
     {
         $path = trim((string) parse_url($href, PHP_URL_PATH), '/');
         if ($path === '' || preg_match('#[^A-Za-z0-9_\-/\[\]]#', $path) === 1) {
             return [];
         }
         $segments = explode('/', $path);
+        if ($segments[0] === 'modules') {
+            return []; // /modules/<key>/<tab> is the shared shell for every module, not this module's own screens
+        }
         for ($i = count($segments); $i >= 1; $i--) {
             $dir = 'app/' . implode('/', array_slice($segments, 0, $i));
             if (! is_dir($base . '/' . $dir)) {
@@ -283,10 +359,21 @@ PHP;
     private function classFile(string $class, string $base): ?string
     {
         try {
-            if (! class_exists($class)) {
+            // Locate the file WITHOUT loading the class: some controllers run top-level
+            // require() calls (e.g. Fees NACH loads PHPExcel) and a second load is a fatal error.
+            $file = '';
+            foreach (spl_autoload_functions() ?: [] as $loader) {
+                if (is_array($loader) && $loader[0] instanceof \Composer\Autoload\ClassLoader) {
+                    $file = str_replace('\\', '/', (string) $loader[0]->findFile(ltrim($class, '\\')));
+                    if ($file !== '') {
+                        $file = str_replace('\\', '/', (string) (realpath($file) ?: $file));
+                        break;
+                    }
+                }
+            }
+            if ($file === '') {
                 return null;
             }
-            $file = str_replace('\\', '/', (string) (new ReflectionClass($class))->getFileName());
 
             return str_starts_with($file, $base . '/') && ! str_contains($file, '/vendor/') ? substr($file, strlen($base) + 1) : null;
         } catch (Throwable) {

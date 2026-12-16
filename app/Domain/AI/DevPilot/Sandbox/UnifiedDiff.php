@@ -9,6 +9,7 @@ namespace App\Domain\AI\DevPilot\Sandbox;
 final class UnifiedDiff
 {
     private const MAX_LINES = 1500;
+    private const CONTEXT = 3;
 
     public static function make(string $path, ?string $old, string $new): string
     {
@@ -53,6 +54,59 @@ final class UnifiedDiff
             return $header . "@@ no change @@\n";
         }
 
-        return $header . implode("\n", $lines) . "\n";
+        return $header . self::hunks($lines) . "\n";
+    }
+
+    /**
+     * Only the changed places, each with CONTEXT unchanged lines around it and a "@@ -a,b +c,d @@" header, as a normal unified diff
+     * does. Writing every line of a long file would be cut at the size cap and could drop the very lines that changed.
+     *
+     * @param  array<int, string>  $lines  every line of the new file, each starting with ' ', '-' or '+'
+     */
+    private static function hunks(array $lines): string
+    {
+        $n = count($lines);
+        $keep = array_fill(0, $n, false);
+        foreach ($lines as $i => $l) {
+            if ($l[0] === ' ') {
+                continue;
+            }
+            for ($k = max(0, $i - self::CONTEXT); $k <= min($n - 1, $i + self::CONTEXT); $k++) {
+                $keep[$k] = true;
+            }
+        }
+        // Old/new line number at the start of each line.
+        $old = [];
+        $new = [];
+        $o = $w = 1;
+        foreach ($lines as $i => $l) {
+            $old[$i] = $o;
+            $new[$i] = $w;
+            if ($l[0] !== '+') {
+                $o++;
+            }
+            if ($l[0] !== '-') {
+                $w++;
+            }
+        }
+        $out = [];
+        for ($i = 0; $i < $n;) {
+            if (! $keep[$i]) {
+                $i++;
+                continue;
+            }
+            $j = $i;
+            while ($j < $n && $keep[$j]) {
+                $j++;
+            }
+            $chunk = array_slice($lines, $i, $j - $i);
+            $oldCount = count(array_filter($chunk, static fn (string $l) => $l[0] !== '+'));
+            $newCount = count(array_filter($chunk, static fn (string $l) => $l[0] !== '-'));
+            $out[] = "@@ -{$old[$i]},{$oldCount} +{$new[$i]},{$newCount} @@";
+            array_push($out, ...$chunk);
+            $i = $j;
+        }
+
+        return implode("\n", $out);
     }
 }

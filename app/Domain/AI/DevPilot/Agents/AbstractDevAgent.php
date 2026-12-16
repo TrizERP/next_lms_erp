@@ -160,7 +160,7 @@ abstract class AbstractDevAgent implements Agent
         }
         $out = "Files:\n" . implode("\n", $lines) . "\n";
         foreach ($workspace->tree() as $file) {
-            if ($file['bytes'] > 6000 || ! preg_match('/\.(php|md|json|txt|js|ts|css|html|yml|yaml)$/i', $file['path']) || $used > $budget) {
+            if ($file['bytes'] > 6000 || ! preg_match('/\.(php|md|json|txt|js|ts|tsx|jsx|css|html|yml|yaml)$/i', $file['path']) || $used > $budget) {
                 continue;
             }
             try {
@@ -173,6 +173,65 @@ abstract class AbstractDevAgent implements Agent
         }
 
         return $out;
+    }
+
+    /**
+     * Build context for fixing compiler/test errors: a numbered excerpt around each reported line so the model
+     * targets the exact line, followed by the full verbatim file so "find" edits match character-for-character.
+     *
+     * @param  array<int, string>  $paths
+     */
+    protected function numberedErrorContext(SandboxWorkspace $workspace, array $paths, string $errorOutput = ''): string
+    {
+        $out = '';
+        $budget = 60000;
+        foreach ($paths as $path) {
+            if (! $workspace->exists($path)) {
+                continue;
+            }
+            $text = $workspace->read($path);
+            $lines = preg_split('/\r?\n/', $text) ?: [];
+            $hits = $this->errorLinesFor($path, $errorOutput);
+            if ($hits !== [] && $lines !== []) {
+                $out .= "\n=== failing lines in {$path} (line numbers for reference only; omit them from \"find\") ===\n";
+                foreach (array_slice($hits, 0, 5) as $ln) {
+                    $start = max(1, $ln - 8);
+                    $end = min(count($lines), $ln + 8);
+                    for ($i = $start; $i <= $end; $i++) {
+                        $marker = $i === $ln ? '>' : ' ';
+                        $out .= sprintf("%s %4d | %s\n", $marker, $i, $lines[$i - 1] ?? '');
+                    }
+                    $out .= "---\n";
+                }
+            }
+            $slice = mb_substr($text, 0, $budget);
+            $out .= "\n=== current {$path} ===\n{$slice}\n";
+            $budget = max(8000, $budget - strlen($slice));
+        }
+
+        return $out;
+    }
+
+    /** @return array<int, int> */
+    private function errorLinesFor(string $path, string $errorOutput): array
+    {
+        if ($errorOutput === '') {
+            return [];
+        }
+        $quoted = preg_quote($path, '#');
+        $lines = [];
+        if (preg_match_all("#{$quoted}[^\\n]*?line\\s+(\\d+)#i", $errorOutput, $m)) {
+            foreach ($m[1] as $n) {
+                $lines[] = (int) $n;
+            }
+        }
+        if (preg_match_all("#{$quoted}:(\\d+)#", $errorOutput, $m)) {
+            foreach ($m[1] as $n) {
+                $lines[] = (int) $n;
+            }
+        }
+
+        return array_values(array_unique(array_filter($lines, static fn (int $n) => $n > 0)));
     }
 
     /**
@@ -210,10 +269,10 @@ abstract class AbstractDevAgent implements Agent
      * kept exactly; an edit that does not match exactly once is refused rather than guessed.
      *
      * @param  array<string, string>  $proposed
-     * @param  array<int, string>  $paths
+     * @param  array<int, string>|null  $paths  when set, only these paths may appear
      * @return array<string, string>
      */
-    protected function applyEdits(SandboxWorkspace $workspace, array $proposed, array $answer, array $paths): array
+    protected function applyEdits(SandboxWorkspace $workspace, array $proposed, array $answer, ?array $paths = null): array
     {
         $out = [];
         foreach ((array) ($answer['files'] ?? []) as $f) {
@@ -221,7 +280,7 @@ abstract class AbstractDevAgent implements Agent
                 continue;
             }
             $path = $workspace->guard()->clean($f['path']);
-            if (! in_array($path, $paths, true)) {
+            if ($paths !== null && ! in_array($path, $paths, true)) {
                 throw new SandboxViolation("The model proposed a file outside the plan: {$path}");
             }
             $exists = isset($proposed[$path]) || $workspace->exists($path);
