@@ -23,6 +23,7 @@ use Throwable;
 class CurriculumPdfPipelineService
 {
     private static ?bool $hasTableCache = null;
+    private static ?bool $hasPipelineCache = null;
 
     public function __construct(
         private readonly PdfEngineRunner $runner = new PdfEngineRunner(),
@@ -33,6 +34,7 @@ class CurriculumPdfPipelineService
     public static function resetTableCache(): void
     {
         self::$hasTableCache = null;
+        self::$hasPipelineCache = null;
     }
 
     public function hasExtractionsTable(): bool
@@ -49,11 +51,32 @@ class CurriculumPdfPipelineService
         if (!config('pdf_engine.enabled', true)) {
             return false;
         }
-        if (strtolower((string) ($document->declared_type ?? '')) !== 'curriculum') {
+        $declared = strtolower((string) ($document->declared_type ?? ''));
+        if ($declared !== 'curriculum' && !($declared === 'textbook' && $this->isTextbookDocument($document))) {
             return false;
         }
 
         return $this->isPdfDocument($document);
+    }
+
+    /** True once the pipeline columns exist (migration applied); the curriculum flow never needs them. */
+    public function hasPipelineColumns(): bool
+    {
+        return self::$hasPipelineCache ??= $this->hasExtractionsTable() && Schema::hasColumn('document_pdf_extractions', 'pipeline');
+    }
+
+    /**
+     * A textbook is only read by the engine when it was uploaded under a curriculum (it has a textbook extraction
+     * row with that parent). A document merely labelled "textbook" in the category menu is left to the legacy path.
+     */
+    public function isTextbookDocument(DocumentMaster $document): bool
+    {
+        if (!$this->hasPipelineColumns()) {
+            return false;
+        }
+
+        return DocumentPdfExtraction::where('document_id', $document->id)
+            ->where('pipeline', 'textbook')->whereNotNull('parent_document_id')->exists();
     }
 
     public function isPdfDocument(DocumentMaster $document): bool
@@ -76,10 +99,14 @@ class CurriculumPdfPipelineService
     /**
      * Create (or return existing active) queued extraction row when a curriculum PDF is uploaded or queued.
      */
+    /**
+     * @param array<string,mixed> $extra extra columns for a new row, e.g. pipeline and parent_document_id for a textbook
+     */
     public function ensureQueuedRecord(
         DocumentMaster $document,
         int $userId,
-        string $detectionSource = 'explicit'
+        string $detectionSource = 'explicit',
+        array $extra = []
     ): ?DocumentPdfExtraction {
         if (!$this->hasExtractionsTable()) {
             return null;
@@ -87,7 +114,7 @@ class CurriculumPdfPipelineService
 
         $version = max(1, (int) ($document->current_version ?: 1));
 
-        return DB::transaction(function () use ($document, $userId, $version, $detectionSource): DocumentPdfExtraction {
+        return DB::transaction(function () use ($document, $userId, $version, $detectionSource, $extra): DocumentPdfExtraction {
             $active = DocumentPdfExtraction::where('document_id', $document->id)
                 ->where('version_number', $version)
                 ->where('active_lock', 1)
@@ -98,7 +125,7 @@ class CurriculumPdfPipelineService
             }
 
             $jobUuid = (string) Str::uuid();
-            $row = DocumentPdfExtraction::create([
+            $row = DocumentPdfExtraction::create($extra + [
                 'document_id' => $document->id,
                 'sub_institute_id' => (int) $document->sub_institute_id,
                 'user_id' => $userId,
@@ -207,13 +234,17 @@ class CurriculumPdfPipelineService
             $row->cancelled_by = $userId;
 
             // If still queued and no worker holds the document lock, cancel immediately before execution.
-            if ($row->status === 'queued' && !$this->isDocumentLocked($documentId, $version)) {
+            // A job whose worker died (no process holds the document lock and the heartbeat stopped) can never act on the
+            // cancel request itself, so it is cancelled here instead of staying "processing" until the queue hands it out again.
+            $orphaned = $row->status === 'processing' && !$this->isDocumentLocked($documentId, $version)
+                && ($row->last_heartbeat_at === null || $row->last_heartbeat_at->lt(now()->subSeconds(120)));
+            if (($row->status === 'queued' || $orphaned) && !$this->isDocumentLocked($documentId, $version)) {
                 $row->status = 'cancelled';
                 $row->stage = 'cancelled';
                 $row->active_lock = null;
                 $row->error_code = 'cancelled';
-                $row->retryable = false;
-                $row->failure_reason = 'PDF extraction was cancelled before execution.';
+                $row->retryable = $orphaned;
+                $row->failure_reason = $orphaned ? 'The extraction stopped before finishing and was cancelled; retry it.' : 'PDF extraction was cancelled before execution.';
                 $row->finished_at = $now;
                 $row->save();
 
@@ -277,7 +308,7 @@ class CurriculumPdfPipelineService
                 ->orderByDesc('id')
                 ->first();
 
-            $row = DocumentPdfExtraction::create([
+            $row = DocumentPdfExtraction::create($this->carriedPipeline($previous) + [
                 'document_id' => $document->id,
                 'sub_institute_id' => (int) $document->sub_institute_id,
                 'user_id' => $userId,
@@ -404,6 +435,9 @@ class CurriculumPdfPipelineService
             }
         }
 
+        // Exact per-page Markdown, cut at the engine's own `<!-- page N -->` markers. Null when no Markdown artifact exists.
+        $markdownByPage = $markdown !== null ? PdfMarkdownPages::split($markdown) : null;
+
         $pagesOut = [];
         $selectedChunks = [];
         foreach ((array) ($decoded['pages'] ?? []) as $page) {
@@ -451,6 +485,7 @@ class CurriculumPdfPipelineService
                 'languages' => array_values((array) ($page['language']['languageGuess'] ?? [])),
                 'ocr_languages' => array_values((array) ($page['ocr']['languages'] ?? ($page['ocrResult']['languages']['used'] ?? []))),
                 'selected_text' => $selectedText,
+                'markdown' => $markdownByPage !== null ? ($markdownByPage[$pageNum] ?? null) : null,
                 'text_layer_text' => isset($page['textLayer']['text']) ? trim((string) $page['textLayer']['text']) : null,
                 'ocr_text' => isset($page['ocrResult']['text']) ? trim((string) $page['ocrResult']['text']) : null,
                 'tables' => $tables,
@@ -650,12 +685,13 @@ class CurriculumPdfPipelineService
             $writeProgress(true);
 
             try {
-                $result = $this->runner->run($stagedInput, array_merge([
+                $runOptions = array_merge([
                     'job_id' => $jobId,
                     'file_name' => (string) $document->original_file_name,
                     'work_root' => $realWorkRoot,
                     'allowed_root' => $realWorkRoot,
                     'write_markdown' => true,
+                    'ocr_gap_is_partial' => !$this->isTextbookDocument($document),
                     'should_cancel' => function () use ($document, $version, $record): bool {
                         if (Cache::get(self::cancelCacheKey((int) $document->id, $version))) {
                             return true;
@@ -699,7 +735,43 @@ class CurriculumPdfPipelineService
                             $writeProgress(true);
                         }
                     },
-                ], $runnerOverrides));
+                ], $runnerOverrides);
+
+                // A large textbook is read in page ranges with a checkpoint after each; everything after this block (artifacts, record,
+                // structure) is the same for a single run and for ranges joined by the engine.
+                $batchOutcome = null;
+                $batches = new PdfBatchProcessor($this->runner);
+                if ($record !== null && $batches->enabledFor($this->isTextbookDocument($document))) {
+                    $batchOutcome = $batches->advance($record, $document, $stagedInput, [
+                        'work_root' => $realWorkRoot,
+                        'job_id' => $jobId,
+                        'file_name' => (string) $document->original_file_name,
+                        'should_cancel' => $runOptions['should_cancel'],
+                        'ocr_gap_is_partial' => !$this->isTextbookDocument($document),
+                        'on_progress' => function (array $fields) use (&$progressState, $writeProgress): void {
+                            foreach ($fields as $k => $v) {
+                                if ($v !== null) {
+                                    $progressState[$k] = $v;
+                                }
+                            }
+                            $progressState['last_heartbeat_at'] = now()->toIso8601String();
+                            $writeProgress(false);
+                        },
+                    ]);
+                    if ($batchOutcome['state'] === 'continue') {
+                        $record->forceFill(['status' => 'processing', 'stage' => 'batch_waiting', 'last_heartbeat_at' => now()])->save();
+                        $progressState['stage'] = 'batch_waiting';
+                        $writeProgress(true);
+                        Cache::put(self::progressCacheKey((int) $document->id, $version), $record->fresh()->toApiSummary(), now()->addHours(24));
+
+                        return [
+                            'already_completed' => false, 'continued' => true, 'continue_delay' => (int) $batchOutcome['delay'], 'is_partial' => false,
+                            'text' => '', 'used_ocr' => false, 'warnings' => [], 'result' => null, 'artifacts' => [], 'extraction_record' => $record,
+                        ];
+                    }
+                }
+                $result = ($batchOutcome['state'] ?? 'single') === 'done' ? $batchOutcome['result'] : $this->runner->run($stagedInput, $runOptions);
+                $usedBatches = ($batchOutcome['state'] ?? 'single') === 'done';
             } catch (PdfEngineException $e) {
                 $partialArtifacts = [];
                 if ($e->partialOutputs !== null) {
@@ -791,6 +863,13 @@ class CurriculumPdfPipelineService
                 $result->isPartial
             );
 
+            if (!empty($usedBatches)) {
+                $keepHours = (int) config('pdf_engine.batch.keep_after_merge_hours', 0);
+                if ($keepHours === 0) {
+                    $batches->cleanup((int) $document->id, $version, $realWorkRoot);
+                }
+            }
+
             $meta = $result->summaryMetadata();
             $meta['markdown_storage_path'] = $artifacts['markdown_path'] ?? null;
             $meta['markdown_sha256'] = $artifacts['markdown_sha256'] ?? null;
@@ -874,6 +953,21 @@ class CurriculumPdfPipelineService
         }
     }
 
+    /**
+     * A retry of a textbook stays a textbook of the same curriculum. Curriculum rows carry nothing extra, so the
+     * curriculum flow is unchanged (and works before the pipeline migration has run).
+     *
+     * @return array<string,mixed>
+     */
+    private function carriedPipeline(?DocumentPdfExtraction $previous): array
+    {
+        if ($previous === null || !$this->hasPipelineColumns() || ($previous->pipeline ?? 'curriculum') === 'curriculum') {
+            return [];
+        }
+
+        return ['pipeline' => $previous->pipeline, 'parent_document_id' => $previous->parent_document_id];
+    }
+
     private function claimOrCreateActiveRecord(
         DocumentMaster $document,
         int $userId,
@@ -889,7 +983,8 @@ class CurriculumPdfPipelineService
                 ->first();
 
             if ($row === null) {
-                $row = DocumentPdfExtraction::create([
+                $previous = DocumentPdfExtraction::where('document_id', $document->id)->orderByDesc('id')->first();
+                $row = DocumentPdfExtraction::create($this->carriedPipeline($previous) + [
                     'document_id' => $document->id,
                     'sub_institute_id' => (int) $document->sub_institute_id,
                     'user_id' => $userId,
@@ -913,16 +1008,23 @@ class CurriculumPdfPipelineService
                 return $row;
             }
 
+            // A continuation of a large textbook (it queued itself between page ranges) is not a new attempt.
+            $continuing = in_array((string) $row->stage, ['batch_waiting', 'merging_batches'], true) || $this->hasBatchRows((int) $row->id);
             $row->forceFill([
                 'status' => 'processing',
-                'stage' => 'validating_pdf',
-                'attempts' => max($attempt, (int) $row->attempts + 1),
+                'stage' => $continuing ? (string) $row->stage : 'validating_pdf',
+                'attempts' => $continuing ? max(1, (int) $row->attempts) : max($attempt, (int) $row->attempts + 1),
                 'started_at' => $row->started_at ?? now(),
                 'last_heartbeat_at' => now(),
             ])->save();
 
             return $row;
         });
+    }
+
+    private function hasBatchRows(int $extractionId): bool
+    {
+        return PdfBatchProcessor::tableExists() && DB::table('document_pdf_extraction_batches')->where('extraction_id', $extractionId)->exists();
     }
 
     private function abortCancelledBeforeRun(

@@ -37,6 +37,10 @@ return [
     |--------------------------------------------------------------------------
     */
     'max_upload_size_kb' => (int) env('IDMS_MAX_FILE_SIZE_KB', 51200), // 50MB
+    // A whole textbook (often scanned) is much larger than an office document. 200 MiB equals the PDF engine's own
+    // PDF_ENGINE_MAX_BYTES, which is the real ceiling. PHP's upload_max_filesize / post_max_size and the web server's
+    // body limit on the API host must be raised to at least this value too, or the upload is refused before Laravel.
+    'max_textbook_upload_size_kb' => (int) env('IDMS_MAX_TEXTBOOK_FILE_SIZE_KB', 204800), // 200MB
     'allowed_mime_types' => [
         'application/pdf',
         'application/msword',

@@ -79,6 +79,11 @@ class DocumentSearchService
             })
             ->select($selectColumns);
 
+        // The Library tab sends this so curriculum PDFs appear only in the Curriculum tab.
+        if ($hasDeclaredType && ($params['exclude_declared_type'] ?? null) === 'curriculum') {
+            $query->withoutCurriculum();
+        }
+
         // Exact column filters
         if (!empty($params['department_id'])) {
             $query->where('department_id', (int)$params['department_id']);

@@ -1,0 +1,125 @@
+{
+    "schema": {
+        "name": "scholar.pdf-extraction",
+        "version": "1.2.0"
+    },
+    "source": {
+        "fileName": "HiGu.pdf",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "stats": {
+        "totalPages": 2
+    },
+    "pages": [
+        {
+            "pageNumber": 1,
+            "blocks": [
+                {
+                    "id": "p1-b1",
+                    "type": "heading",
+                    "text": "अध्याय 1",
+                    "bbox": [
+                        50,
+                        80,
+                        500,
+                        98
+                    ],
+                    "page": 1
+                },
+                {
+                    "id": "p1-b2",
+                    "type": "heading",
+                    "text": "बल और गति",
+                    "bbox": [
+                        50,
+                        100,
+                        500,
+                        118
+                    ],
+                    "page": 1
+                },
+                {
+                    "id": "p1-b3",
+                    "type": "heading",
+                    "text": "1.1 बल",
+                    "bbox": [
+                        50,
+                        120,
+                        500,
+                        134
+                    ],
+                    "page": 1
+                },
+                {
+                    "id": "p1-b4",
+                    "type": "paragraph",
+                    "text": "किसी वस्तु की गति में परिवर्तन लाने वाले कारक को बल कहते हैं। बल का मात्रक न्यूटन है।",
+                    "bbox": [
+                        50,
+                        140,
+                        500,
+                        151
+                    ],
+                    "page": 1
+                }
+            ],
+            "tables": [],
+            "status": "ok"
+        },
+        {
+            "pageNumber": 2,
+            "blocks": [
+                {
+                    "id": "p2-b1",
+                    "type": "heading",
+                    "text": "પ્રકરણ 2",
+                    "bbox": [
+                        50,
+                        80,
+                        500,
+                        98
+                    ],
+                    "page": 2
+                },
+                {
+                    "id": "p2-b2",
+                    "type": "heading",
+                    "text": "ઊર્જા",
+                    "bbox": [
+                        50,
+                        100,
+                        500,
+                        118
+                    ],
+                    "page": 2
+                },
+                {
+                    "id": "p2-b3",
+                    "type": "heading",
+                    "text": "2.1 કાર્ય",
+                    "bbox": [
+                        50,
+                        120,
+                        500,
+                        134
+                    ],
+                    "page": 2
+                },
+                {
+                    "id": "p2-b4",
+                    "type": "paragraph",
+                    "text": "બળ લગાડવાથી થતા સ્થાનાંતરને કાર્ય કહે છે. કાર્યનો એકમ જૂલ છે.",
+                    "bbox": [
+                        50,
+                        140,
+                        500,
+                        151
+                    ],
+                    "page": 2
+                }
+            ],
+            "tables": [],
+            "status": "ok"
+        }
+    ]
+}

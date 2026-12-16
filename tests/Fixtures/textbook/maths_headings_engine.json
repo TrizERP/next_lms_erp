@@ -1,0 +1,394 @@
+{
+    "schema": {
+        "name": "scholar.pdf-extraction",
+        "version": "1.2.0"
+    },
+    "source": {
+        "fileName": "Maths_X.pdf",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "stats": {
+        "totalPages": 4
+    },
+    "pages": [
+        {
+            "pageNumber": 1,
+            "blocks": [
+                {
+                    "id": "p1-b1",
+                    "type": "paragraph",
+                    "text": "Mathematics | Class X",
+                    "bbox": [
+                        50,
+                        80,
+                        500,
+                        91
+                    ],
+                    "page": 1
+                },
+                {
+                    "id": "p1-b2",
+                    "type": "title",
+                    "text": "Mathematics Class X",
+                    "bbox": [
+                        50,
+                        100,
+                        500,
+                        120
+                    ],
+                    "page": 1
+                },
+                {
+                    "id": "p1-b3",
+                    "type": "page_number",
+                    "text": "1",
+                    "bbox": [
+                        50,
+                        120,
+                        500,
+                        131
+                    ],
+                    "page": 1
+                }
+            ],
+            "tables": [],
+            "status": "ok"
+        },
+        {
+            "pageNumber": 2,
+            "blocks": [
+                {
+                    "id": "p2-b1",
+                    "type": "paragraph",
+                    "text": "Mathematics | Class X",
+                    "bbox": [
+                        50,
+                        80,
+                        500,
+                        91
+                    ],
+                    "page": 2
+                },
+                {
+                    "id": "p2-b2",
+                    "type": "paragraph",
+                    "text": "Preface text that appears before any chapter.",
+                    "bbox": [
+                        50,
+                        100,
+                        500,
+                        111
+                    ],
+                    "page": 2
+                },
+                {
+                    "id": "p2-b3",
+                    "type": "page_number",
+                    "text": "2",
+                    "bbox": [
+                        50,
+                        120,
+                        500,
+                        131
+                    ],
+                    "page": 2
+                }
+            ],
+            "tables": [],
+            "status": "ok"
+        },
+        {
+            "pageNumber": 3,
+            "blocks": [
+                {
+                    "id": "p3-b1",
+                    "type": "paragraph",
+                    "text": "Mathematics | Class X",
+                    "bbox": [
+                        50,
+                        80,
+                        500,
+                        91
+                    ],
+                    "page": 3
+                },
+                {
+                    "id": "p3-b2",
+                    "type": "heading",
+                    "text": "Chapter 1",
+                    "bbox": [
+                        50,
+                        100,
+                        500,
+                        118
+                    ],
+                    "page": 3
+                },
+                {
+                    "id": "p3-b3",
+                    "type": "heading",
+                    "text": "Real Numbers",
+                    "bbox": [
+                        50,
+                        120,
+                        500,
+                        138
+                    ],
+                    "page": 3
+                },
+                {
+                    "id": "p3-b4",
+                    "type": "paragraph",
+                    "text": "In this chapter we study real numbers.",
+                    "bbox": [
+                        50,
+                        140,
+                        500,
+                        151
+                    ],
+                    "page": 3
+                },
+                {
+                    "id": "p3-b5",
+                    "type": "heading",
+                    "text": "1.1 Euclid's division lemma",
+                    "bbox": [
+                        50,
+                        160,
+                        500,
+                        174
+                    ],
+                    "page": 3
+                },
+                {
+                    "id": "p3-b6",
+                    "type": "paragraph",
+                    "text": "Theorem 1.1: Every positive integer can be written uniquely as a product of primes.",
+                    "bbox": [
+                        50,
+                        180,
+                        500,
+                        191
+                    ],
+                    "page": 3
+                },
+                {
+                    "id": "p3-b7",
+                    "type": "paragraph",
+                    "text": "Example 1: Show that every positive even integer is of the form 2q.",
+                    "bbox": [
+                        50,
+                        200,
+                        500,
+                        211
+                    ],
+                    "page": 3
+                },
+                {
+                    "id": "p3-b8",
+                    "type": "heading",
+                    "text": "1.2 Fundamental theorem",
+                    "bbox": [
+                        50,
+                        220,
+                        500,
+                        234
+                    ],
+                    "page": 3
+                },
+                {
+                    "id": "p3-b9",
+                    "type": "heading",
+                    "text": "1.2.1 Proof",
+                    "bbox": [
+                        50,
+                        240,
+                        500,
+                        252
+                    ],
+                    "page": 3
+                },
+                {
+                    "id": "p3-b10",
+                    "type": "paragraph",
+                    "text": "Euclid's division algorithm is a technique to compute the highest common factor of two numbers.",
+                    "bbox": [
+                        50,
+                        260,
+                        500,
+                        271
+                    ],
+                    "page": 3
+                },
+                {
+                    "id": "p3-b11",
+                    "type": "paragraph",
+                    "text": "Table 1.1 Prime factorisation of small numbers",
+                    "bbox": [
+                        50,
+                        280,
+                        500,
+                        291
+                    ],
+                    "page": 3
+                },
+                {
+                    "id": "p3-b12",
+                    "type": "paragraph",
+                    "text": "A short orphan",
+                    "bbox": [
+                        50,
+                        300,
+                        500,
+                        311
+                    ],
+                    "page": 3
+                },
+                {
+                    "id": "p3-b13",
+                    "type": "page_number",
+                    "text": "3",
+                    "bbox": [
+                        50,
+                        320,
+                        500,
+                        331
+                    ],
+                    "page": 3
+                }
+            ],
+            "tables": [
+                {
+                    "id": "p3-t1",
+                    "page": 3,
+                    "rows": [
+                        [
+                            "Number",
+                            "Factors"
+                        ],
+                        [
+                            "12",
+                            "2 x 2 x 3"
+                        ]
+                    ]
+                }
+            ],
+            "status": "ok"
+        },
+        {
+            "pageNumber": 4,
+            "blocks": [
+                {
+                    "id": "p4-b1",
+                    "type": "paragraph",
+                    "text": "Mathematics | Class X",
+                    "bbox": [
+                        50,
+                        80,
+                        500,
+                        91
+                    ],
+                    "page": 4
+                },
+                {
+                    "id": "p4-b2",
+                    "type": "heading",
+                    "text": "Chapter 2",
+                    "bbox": [
+                        50,
+                        100,
+                        500,
+                        118
+                    ],
+                    "page": 4
+                },
+                {
+                    "id": "p4-b3",
+                    "type": "heading",
+                    "text": "Polynomials",
+                    "bbox": [
+                        50,
+                        120,
+                        500,
+                        138
+                    ],
+                    "page": 4
+                },
+                {
+                    "id": "p4-b4",
+                    "type": "heading",
+                    "text": "2.1 Zeroes of a polynomial",
+                    "bbox": [
+                        50,
+                        140,
+                        500,
+                        154
+                    ],
+                    "page": 4
+                },
+                {
+                    "id": "p4-b5",
+                    "type": "paragraph",
+                    "text": "A polynomial is an algebraic expression made up of terms.",
+                    "bbox": [
+                        50,
+                        160,
+                        500,
+                        171
+                    ],
+                    "page": 4
+                },
+                {
+                    "id": "p4-b6",
+                    "type": "paragraph",
+                    "text": "The zero of a polynomial is called a root. The quadratic formula is given by x = (-b ± √D) / 2a for the roots.",
+                    "bbox": [
+                        50,
+                        180,
+                        500,
+                        191
+                    ],
+                    "page": 4
+                },
+                {
+                    "id": "p4-b7",
+                    "type": "heading",
+                    "text": "What you have learnt",
+                    "bbox": [
+                        50,
+                        200,
+                        500,
+                        214
+                    ],
+                    "page": 4
+                },
+                {
+                    "id": "p4-b8",
+                    "type": "list",
+                    "text": "1. A polynomial has terms.\n2. Roots are the zeroes of a polynomial.",
+                    "bbox": [
+                        50,
+                        220,
+                        500,
+                        231
+                    ],
+                    "page": 4
+                },
+                {
+                    "id": "p4-b9",
+                    "type": "page_number",
+                    "text": "4",
+                    "bbox": [
+                        50,
+                        240,
+                        500,
+                        251
+                    ],
+                    "page": 4
+                }
+            ],
+            "tables": [],
+            "status": "ok"
+        }
+    ]
+}

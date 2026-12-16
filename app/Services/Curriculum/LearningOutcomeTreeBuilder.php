@@ -29,7 +29,7 @@ class LearningOutcomeTreeBuilder
         $children = $rows->filter(fn ($row) => !empty($row->parent_id))->groupBy('parent_id');
 
         $goals = $rows
-            ->filter(fn ($row) => empty($row->parent_id))
+            ->filter(fn ($row) => empty($row->parent_id) && ($row->type ?? null) !== 'learning_outcome')
             ->map(fn ($goal) => [
                 'id'           => (int) $goal->id,
                 'code'         => $goal->code,
@@ -62,6 +62,23 @@ class LearningOutcomeTreeBuilder
                     'id'          => (int) $child->id,
                     'code'        => $child->code,
                     'type'        => $this->blankToNull($child->type ?? null) ?? 'competency',
+                    'description' => $child->description,
+                ])->values(),
+            ]);
+        }
+
+        // A learning outcome the PDF gave to a chapter with no single goal has no parent; it is shown, not mistaken for a goal.
+        $loose = $rows->filter(fn ($row) => empty($row->parent_id) && ($row->type ?? null) === 'learning_outcome');
+        if ($loose->isNotEmpty()) {
+            $goals->push([
+                'id'           => null,
+                'code'         => null,
+                'type'         => 'goal',
+                'description'  => 'Chapter learning outcomes with no goal or competency recorded',
+                'competencies' => $loose->map(fn ($child) => [
+                    'id'          => (int) $child->id,
+                    'code'        => $child->code,
+                    'type'        => 'learning_outcome',
                     'description' => $child->description,
                 ])->values(),
             ]);

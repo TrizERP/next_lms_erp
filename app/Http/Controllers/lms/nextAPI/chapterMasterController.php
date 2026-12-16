@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\Cache; 
+use Illuminate\Support\Facades\Schema;
 
 class chapterMasterController extends Controller
 {
@@ -45,7 +46,10 @@ class chapterMasterController extends Controller
         //    chapter -> topic -> concept.
         //    v5: the response also carries subject_name and standard_name, so a header
         //    can show names without fetching the whole course catalog.
-        $cacheKey = "chapters_v5_{$subInstituteId}_{$standardId}_{$subjectId}_page_{$page}_limit_{$perPage}";
+        //    v6: textbook topics and concepts carry source, hierarchy and source-order metadata.
+        //    The version comes from ChapterMasterCache: storing topics/concepts bumps it, so new data is not hidden for an hour.
+        $ver = \App\Support\ChapterMasterCache::version($subInstituteId, $standardId, $subjectId);
+        $cacheKey = "chapters_v6_{$subInstituteId}_{$standardId}_{$subjectId}_ver_{$ver}_page_{$page}_limit_{$perPage}";
         
         return Cache::remember($cacheKey, 3600, function () use ($subInstituteId, $standardId, $subjectId, $perPage) {
             
@@ -81,36 +85,57 @@ class chapterMasterController extends Controller
 
             if (!empty($chapterIds)) {
                 // 6. Fetch related Concepts
+                $hasConceptProvenance = Schema::hasColumn('lms_concept', 'textbook_document_id');
+                $conceptColumns = ['id as concept_id', 'chapter_id', 'topic_id', 'name as concept_name', 'description as concept_description'];
+                if ($hasConceptProvenance) {
+                    $conceptColumns = array_merge($conceptColumns, ['textbook_document_id', 'textbook_chapter_key', 'textbook_order']);
+                }
                 $concepts = DB::table('lms_concept')
-                    ->select('id as concept_id', 'chapter_id', 'topic_id', 'name as concept_name', 'description as concept_description')
+                    ->select($conceptColumns)
                     ->whereIn('chapter_id', $chapterIds)
                     ->where(function ($q) {
                         $q->whereNull('concept_show_hide')
                           ->orWhere('concept_show_hide', '<>', 0);
                     })
+                    ->orderBy('topic_id')
+                    ->when($hasConceptProvenance, fn ($query) => $query->orderBy('textbook_order'))
+                    ->orderBy('id')
                     ->get();
 
                 // 6b. Fetch the topics these chapters are split into. topic_master is
                 //     the curriculum's own chapter -> topic breakdown; lms_concept.topic_id
                 //     points back at it, which is what lets the UI nest concepts under
                 //     their topic instead of listing them flat under the chapter.
-                $topics = DB::table('topic_master')
-                    ->select(
+                $hasTopicProvenance = Schema::hasColumn('topic_master', 'textbook_document_id');
+                $topicColumns = [
                         'id as topic_id',
                         'chapter_id',
                         'name as topic_name',
                         'description as topic_description',
+                        'main_topic_id',
                         'topic_sort_order',
                         'topic_show_hide'
-                    )
+                    ];
+                if ($hasTopicProvenance) {
+                    $topicColumns = array_merge($topicColumns, ['textbook_document_id', 'textbook_chapter_key', 'textbook_order']);
+                }
+                $topicsQuery = DB::table('topic_master')
+                    ->select($topicColumns)
                     ->whereIn('chapter_id', $chapterIds)
                     ->where(function ($q) {
                         $q->whereNull('topic_show_hide')
                           ->orWhere('topic_show_hide', '<>', 0);
-                    })
-                    ->orderBy('topic_sort_order')
-                    ->orderBy('id')
-                    ->get();
+                    });
+                if ($hasTopicProvenance) {
+                    $topicsQuery->orderByRaw('CASE WHEN textbook_document_id IS NULL THEN 0 ELSE 1 END')
+                        ->orderBy('textbook_document_id')
+                        ->orderBy('textbook_chapter_key')
+                        ->orderBy('textbook_order')
+                        ->orderBy('topic_sort_order');
+                } else {
+                    $topicsQuery->orderBy('topic_sort_order');
+                }
+                $topics = $topicsQuery->orderBy('id')->get();
 
                 // 7. Fetch lightweight Semantic data.
                 //    NOTE: full_intelegance_json is intentionally NOT selected here.
@@ -138,8 +163,12 @@ class chapterMasterController extends Controller
                         'topic_id'          => (int) $topic->topic_id,
                         'topic_name'        => $topic->topic_name,
                         'topic_description' => $topic->topic_description,
+                        'main_topic_id'     => (int) $topic->main_topic_id,
                         'topic_sort_order'  => $topic->topic_sort_order !== null ? (int) $topic->topic_sort_order : null,
                         'topic_show_hide'   => $topic->topic_show_hide !== null ? (int) $topic->topic_show_hide : null,
+                        'textbook_document_id' => $hasTopicProvenance && $topic->textbook_document_id !== null ? (int) $topic->textbook_document_id : null,
+                        'textbook_chapter_key' => $hasTopicProvenance ? $topic->textbook_chapter_key : null,
+                        'textbook_order'      => $hasTopicProvenance && $topic->textbook_order !== null ? (int) $topic->textbook_order : null,
                     ];
                 }
 
@@ -152,6 +181,9 @@ class chapterMasterController extends Controller
                         'topic_id'            => $concept->topic_id !== null ? (int) $concept->topic_id : null,
                         'concept_name'        => $concept->concept_name,
                         'concept_description' => $concept->concept_description,
+                        'textbook_document_id' => $hasConceptProvenance && $concept->textbook_document_id !== null ? (int) $concept->textbook_document_id : null,
+                        'textbook_chapter_key' => $hasConceptProvenance ? $concept->textbook_chapter_key : null,
+                        'textbook_order'       => $hasConceptProvenance && $concept->textbook_order !== null ? (int) $concept->textbook_order : null,
                     ];
                 }
             }

@@ -69,6 +69,44 @@ class DocumentMaster extends Model
     ];
 
     /**
+     * A curriculum is one the uploader declared as such, or one the classifier typed "Curriculum"
+     * (a PDF uploaded as a textbook can still be a curriculum). The Curriculum tab and the Library
+     * must agree on this, so both use these two scopes.
+     */
+    public function scopeCurriculumOnly(Builder $query): Builder
+    {
+        return $query->where(function ($q) {
+            $q->where('document_master.declared_type', 'curriculum')
+                ->orWhereRaw("LOWER(document_master.document_type) = 'curriculum'");
+        });
+    }
+
+    /**
+     * The Library list: everything that is not part of the Curriculum tab. That is the curriculum documents and the
+     * textbooks filed under them (those are shown inside their curriculum).
+     */
+    public function scopeWithoutCurriculum(Builder $query): Builder
+    {
+        $query->where(function ($q) {
+            $q->whereNull('document_master.declared_type')
+                ->orWhere('document_master.declared_type', '!=', 'curriculum');
+        })->where(function ($q) {
+            $q->whereNull('document_master.document_type')
+                ->orWhereRaw("LOWER(document_master.document_type) != 'curriculum'");
+        });
+
+        if (app(\App\Services\Documents\Extraction\PdfEngine\CurriculumPdfPipelineService::class)->hasPipelineColumns()) {
+            $query->whereNotExists(function ($sub) {
+                $sub->select(\Illuminate\Support\Facades\DB::raw(1))->from('document_pdf_extractions as dpe')
+                    ->whereColumn('dpe.document_id', 'document_master.id')
+                    ->where('dpe.pipeline', 'textbook')->whereNotNull('dpe.parent_document_id');
+            });
+        }
+
+        return $query;
+    }
+
+    /**
      * Scope visibleTo: Reusable Eloquent scope applied to every query.
      * Admin bypass OR Owner OR Visibility Rule OR JSON_OVERLAPS(view_principals, user's principals).
      */
