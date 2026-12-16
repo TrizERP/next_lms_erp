@@ -35,6 +35,21 @@ return [
         'doc_timeout_ms' => (int) env('PDF_ENGINE_DOC_TIMEOUT_MS', 1800000), // 30m
     ],
 
+    // Large books are read in page ranges so a stopped worker loses at most one range, and no single queue job has to outlive a whole book.
+    'batch' => [
+        'enabled' => (bool) env('PDF_ENGINE_BATCH_ENABLED', true),
+        // Pages per range. A PDF with this many pages or fewer is read in one run, exactly as before.
+        'size' => max(1, min(100, (int) env('PDF_ENGINE_BATCH_SIZE', 10))),
+        // A queue job works through ranges for about this long, then queues its own continuation (checkpoints are saved first).
+        'job_budget_seconds' => max(60, (int) env('PDF_ENGINE_BATCH_JOB_BUDGET_SECONDS', 900)),
+        // A range that failed this many times stops the extraction (retry resumes from the checkpoints).
+        'max_attempts' => max(1, (int) env('PDF_ENGINE_BATCH_MAX_ATTEMPTS', 3)),
+        // A range claimed by a worker whose heartbeat is older than this is taken over.
+        'stale_claim_seconds' => max(60, (int) env('PDF_ENGINE_BATCH_STALE_CLAIM_SECONDS', 120)),
+        // Finished ranges are kept this long after a successful merge (they are not needed once the merged result is stored).
+        'keep_after_merge_hours' => max(0, (int) env('PDF_ENGINE_BATCH_KEEP_HOURS', 0)),
+    ],
+
     'heartbeat_ms' => (int) env('PDF_ENGINE_HEARTBEAT_MS', 10000),
     'progress_throttle_seconds' => max(1, (int) env('PDF_ENGINE_PROGRESS_THROTTLE_SECONDS', 2)),
     'partial_on_abort' => (bool) env('PDF_ENGINE_PARTIAL_ON_ABORT', false),

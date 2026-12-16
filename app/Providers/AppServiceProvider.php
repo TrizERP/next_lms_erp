@@ -156,6 +156,9 @@ class AppServiceProvider extends ServiceProvider
         //         }
         //     }
         // });
+        // Course Master caches its chapter list for an hour; any committed write to chapters, topics, concepts or
+        // their intelligence invalidates it, whichever code path made the write.
+        DB::listen(fn ($query) => \App\Support\ChapterMasterCache::noteQuery($query->sql));
         // added on 08-05-2026
         DB::listen(function ($query) {
         $dangerous = ['DROP TABLE', 'TRUNCATE TABLE'];

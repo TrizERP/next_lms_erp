@@ -1222,6 +1222,13 @@ Route::prefix('v1')->middleware('api.session')->group(function () {
     Route::get('documents/curriculum', [\App\Http\Controllers\api\v1\DocumentController::class, 'curriculumIndex']);
     Route::get('documents/{id}/curriculum', [\App\Http\Controllers\api\v1\DocumentController::class, 'showCurriculum']);
     Route::post('documents/{id}/curriculum/approve', [\App\Http\Controllers\api\v1\DocumentController::class, 'approveCurriculum']);
+    Route::get('documents/{id}/textbooks', [\App\Http\Controllers\api\v1\TextbookController::class, 'index']);
+    Route::get('documents/{id}/textbook/review', [\App\Http\Controllers\api\v1\TextbookController::class, 'review']);
+    Route::put('documents/{id}/textbook/review', [\App\Http\Controllers\api\v1\TextbookController::class, 'saveReview']);
+    Route::post('documents/{id}/textbook/approve', [\App\Http\Controllers\api\v1\TextbookController::class, 'approve']);
+    Route::post('documents/{id}/textbook/map-chapter', [\App\Http\Controllers\api\v1\TextbookController::class, 'mapChapter']);
+    Route::get('documents/{id}/textbook/tree', [\App\Http\Controllers\api\v1\TextbookController::class, 'tree']);
+    Route::post('documents/{id}/textbook/rebuild', [\App\Http\Controllers\api\v1\TextbookController::class, 'rebuild']);
     Route::get('documents/extractions/status', [\App\Http\Controllers\api\v1\DocumentController::class, 'extractionStatusBatch']);
     Route::get('documents/{id}', [\App\Http\Controllers\api\v1\DocumentController::class, 'show']);
     Route::get('documents/{id}/extraction', [\App\Http\Controllers\api\v1\DocumentController::class, 'showExtraction']);

@@ -388,7 +388,20 @@ class CurriculumPersistenceIsolatedTest extends TestCase
         $this->assertSame(132, $o['rows_before']);
         $this->assertSame($before + $o['goals_created'] + $o['competency_links_created'] + $o['learning_outcomes_created'], DB::table('lms_learning_outcomes')->where('curriculum_id', 93)->count());
         $this->assertSame(0, $o['goals_created'], 'all nine goals already exist');
-        $this->assertGreaterThan(0, $o['learning_outcomes_unmapped'], 'chapters that cite several competencies keep their outcomes unmapped');
+        $this->assertSame(0, $o['learning_outcomes_unmapped'], 'outcomes of a chapter with several or no competencies are kept on the chapter, not dropped');
+        $this->assertGreaterThan(0, $o['learning_outcomes_chapter_level']);
+        // Chapter-level outcomes hang under the one goal the chapter cites, or under none; never under a guessed competency.
+        foreach (DB::table('lms_learning_outcomes')->where('curriculum_id', 93)->where('code', 'like', 'LO-%')->get() as $lo) {
+            $this->assertSame('learning_outcome', $lo->type);
+            $this->assertGreaterThan(0, (int) $lo->chapter_id);
+            if ($lo->parent_id !== null) {
+                $this->assertSame('goal', DB::table('lms_learning_outcomes')->where('id', $lo->parent_id)->value('type'));
+            }
+        }
+        $total = DB::table('lms_learning_outcomes')->where('curriculum_id', 93)->count();
+        $again = $this->svc()->persist($this->doc(), $this->proposal, $this->markdown, [], 7013)['outcomes'];
+        $this->assertSame(0, $again['learning_outcomes_chapter_level'], 'a second run creates no duplicate');
+        $this->assertSame($total, DB::table('lms_learning_outcomes')->where('curriculum_id', 93)->count());
         foreach (DB::table('lms_learning_outcomes')->where('curriculum_id', 93)->where('type', 'competency')->get() as $c) {
             $this->assertNotNull($c->parent_id, "competency {$c->code} has a goal");
         }
