@@ -33,6 +33,13 @@ use Throwable;
  * raw request input. Everything else in `$scope` (entity_type/entity_id/
  * task_id) is re-validated here, every call -- per §6's "enforcement point is
  * inside context assembly, not assumed from the caller" rule.
+ *
+ * CACHING GUARDRAIL (Phase 5 -- deferred, not implemented). If a cache is
+ * ever added to this class: `authorizationScope`/`role`/`roleCategory` must
+ * NEVER be cached -- always resolved fresh from the current request's
+ * verified identity, even if knowledge/decision lookups are cached. That is
+ * what keeps a revoked permission from ever surviving in a stale, reused
+ * context.
  */
 class ContextAssembler implements ContextAssemblyContract
 {
