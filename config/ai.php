@@ -2340,7 +2340,7 @@ return [
         'ai_module' => env('AI_DEV_PILOT_MODULE', 'agent_reasoning'),
         'base_branch' => env('AI_DEV_PILOT_BASE_BRANCH', 'main'),
         'max_file_bytes' => (int) env('AI_DEV_PILOT_MAX_FILE_BYTES', 200000),
-        'max_files' => (int) env('AI_DEV_PILOT_MAX_FILES', 300),
+        'max_files' => (int) env('AI_DEV_PILOT_MAX_FILES', 400),
         'command_timeout' => (int) env('AI_DEV_PILOT_COMMAND_TIMEOUT', 60),
         'fix_attempts' => (int) env('AI_DEV_PILOT_FIX_ATTEMPTS', 2),
         'test_command' => ['php', 'tests/run.php'],

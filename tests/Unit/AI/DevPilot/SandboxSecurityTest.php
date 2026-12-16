@@ -544,4 +544,29 @@ final class SandboxSecurityTest extends TestCase
         $this->assertStringContainsString('--- /dev/null', $diffs['brand-new.txt']);
         $this->assertStringContainsString('+hello', $diffs['brand-new.txt']);
     }
+
+    public function test_copy_tree_counts_only_files_and_cleans_up_when_seed_exceeds_max_files(): void
+    {
+        $seed = $this->root . DIRECTORY_SEPARATOR . 'seed-many-dirs';
+        foreach (['a/b/c', 'd/e/f', 'g/h/i', 'tests'] as $dir) {
+            mkdir($seed . DIRECTORY_SEPARATOR . $dir, 0775, true);
+        }
+        file_put_contents($seed . '/a/b/c/1.php', '<?php');
+        file_put_contents($seed . '/d/e/f/2.php', '<?php');
+        file_put_contents($seed . '/tests/run.php', '<?php echo "ok";');
+
+        // 3 files + 10 directories = 13 entries; with max_files = 3 it must succeed because directories do not count.
+        $tight = new DevPilotPolicy(['sandbox_root' => $this->root, 'seed_path' => $seed, 'max_files' => 3]);
+        $ws = SandboxWorkspace::create($tight, 259, 'sandbox-test-dirs', $seed);
+        $this->assertFileExists($ws->repoPath() . '/tests/run.php');
+
+        // Exceeding max_files must fail AND remove the half-copied workspace so open() cannot reopen it.
+        $tooTight = new DevPilotPolicy(['sandbox_root' => $this->root, 'seed_path' => $seed, 'max_files' => 2]);
+        try {
+            SandboxWorkspace::create($tooTight, 259, 'sandbox-test-fail', $seed);
+            $this->fail('Expected SandboxViolation when seed exceeds max_files.');
+        } catch (SandboxViolation) {
+            $this->assertDirectoryDoesNotExist($this->root . DIRECTORY_SEPARATOR . '259' . DIRECTORY_SEPARATOR . 'sandbox-test-fail');
+        }
+    }
 }
