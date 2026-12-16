@@ -123,9 +123,9 @@ class AutonomousDevRequirementController extends AutonomousDevController
     public function publish(Request $request, string $requirement)
     {
         return $this->guarded($request, function ($scope) use ($request, $requirement) {
-            $request->validate(['confirm' => ['required', 'accepted']]);
+            $request->validate(['confirm' => ['required', 'accepted'], 'repo' => ['nullable', 'in:backend,frontend']]);
 
-            return ['The change was committed to your branch.', $this->gitPublish->publish($scope, $this->id($requirement))];
+            return ['The change was committed to your branch.', $this->gitPublish->publish($scope, $this->id($requirement), $request->input('repo'))];
         });
     }
 

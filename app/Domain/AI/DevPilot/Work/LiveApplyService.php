@@ -9,6 +9,7 @@ use App\Domain\AI\DevPilot\Sandbox\UnifiedDiff;
 use App\Models\AutonomousDev\DevRepository;
 use App\Models\AutonomousDev\DevTask;
 use App\Services\Mcp\McpRequestContext;
+use Symfony\Component\Process\ExecutableFinder;
 use Symfony\Component\Process\Process;
 
 /**
@@ -148,6 +149,12 @@ final class LiveApplyService
                     }
                 }
             }
+            // The sandbox tests only parse PHP, so a TypeScript mistake in a Next.js file would pass them and then fail `next build`.
+            $typeCheck = $this->typeCheck(array_keys($written));
+            if ($typeCheck['status'] === 'failed') {
+                $lines = array_map(static fn (array $x) => "{$x['file']}:{$x['line']} {$x['message']}", array_slice($typeCheck['problems'], 0, 5));
+                throw WorkException::invalid('The frontend change has TypeScript errors, so nothing was applied (the next build would fail): ' . implode(' | ', $lines));
+            }
         } catch (\Throwable $e) {
             foreach ($written as $p => $existed) {
                 $target = (string) $this->absolute($p);
@@ -158,7 +165,44 @@ final class LiveApplyService
 
         $ws->audit()->record('dev_pilot.live.applied', ['requirement' => $requirement->reference, 'files' => array_keys($written), 'backup' => basename($backup), 'user' => $scope->userId]);
 
-        return ['applied' => array_keys($written), 'backup' => basename($backup), 'restore_hint' => 'Overwritten files were copied to storage/app/dev-live-backups/' . basename($backup) . '.'];
+        return ['applied' => array_keys($written), 'backup' => basename($backup), 'type_check' => $typeCheck, 'restore_hint' => 'Overwritten files were copied to storage/app/dev-live-backups/' . basename($backup) . '.'];
+    }
+
+    /**
+     * TypeScript check of the written Next.js files, using the frontend's own compiler. Skipped (and said so) when there is nothing to
+     * check or node / the frontend folder is not available here; it never blocks an apply it could not run.
+     *
+     * @param  array<int, string>  $written  sandbox paths that were just written
+     * @return array{status: string, reason: string|null, problems: array<int, array{file: string, line: int, message: string}>}
+     */
+    private function typeCheck(array $written): array
+    {
+        $rels = [];
+        foreach ($written as $p) {
+            if ($this->isFrontend($p) && preg_match('/\.tsx?$/i', $p) === 1) {
+                $rels[] = substr($p, strlen(self::FRONTEND_PREFIX));
+            }
+        }
+        if ($rels === []) {
+            return ['status' => 'none', 'reason' => 'No TypeScript file was changed.', 'problems' => []];
+        }
+        $root = $this->policy->frontendRoot();
+        $node = (new ExecutableFinder())->find('node');
+        if ($root === '' || ! is_dir($root) || $node === null) {
+            return ['status' => 'skipped', 'reason' => $node === null ? 'node is not available on this server.' : 'The frontend folder is not on this server.', 'problems' => []];
+        }
+        $run = new Process([$node, __DIR__ . '/ts-check.cjs', ...$rels], $root, null, null, 180);
+        try {
+            $run->run();
+        } catch (\Throwable $e) {
+            return ['status' => 'skipped', 'reason' => 'The TypeScript check could not run: ' . $e->getMessage(), 'problems' => []];
+        }
+        $out = json_decode(trim($run->getOutput()), true);
+        if (! is_array($out) || ! isset($out['status'])) {
+            return ['status' => 'skipped', 'reason' => 'The TypeScript check gave no result.', 'problems' => []];
+        }
+
+        return ['status' => (string) $out['status'], 'reason' => $out['reason'] ?? null, 'problems' => array_values($out['problems'] ?? [])];
     }
 
     /**

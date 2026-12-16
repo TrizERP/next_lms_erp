@@ -34,13 +34,14 @@ final class GitPublishService
     /**
      * @return array<string, mixed>
      */
-    public function publish(McpRequestContext $scope, int $requirementId): array
+    public function publish(McpRequestContext $scope, int $requirementId, ?string $only = null): array
     {
         if (! $this->policy->gitPublishEnabled()) {
             throw WorkException::conflict('Committing to git is switched off for this installation (AI_DEV_PILOT_GIT_PUBLISH).');
         }
         $plan = $this->plan($scope, $requirementId);
-        $plan['repositories'] = array_values(array_filter($plan['repositories'], static fn (array $r) => $r['files'] !== [] && ! $r['done']));
+        // $only ('backend' or 'frontend') sends one repository at a time; null keeps the original behaviour of sending every changed one.
+        $plan['repositories'] = array_values(array_filter($plan['repositories'], static fn (array $r) => $r['files'] !== [] && ! $r['done'] && ($only === null || $r['kind'] === $only)));
         if ($plan['repositories'] === []) {
             throw WorkException::conflict('There are no applied files to commit. Apply the change to the live module first.');
         }

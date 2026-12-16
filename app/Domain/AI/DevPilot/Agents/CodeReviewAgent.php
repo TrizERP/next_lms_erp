@@ -5,6 +5,7 @@ namespace App\Domain\AI\DevPilot\Agents;
 use App\Domain\AI\Agents\AgentContext;
 use App\Domain\AI\DevPilot\Sandbox\SandboxWorkspace;
 use App\Domain\AI\DevPilot\Sandbox\SecretScrubber;
+use App\Domain\AI\DevPilot\Work\FrontendTypeCheck;
 
 /**
  * 6. Reviews the change. The blocking checks are deterministic and do not depend on the model: it re-runs the tests itself
@@ -78,8 +79,15 @@ final class CodeReviewAgent extends AbstractDevAgent
 
         $tests = $runner->run($this->policy->testCommand());
         $testsPassed = $tests['exit'] === 0 && ! $tests['timed_out'];
+        $types = FrontendTypeCheck::check($workspace->repoPath(), $this->policy->frontendRoot());
 
         $findings = [];
+        if ($types['status'] === 'failed') {
+            $testsPassed = false;
+            foreach ($types['problems'] as $p) {
+                $findings[] = ['severity' => 'high', 'file' => 'frontend/' . $p['file'], 'message' => "TypeScript (line {$p['line']}): {$p['message']}", 'source' => 'rule'];
+            }
+        }
         foreach ($this->addedLines($diff) as [$file, $line]) {
             if (SecretScrubber::contains($line)) {
                 $findings[] = ['severity' => 'high', 'file' => $file, 'message' => 'An added line looks like it contains a credential.', 'source' => 'rule'];
