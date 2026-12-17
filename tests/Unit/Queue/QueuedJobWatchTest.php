@@ -240,4 +240,51 @@ class QueuedJobWatchTest extends TestCase
         $this->assertSame('running', $after['state']);
         $this->assertSame($created, (int) $this->db->getConnection()->table('jobs')->where('id', $id)->value('created_at'));
     }
+
+    public function test_failed_run_in_tracking_table_reports_failed_even_without_cache_note(): void
+    {
+        $schema = $this->db->getConnection()->getSchemaBuilder();
+        $schema->create('ai_generation_runs', function ($t) {
+            $t->increments('id');
+            $t->string('generation_type');
+            $t->integer('sub_institute_id');
+            $t->integer('chapter_id');
+            $t->string('entity_kind')->nullable();
+            $t->string('status');
+            $t->text('last_error')->nullable();
+        });
+        $this->db->getConnection()->table('ai_generation_runs')->insert([
+            'generation_type' => 'document',
+            'sub_institute_id' => self::TENANT,
+            'chapter_id' => self::CHAPTER,
+            'entity_kind' => 'revision_notes',
+            'status' => 'failed',
+            'last_error' => 'This chapter has no extracted textbook text yet.',
+        ]);
+
+        $status = $this->watch->studyDocument(self::TENANT, self::CHAPTER, DocumentKind::RevisionNotes);
+
+        $this->assertSame('failed', $status['state']);
+        $this->assertSame('This chapter has no extracted textbook text yet.', $status['error']);
+    }
+
+    public function test_missing_curriculum_text_reports_failed_instead_of_running(): void
+    {
+        $schema = $this->db->getConnection()->getSchemaBuilder();
+        $schema->create('semantic_intelligence', function ($t) {
+            $t->increments('id');
+            $t->integer('chapter_id');
+            $t->integer('extraction_id')->nullable();
+        });
+        $schema->create('document_extractions', function ($t) {
+            $t->increments('id');
+            $t->text('md_content')->nullable();
+        });
+
+        $status = $this->watch->studyDocument(self::TENANT, self::CHAPTER, DocumentKind::RevisionNotes);
+
+        $this->assertSame('failed', $status['state']);
+        $this->assertFalse($status['retryable']);
+        $this->assertStringContainsString('Curriculum / textbook content is not available', $status['error']);
+    }
 }

@@ -12,6 +12,7 @@ use Illuminate\Bus\UniqueLock;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Throwable;
 
 /**
@@ -62,6 +63,12 @@ final class ChapterAssessmentRunner
         Cache::forget(ChapterQuestionBankFiller::progressKey($tenant, $chapterId));
 
         $job = new GenerateChapterAssessmentJob($tenant, $chapterId, $userId, $approach, $template);
+
+        if (($missing = $this->missingCurriculumReason($tenant, $chapterId)) !== null) {
+            $this->fail(app(GenerationRunTracker::class), $this->context((string) $job->runId, $tenant, $chapterId), $tenant, $chapterId, $missing, 'permanent');
+
+            return;
+        }
 
         if (! \App\Services\AI\Pipeline\BackgroundTick::usesAsyncAiQueue()) {
             $runId = (string) $job->runId;
@@ -180,8 +187,14 @@ final class ChapterAssessmentRunner
         $run = $this->latestRun($tenant, $chapterId);
         // A note left by an EARLIER failed attempt must never outrank a run that is queued or running now.
         $active = $run !== null && in_array($run->status, ['queued', 'running'], true);
+        if (! $active && ($missing = $this->missingCurriculumReason($tenant, $chapterId)) !== null) {
+            return ['state' => 'failed', 'error' => $missing, 'retryable' => false];
+        }
         if (! $active && ($why = Cache::get(self::failureKey($tenant, $chapterId)))) {
             return ['state' => 'failed', 'error' => (string) $why, 'retryable' => true];
+        }
+        if ($run !== null && $run->status === 'failed') {
+            return ['state' => 'failed', 'error' => (string) ($run->last_error ?: 'The assessment could not be generated.'), 'retryable' => true];
         }
 
         if ($paper && ($run === null || ! in_array($run->status, ['queued', 'running'], true))) {
@@ -210,6 +223,34 @@ final class ChapterAssessmentRunner
         }
 
         return ['state' => 'running'];
+    }
+
+    /**
+     * Returns a clear explanation when a chapter still needs questions generated to reach target
+     * but has no curriculum concepts mapped, so the caller can report the block instead of queuing.
+     */
+    public function missingCurriculumReason(int $tenant, int $chapterId): ?string
+    {
+        if (! Schema::hasTable('lms_concept') || ! Schema::hasTable('lms_question_master')) {
+            return null;
+        }
+
+        $target = (int) config('assessment_bank.target_per_chapter', 100);
+        $valid = app(ChapterQuestionBankFiller::class)->validCount($chapterId);
+        if ($valid >= $target) {
+            return null;
+        }
+
+        $hasConcepts = DB::table('lms_concept')
+            ->where('chapter_id', $chapterId)
+            ->where('sub_institute_id', $tenant)
+            ->exists();
+
+        if ($hasConcepts) {
+            return null;
+        }
+
+        return "Curriculum / concepts are not available for this chapter ({$valid} of {$target} valid questions exist and 0 concepts are mapped). Upload and extract the chapter curriculum first before generating questions and assessment.";
     }
 
     /**

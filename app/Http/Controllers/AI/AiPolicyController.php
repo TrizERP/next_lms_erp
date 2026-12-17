@@ -113,7 +113,7 @@ class AiPolicyController extends AiController
                     ]);
                 }
 
-                $query->whereExists(function ($exists) use ($moduleIds) {
+                $query->whereExists(function ($exists) use ($moduleIds, $institute) {
                     $exists->from('ai_policy_assignments as a')
                         ->whereColumn('a.policy_id', 'p.id')
                         ->where('a.scope_type', 'module')
