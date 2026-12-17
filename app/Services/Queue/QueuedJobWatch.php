@@ -4,6 +4,7 @@ namespace App\Services\Queue;
 
 use App\Jobs\GenerateStudyDocumentJob;
 use App\Services\ContentGenerationService;
+use App\Services\StudyDeck\ConceptContextBuilder;
 use App\Services\StudyDeck\Documents\DocumentKind;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -66,6 +67,15 @@ class QueuedJobWatch
         $job = $this->findStudyDocumentJob($tenant, $chapterId, $kind->value);
 
         if ($job === null) {
+            if ($missingSource = $this->missingCurriculumTextReason($chapterId, $kind)) {
+                return ['state' => 'failed', 'error' => $missingSource, 'retryable' => false];
+            }
+
+            // A failed run recorded in ai_generation_runs survives across hosts/cache restarts even when cache failureKey missed.
+            if ($failedRun = $this->latestFailedRun($tenant, $chapterId, $kind->value)) {
+                return ['state' => 'failed', 'error' => $failedRun, 'retryable' => true];
+            }
+
             // Not queued and not stored. Either the queue is not a database queue (nothing to judge), or the job left `jobs` without a
             // stored row or a failure reason: a crashed or timed-out job, which Laravel records in failed_jobs.
             if ($this->usesDatabaseQueue() && $this->hasFailedJob($tenant, $chapterId, $kind->value)) {
@@ -199,11 +209,43 @@ class QueuedJobWatch
 
     private function usesDatabaseQueue(): bool
     {
-        if (config('queue.default') === 'sync') {
-            return false;
+        return config('queue.connections.' . $this->connection() . '.driver') === 'database' && Schema::hasTable($this->table());
+    }
+
+    private function latestFailedRun(int $tenant, int $chapterId, string $kind): ?string
+    {
+        try {
+            if (! Schema::hasTable(GenerationRunTracker::TABLE)) {
+                return null;
+            }
+
+            $run = DB::table(GenerationRunTracker::TABLE)
+                ->where('generation_type', 'document')
+                ->where('sub_institute_id', $tenant)
+                ->where('chapter_id', $chapterId)
+                ->where('entity_kind', $kind)
+                ->orderByDesc('id')
+                ->first(['status', 'last_error']);
+
+            if ($run !== null && $run->status === 'failed') {
+                return (string) ($run->last_error ?: 'The document could not be generated.');
+            }
+        } catch (Throwable) {
         }
 
-        return config('queue.connections.' . $this->connection() . '.driver') === 'database' && Schema::hasTable($this->table());
+        return null;
+    }
+
+    private function missingCurriculumTextReason(int $chapterId, DocumentKind $kind): ?string
+    {
+        try {
+            if (! ConceptContextBuilder::hasExtractedText($chapterId)) {
+                return 'Curriculum / textbook content is not available for this chapter, so ' . $kind->label() . ' cannot be generated. Upload and extract the chapter textbook first.';
+            }
+        } catch (Throwable) {
+        }
+
+        return null;
     }
 
     private function table(): string
