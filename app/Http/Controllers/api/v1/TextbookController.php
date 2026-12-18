@@ -4,6 +4,7 @@ namespace App\Http\Controllers\api\v1;
 
 use App\Http\Controllers\Controller;
 use App\Jobs\BuildTextbookStructureJob;
+use App\Jobs\ProcessDocumentPipelineJob;
 use App\Models\Documents\DocumentMaster;
 use App\Models\Documents\DocumentPdfExtraction;
 use App\Policies\DocumentPolicy;
@@ -14,6 +15,7 @@ use App\Services\Documents\Textbook\TextbookStructureService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * Textbooks filed under a curriculum: list, review, approve, stored tree. Upload, download, preview, retry and cancel
@@ -27,6 +29,47 @@ class TextbookController extends Controller
     ) {
     }
 
+    /** GET /v1/documents/textbooks (standalone textbooks uploaded without a curriculum document) */
+    public function standaloneIndex(Request $request): JsonResponse
+    {
+        $ctx = $this->sessionUser();
+        if ($ctx instanceof JsonResponse) {
+            return $ctx;
+        }
+        $pdf = app(CurriculumPdfPipelineService::class);
+        $hasColumns = $pdf->hasPipelineColumns();
+
+        return response()->json([
+            'status' => 1,
+            'data' => $hasColumns ? $this->service->listStandalone((int) $ctx['sub_institute_id']) : [],
+            'migration_pending' => !$hasColumns,
+            'limits' => [
+                'max_upload_bytes' => $this->uploadLimitBytes(),
+                'configured_max_upload_bytes' => (int) config('idms.max_textbook_upload_size_kb', 204800) * 1024,
+                'limited_by_server' => $this->uploadLimitBytes() < (int) config('idms.max_textbook_upload_size_kb', 204800) * 1024,
+                'server' => ['upload_max_filesize' => (string) ini_get('upload_max_filesize'), 'post_max_size' => (string) ini_get('post_max_size')],
+                'max_pages' => (int) config('pdf_engine.limits.max_pages', 2000),
+                'batch_size' => (int) config('pdf_engine.batch.size', 10),
+            ],
+        ]);
+    }
+
+    /** GET /v1/documents/textbook/targets: standards, mapped subjects, existing chapters, default year and stored curriculums */
+    public function targets(Request $request): JsonResponse
+    {
+        $ctx = $this->sessionUser();
+        if ($ctx instanceof JsonResponse) {
+            return $ctx;
+        }
+        $standardId = $request->filled('standard_id') ? (int) $request->input('standard_id') : null;
+        $subjectId = $request->filled('subject_id') ? (int) $request->input('subject_id') : null;
+
+        return response()->json([
+            'status' => 1,
+            'data' => $this->service->targetCandidates((int) $ctx['sub_institute_id'], $standardId, $subjectId),
+        ]);
+    }
+
     /** GET /v1/documents/{id}/textbooks (id = the curriculum document) */
     public function index($id, Request $request): JsonResponse
     {
@@ -36,6 +79,7 @@ class TextbookController extends Controller
             return response()->json([
                 'status' => 1,
                 'data' => $rows,
+                'chapter_options' => $this->service->curriculumChapterOptions($curriculum),
                 'migration_pending' => !app(CurriculumPdfPipelineService::class)->hasPipelineColumns(),
                 'limits' => [
                     'max_upload_bytes' => $this->uploadLimitBytes(),
@@ -113,6 +157,65 @@ class TextbookController extends Controller
         });
     }
 
+    /** POST /v1/documents/{id}/textbook/target: set standard, subject and year on a standalone textbook */
+    public function updateTarget($id, Request $request): JsonResponse
+    {
+        return $this->guard($request, $id, true, function (DocumentMaster $d, array $ctx) use ($request) {
+            $in = $request->validate([
+                'standard_id' => 'nullable|integer|min:1',
+                'subject_id' => 'nullable|integer|min:1',
+                'syear' => 'nullable|integer|min:2000|max:2100',
+            ]);
+            $data = $this->service->updateTarget($d, $this->storage, $in, (int) $ctx['user']->id);
+
+            return response()->json(['status' => 1, 'message' => 'Textbook target updated.', 'data' => $data]);
+        });
+    }
+
+    /** POST /v1/documents/{id}/textbook/extract: queue offline textbook extraction for an already-uploaded library PDF */
+    public function extractAsTextbook($id, Request $request): JsonResponse
+    {
+        return $this->guard($request, $id, true, function (DocumentMaster $d, array $ctx) use ($request) {
+            $pdf = app(CurriculumPdfPipelineService::class);
+            if (!$pdf->isPdfDocument($d)) {
+                return response()->json(['status' => 0, 'message' => 'Only PDF files can be extracted as textbooks.'], 422);
+            }
+            if (strtolower((string) ($d->declared_type ?? '')) === 'curriculum' || strtolower((string) ($d->document_type ?? '')) === 'curriculum') {
+                return response()->json(['status' => 0, 'message' => 'Curriculum documents cannot be converted to textbooks.'], 422);
+            }
+            $existing = DocumentPdfExtraction::where('document_id', $d->id)->where('pipeline', 'textbook')->orderByDesc('id')->first();
+            if ($existing !== null) {
+                return response()->json(['status' => 1, 'message' => 'This document is already on the textbook pipeline.', 'data' => $existing->toApiSummary()]);
+            }
+
+            $in = $request->validate([
+                'standard_id' => 'nullable|integer|min:1',
+                'subject_id' => 'nullable|integer|min:1',
+                'syear' => 'nullable|integer|min:2000|max:2100',
+            ]);
+            DB::table('document_master')->where('id', $d->id)->update([
+                ...(Schema::hasColumn('document_master', 'declared_type') ? ['declared_type' => 'textbook'] : []),
+                'processing_status' => 'pending',
+                'processing_error' => null,
+                'updated_at' => now(),
+            ]);
+            $d->declared_type = 'textbook';
+            $target = array_filter([
+                'standard_id' => $in['standard_id'] ?? null,
+                'subject_id' => $in['subject_id'] ?? null,
+                'syear' => $in['syear'] ?? null,
+            ], static fn ($v) => $v !== null);
+            $rec = $pdf->ensureQueuedRecord($d, (int) $ctx['user']->id, 'explicit', [
+                'pipeline' => 'textbook',
+                'parent_document_id' => null,
+                ...($target !== [] ? ['textbook_summary' => ['target' => $target]] : []),
+            ]);
+            ProcessDocumentPipelineJob::dispatch((int) $d->id, (int) $ctx['user']->id);
+
+            return response()->json(['status' => 1, 'message' => 'Textbook extraction queued.', 'data' => $rec?->toApiSummary()]);
+        });
+    }
+
     /** POST /v1/documents/{id}/textbook/map-chapter: completes the curriculum mapping of a chapter stored before it was mapped */
     public function mapChapter($id, Request $request): JsonResponse
     {
@@ -152,11 +255,8 @@ class TextbookController extends Controller
         });
     }
 
-    /**
-     * Resolves the document inside the caller's school, checks the right to view or change it and turns the service's
-     * refusals into the standard error envelope.
-     */
-    private function guard(Request $request, $id, bool $needsUpdate, callable $run, bool $curriculum = false): JsonResponse
+    /** @return array{user:object,sub_institute_id:int}|JsonResponse */
+    private function sessionUser()
     {
         $userId = (int) session()->get('user_id');
         $tenant = (int) session()->get('sub_institute_id');
@@ -166,6 +266,22 @@ class TextbookController extends Controller
         $user = DB::table('tbluser as u')->leftJoin('tbluserprofilemaster as p', 'p.id', '=', 'u.user_profile_id')
             ->select('u.id', 'u.user_profile_id', 'u.department_id', 'u.sub_institute_id', 'u.is_admin')->where('u.id', $userId)->first()
             ?: (object) ['id' => $userId, 'is_admin' => 0, 'user_profile_id' => 0, 'department_id' => null, 'sub_institute_id' => $tenant];
+
+        return ['user' => $user, 'sub_institute_id' => $tenant];
+    }
+
+    /**
+     * Resolves the document inside the caller's school, checks the right to view or change it and turns the service's
+     * refusals into the standard error envelope.
+     */
+    private function guard(Request $request, $id, bool $needsUpdate, callable $run, bool $curriculum = false): JsonResponse
+    {
+        $session = $this->sessionUser();
+        if ($session instanceof JsonResponse) {
+            return $session;
+        }
+        $user = $session['user'];
+        $tenant = $session['sub_institute_id'];
 
         $document = DocumentMaster::visibleTo($user, $tenant)->find($id);
         $policy = app(DocumentPolicy::class);

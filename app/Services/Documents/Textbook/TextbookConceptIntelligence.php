@@ -82,7 +82,8 @@ final class TextbookConceptIntelligence
         if ($given !== '' && $S['overview']['count'] > 0) {
             $S['overview']['items'][0]['definition'] = $given;
         }
-        $S['knowledge'] = $this->knowledge($name, $sentences, $noText, $given);
+        $keyTerms = is_array($concept['key_terms'] ?? null) ? $concept['key_terms'] : [];
+        $S['knowledge'] = $this->knowledge($name, $sentences, $noText, $given, $keyTerms);
         $ctx['kind'] = $ctx['kind'] ?? ($concept['kind'] ?? '');
         // Figure and table labels folded into the paragraph are not statements to derive from.
         $stated = array_values(array_filter($sentences, fn ($x) => !$this->ctxd->isLabelText($x)));
@@ -378,25 +379,29 @@ final class TextbookConceptIntelligence
         return null;
     }
 
-    /** @param list<string> $sentences @return array<string,mixed> */
-    private function knowledge(string $name, array $sentences, string $noText, string $given = ''): array
+    /**
+     * @param list<string> $sentences
+     * @param list<array{term?:string,definition?:string,page?:int}> $keyTerms
+     * @return array<string,mixed>
+     */
+    private function knowledge(string $name, array $sentences, string $noText, string $given = '', array $keyTerms = []): array
     {
-        if ($sentences === [] && $given === '') {
+        if ($sentences === [] && $given === '' && $keyTerms === []) {
             return $this->missing('needs_manual', $noText);
         }
         $items = [];
         $seen = [];
         if ($given !== '') {
             $seen[P::key($given)] = true;
-            $items[] = ['knowledge' => P::clip($given, 400), 'kind' => 'definition', 'knowledge_type' => 'definition'];
+            $items[] = ['knowledge' => P::clip($given, 400), 'statement' => P::clip($given, 400), 'kind' => 'definition', 'knowledge_type' => 'definition'];
         }
-        $add = function (string $s, string $kind) use (&$items, &$seen): void {
+        $add = function (string $s, string $kind, array $extra = []) use (&$items, &$seen): void {
             $k = P::key($s);
-            if ($k === '' || isset($seen[$k]) || count($items) >= 10) {
+            if ($k === '' || isset($seen[$k]) || count($items) >= 12) {
                 return;
             }
             $seen[$k] = true;
-            $items[] = ['knowledge' => P::clip($s, 400), 'kind' => $kind, 'knowledge_type' => $kind];
+            $items[] = $extra + ['knowledge' => P::clip($s, 400), 'statement' => P::clip($s, 400), 'kind' => $kind, 'knowledge_type' => $kind];
         };
         foreach ($sentences as $s) {
             if (P::definition($s) !== null || preg_match('/^' . preg_quote($name, '/') . '\s+(?:is|are|means|refers? to)\b/iu', $s) === 1) {
@@ -405,16 +410,36 @@ final class TextbookConceptIntelligence
                 $add($s, 'principle');
             }
         }
+        foreach ($keyTerms as $kt) {
+            $term = trim((string) ($kt['term'] ?? ''));
+            $def = trim((string) ($kt['definition'] ?? ''));
+            if ($term !== '' && $def !== '') {
+                $add($term . ': ' . $def, 'definition', ['term' => $term, 'page' => $kt['page'] ?? null, 'provenance' => 'textbook']);
+            }
+        }
+        $procAdded = 0;
+        foreach ($sentences as $s) {
+            if ($procAdded >= 2) {
+                break;
+            }
+            if (preg_match('/\b(?:because|therefore|leads?\s+to|results?\s+in|through\s+the\s+process|works?\s+by|formed\s+by|helps?\s+to\s+\w+)\b/iu', $s) === 1) {
+                $before = count($items);
+                $add($s, 'process');
+                if (count($items) > $before) {
+                    $procAdded++;
+                }
+            }
+        }
         foreach ($sentences as $s) {
             if (preg_match('/\b(?:1[0-9]{3}|20[0-9]{2})\b|\d[\d,.]*\s?(?:%|per\s?cent|km|cm|mm|kg|mg|°\s?C|million|billion|crore|lakh|years?)\b/iu', $s) === 1) {
                 $add($s, 'fact');
             }
         }
         if ($items === []) {
-            return $this->missing('needs_manual', 'The text under this heading has no definition, principle or dated or measured fact that a fixed rule can pick out; a teacher has to list the knowledge.');
+            return $this->missing('needs_manual', 'The text under this heading has no definition, principle, causal process, or dated/measured fact that a fixed rule can pick out; a teacher has to list the knowledge.');
         }
 
-        return $this->done('rule_derived', 'textbook', $items, 'Sentences matching definition, principle or dated or measured fact patterns.');
+        return $this->done('rule_derived', 'textbook', $items, 'Sentences matching definition, principle, causal process, bound vocabulary, or dated/measured fact patterns.');
     }
 
     /** @param list<string> $sentences @param array<int,array<string,mixed>> $siblings @return array<string,mixed> */
@@ -715,10 +740,11 @@ final class TextbookConceptIntelligence
             return $this->missing('needs_ai', "No Bloom's level is supported, so there is no cognitive coverage to build a blueprint from.");
         }
         $items = [];
+        $diffOfDok = ['1' => 'Easy', '2' => 'Medium', '3' => 'Hard', '4' => 'Hard'];
         foreach ($blooms['items'] as $b) {
             [$dok] = self::DOK_OF_BLOOM[$b['level']] ?? ['-'];
             $items[] = ['assessment_type' => self::ASSESSMENT_OF_BLOOM[$b['level']] ?? 'Question', 'bloom_level' => $b['level'], 'dok_level' => $dok,
-                'difficulty' => null, 'marks' => null, 'recommended_question' => null];
+                'difficulty' => $diffOfDok[$dok] ?? null, 'marks' => null, 'recommended_question' => null];
         }
 
         return $this->done('rule_derived', $blooms['source'], $items, 'Assessment structure and cognitive coverage only. Marks and question wording are not set: writing questions needs a language model.', !empty($blooms['needs_review']));
@@ -891,12 +917,12 @@ final class TextbookConceptIntelligence
         if (!is_array($cur) || empty($cur['rows'])) {
             return $none;
         }
-        // The concept's own words only (name and its text), and not a word most concepts of the chapter use ("ocean" in an
-        // ocean chapter): such a word links every outcome of the chapter to every concept.
+        // The concept's own domain-informative words only (excluding chapter-common stems and broad generic academic words).
+        $genericStems = ['system', 'process', 'method', 'concept', 'region', 'peopl', 'india', 'indian', 'group', 'role', 'type', 'exampl', 'period', 'history', 'societi', 'societ', 'factor', 'featur', 'effect', 'chang', 'importanc', 'important', 'level', 'variou', 'various', 'life', 'world', 'human', 'social', 'econom', 'polit', 'cultur', 'study', 'develop', 'tradition', 'structur', 'understand', 'explain', 'describ'];
         $mine = $this->ctxd->stems($name . ' ' . $text);
         $n = max(1, count((array) ($ctx['concepts'] ?? [])));
         foreach (array_keys($mine) as $st) {
-            if ($n >= 8 && (($ctx['df'][$st] ?? 0) / $n) >= 0.25) {
+            if (in_array($st, $genericStems, true) || ($n >= 8 && (($ctx['df'][$st] ?? 0) / $n) >= 0.25)) {
                 unset($mine[$st]);
             }
         }
@@ -922,8 +948,10 @@ final class TextbookConceptIntelligence
                     break;
                 }
             }
-            // A shared informative word is required: an action verb alone ("Explain ...") would link every outcome to every concept.
-            if (count($shared) < 1) {
+            $nameOverlap = array_intersect($shared, array_keys($nameStems));
+            // Require >= 2 domain-informative stems, OR a strong concept-name stem (>= 5 chars) paired with an aligned verb.
+            $singleStrongNameHit = count($shared) === 1 && $nameOverlap !== [] && $verbHit !== null && mb_strlen((string) reset($nameOverlap)) >= 5;
+            if (count($shared) < 2 && !$singleStrongNameHit) {
                 continue;
             }
             $why = [];

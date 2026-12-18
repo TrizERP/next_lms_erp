@@ -147,4 +147,40 @@ class TextbookConceptIntelligenceTest extends TestCase
         $this->assertNotEmpty(array_filter($r['warnings'], fn ($w) => str_contains($w, 'No text under this heading')));
         $this->assertNotEmpty(array_filter($r['warnings'], fn ($w) => str_contains($w, 'Printed page numbers')));
     }
+
+    public function test_bound_vocabulary_process_knowledge_and_strict_curriculum_or_misconception_rules(): void
+    {
+        $c1 = $this->concept(
+            'Ahom naval warfare operated on great rivers because fast mobility enabled ambushes against Mughal fleets.',
+            ['name' => 'Ahom Naval Warfare', 'key_terms' => [['term' => 'Bāchārī', 'definition' => 'A type of fast war boat used on rivers.', 'page' => 79]]]
+        );
+        $c2 = $this->concept(
+            'The Paik system organised able adult men into obligatory state and military service across the Ahom kingdom.',
+            ['name' => 'Paik System and Military Organisation']
+        );
+        $ctx = $this->ctx([
+            'topic' => 'The Ahom Kingdom',
+            'pos' => 0,
+            'concepts' => [
+                ['name' => 'Ahom Naval Warfare', 'topic' => 'The Ahom Kingdom', 'kind' => 'explanation', 'content' => $c1['content'], 'pages' => [79]],
+                ['name' => 'Paik System and Military Organisation', 'topic' => 'The Ahom Kingdom', 'kind' => 'explanation', 'content' => $c2['content'], 'pages' => [79]],
+            ],
+            'chapter_curriculum' => [
+                'chapter' => 'Resistance and Resilience',
+                'goals' => [],
+                'rows' => [
+                    ['code' => 'LO-FALSE', 'type' => 'learning_outcome', 'description' => 'Describes modern banking system in India today', 'goal_code' => null],
+                    ['code' => 'LO-REAL', 'type' => 'learning_outcome', 'description' => 'Analyses naval warfare and river fleet strategies against Mughal forces', 'goal_code' => null],
+                ],
+            ],
+        ]);
+        $r = (new TextbookConceptIntelligence())->build($c1, $ctx)['sections'];
+        $kinds = array_column($r['knowledge']['items'], 'kind');
+        $this->assertContains('definition', $kinds);
+        $this->assertContains('process', $kinds);
+        $this->assertStringContainsString('Bāchārī', implode(' ', array_column($r['knowledge']['items'], 'knowledge')));
+        $this->assertSame(0, $r['misconceptions']['count'], 'Non-taxonomic history concepts must not fabricate peer-confusion misconceptions');
+        $this->assertSame('needs_manual', $r['misconceptions']['status']);
+        $this->assertSame(['LO-REAL'], array_column($r['outcomes']['items'], 'code'));
+    }
 }

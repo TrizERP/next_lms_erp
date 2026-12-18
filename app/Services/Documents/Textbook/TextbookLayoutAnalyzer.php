@@ -182,6 +182,13 @@ final class TextbookLayoutAnalyzer
 
                 continue;
             }
+            if (!$inFooter && in_array($type, ['list', 'paragraph'], true) && $bb !== null && !str_contains($text, "\n") && preg_match('/^\(?[a-zA-Z][.)]\s+\p{Lu}/u', $text) === 1 && P::words($text) <= 10 && !preg_match('/[.!?]$/u', $text)) {
+                if (($lh = $this->letteredSubheading($page, $bb)) !== null) {
+                    $body[] = ['type' => 'heading', 'text' => $text, 'bbox' => $bb, 'fontSize' => $lh, 'bold' => true, 'level' => null, 'raw' => (string) ($b['text'] ?? ''), 'order' => $order++, 'boxed' => !empty($b['boxed'])];
+
+                    continue;
+                }
+            }
             if ($type === 'paragraph' && $bb !== null && P::words($text) >= 12 && ($segs = $this->segment($page, $bb, $text)) !== null) {
                 foreach ($segs as $sg) {
                     $body[] = ['type' => $sg['heading'] ? 'heading' : 'paragraph', 'text' => $sg['text'], 'bbox' => $bb, 'fontSize' => $sg['fs'], 'bold' => $sg['heading'], 'level' => null, 'raw' => $sg['text'], 'order' => $order++];
@@ -189,12 +196,26 @@ final class TextbookLayoutAnalyzer
 
                 continue;
             }
-            $body[] = ['type' => $type, 'text' => $text, 'bbox' => $bb, 'fontSize' => isset($b['fontSize']) ? (float) $b['fontSize'] : null, 'bold' => !empty($b['bold']), 'level' => $b['level'] ?? null, 'raw' => (string) ($b['text'] ?? ''), 'order' => $order++];
+            $body[] = ['type' => $type, 'text' => $text, 'bbox' => $bb, 'fontSize' => isset($b['fontSize']) ? (float) $b['fontSize'] : null, 'bold' => !empty($b['bold']), 'level' => $b['level'] ?? null, 'raw' => (string) ($b['text'] ?? ''), 'order' => $order++, 'boxed' => !empty($b['boxed'])];
         }
 
         foreach ($grids as $gi => $g) {
             if (!isset($gridDone[$gi])) {
                 $this->emitGrid($g, $body, $chart, $order);
+            }
+        }
+
+        // When margin+body table unpacking emitted blocks out of vertical reading order on single-column pages, restore y-order locally.
+        if ($colRuns === [] && $this->marginX !== null && count($body) > 1) {
+            $hasFromTable = false;
+            foreach ($body as $it) {
+                if (!empty($it['from_table']) && is_array($it['bbox'] ?? null)) {
+                    $hasFromTable = true;
+                    break;
+                }
+            }
+            if ($hasFromTable) {
+                $body = $this->restoreTableBlockYOrder($body);
             }
         }
 
@@ -700,6 +721,11 @@ final class TextbookLayoutAnalyzer
             return [$text, []];
         }
         if (in_array($type, ['heading', 'title'], true) || preg_match('/^\s*[\^_]\{/u', $text) === 1) {
+            // If a heading starts with a margin/badge script prefix ("_{BSE SENSEX:} c) Stocks...") strip only the prefix into dropped.
+            if (in_array($type, ['heading', 'title'], true) && preg_match('/^\s*([\^_]\{[^}]+\})\s+(\(?[a-zA-Z][.)]\s+\p{Lu}.*|\p{Lu}\p{L}.*)$/us', $text, $pm) === 1 && P::words($pm[2]) >= 2) {
+                return [self::unwrap(P::norm($pm[2])), [$pm[1]]];
+            }
+
             return [self::unwrap($text), []];
         }
         $dropped = [];
@@ -775,26 +801,70 @@ final class TextbookLayoutAnalyzer
             $frags[] = $this->frag($ct, $cb, false, 0.0, $order++);
         }
         usort($bodyCells, static fn ($a, $z) => [(int) ($a[0]['row'] ?? 0), (int) ($a[0]['col'] ?? 0)] <=> [(int) ($z[0]['row'] ?? 0), (int) ($z[0]['col'] ?? 0)]);
+        $row0BodyCount = count(array_filter($bodyCells, static fn ($cell) => (int) ($cell[0]['row'] ?? 0) === 0));
         $first = true;
         foreach ($bodyCells as [$c, $cb, $ct]) {
-            // A short, unpunctuated first cell above prose is the title of the block.
-            $isTitle = $first && (int) ($c['row'] ?? 0) === 0 && P::words($ct) <= 5 && preg_match('/[.!?:।,;]$/u', $ct) !== 1 && preg_match('/^\p{Lu}/u', $ct) === 1 && count($bodyCells) > 2;
-            $first = false;
-            if ($isTitle) {
-                $body[] = ['type' => 'heading', 'text' => $ct, 'bbox' => $cb, 'fontSize' => $cb !== null ? round($cb[3] - $cb[1], 1) : null, 'bold' => true, 'level' => null, 'raw' => $ct, 'order' => $order++, 'from_table' => true];
-
-                continue;
-            }
-            $segs = $cb !== null && P::words($ct) >= 12 ? $this->segment($page, $cb, $ct) : null;
+            $segs = $cb !== null ? $this->segment($page, $cb, $ct, true) : null;
             if ($segs !== null) {
                 foreach ($segs as $sg) {
                     $body[] = ['type' => $sg['heading'] ? 'heading' : 'paragraph', 'text' => $sg['text'], 'bbox' => $cb, 'fontSize' => $sg['fs'], 'bold' => $sg['heading'], 'level' => null, 'raw' => $sg['text'], 'order' => $order++, 'from_table' => true];
                 }
+                $first = false;
+
+                continue;
+            }
+            // A short, unpunctuated first cell above prose (single body column only) when textItems are absent is the block title.
+            $hasItems = !empty($page['textItems']);
+            $isTitle = !$hasItems && $first && $row0BodyCount === 1 && (int) ($c['row'] ?? 0) === 0
+                && P::words($ct) <= 5 && preg_match('/[.!?:।,;]$/u', $ct) !== 1 && preg_match('/^\p{Lu}/u', $ct) === 1
+                && preg_match('/^(?:fig(?:ure)?|table|chart|map)\b/iu', $ct) !== 1 && count($bodyCells) > 2;
+            $first = false;
+            if ($isTitle) {
+                $h = $cb !== null ? min(15.0, round($cb[3] - $cb[1], 1)) : null;
+                $body[] = ['type' => 'heading', 'text' => $ct, 'bbox' => $cb, 'fontSize' => $h, 'bold' => true, 'level' => null, 'raw' => $ct, 'order' => $order++, 'from_table' => true];
+
+                continue;
+            }
+            if ($cb !== null && !str_contains($ct, "\n") && preg_match('/^\(?[a-zA-Z][.)]\s+\p{Lu}/u', $ct) === 1 && P::words($ct) <= 10 && !preg_match('/[.!?]$/u', $ct) && ($lh = $this->letteredSubheading($page, $cb)) !== null) {
+                $body[] = ['type' => 'heading', 'text' => $ct, 'bbox' => $cb, 'fontSize' => $lh, 'bold' => true, 'level' => null, 'raw' => $ct, 'order' => $order++, 'from_table' => true];
 
                 continue;
             }
             $body[] = ['type' => 'paragraph', 'text' => $ct, 'bbox' => $cb, 'fontSize' => null, 'bold' => false, 'level' => null, 'raw' => $ct, 'order' => $order++, 'from_table' => true];
         }
+    }
+
+    /** Font size if a single-line list-typed block is actually a bold lettered subheading larger than body text. */
+    private function letteredSubheading(array $page, array $bb): ?float
+    {
+        if ($this->bodyFs === null || empty($page['textItems'])) {
+            return null;
+        }
+        $sizes = [];
+        $boldChars = 0;
+        $totalChars = 0;
+        foreach ((array) ($page['textItems'] ?? []) as $ti) {
+            if (!is_array($ti) || !isset($ti['bbox'], $ti['fontSize'])) {
+                continue;
+            }
+            $tb = $this->bbox($ti['bbox']);
+            $t = trim((string) ($ti['text'] ?? ''));
+            if ($tb === null || $t === '' || $tb[0] < $bb[0] - 2 || $tb[2] > $bb[2] + 2 || $tb[1] < $bb[1] - 2 || $tb[3] > $bb[3] + 2) {
+                continue;
+            }
+            $len = mb_strlen($t);
+            $totalChars += $len;
+            if (self::isBoldFont((string) ($ti['font'] ?? ''))) {
+                $boldChars += $len;
+            }
+            $sizes[] = (float) $ti['fontSize'];
+        }
+        if ($totalChars === 0 || $sizes === [] || ($boldChars / $totalChars) < 0.85) {
+            return null;
+        }
+        $fs = max($sizes);
+
+        return $fs >= $this->bodyFs + 0.5 ? round($fs, 1) : null;
     }
 
     /** @param list<array{0:array<string,mixed>,1:mixed,2:string}> $cells */
@@ -823,7 +893,7 @@ final class TextbookLayoutAnalyzer
      * @param array{0:float,1:float,2:float,3:float} $bb
      * @return list<array{heading:bool,text:string,fs:?float}>|null
      */
-    private function segment(array $page, array $bb, string $text): ?array
+    private function segment(array $page, array $bb, string $text, bool $allowSingleRun = false): ?array
     {
         if ($this->bodyFs === null) {
             return null;
@@ -850,7 +920,7 @@ final class TextbookLayoutAnalyzer
         foreach ($runs as $r) {
             $hasHead = $hasHead || $r['heading'];
         }
-        if (!$hasHead || count($runs) < 2) {
+        if (!$hasHead || (!$allowSingleRun && count($runs) < 2)) {
             return null;
         }
         $out = [];
@@ -909,25 +979,75 @@ final class TextbookLayoutAnalyzer
     // ------------------------------------------------------------------ headings
 
     /**
+     * Re-positions `from_table` unpacked cells by vertical bbox when they were placed before a column-aligned heading below them.
+     *
+     * @param list<array<string,mixed>> $body
+     * @return list<array<string,mixed>>
+     */
+    private function restoreTableBlockYOrder(array $body): array
+    {
+        $tableBlocks = [];
+        $other = [];
+        foreach ($body as $it) {
+            if (!empty($it['from_table']) && is_array($it['bbox'] ?? null)) {
+                $tableBlocks[] = $it;
+            } else {
+                $other[] = $it;
+            }
+        }
+        if ($tableBlocks === [] || $other === []) {
+            return $body;
+        }
+        usort($tableBlocks, static fn ($a, $b) => $a['bbox'][1] <=> $b['bbox'][1]);
+        foreach ($tableBlocks as $tb) {
+            $ty = (float) $tb['bbox'][1];
+            $tx0 = (float) $tb['bbox'][0];
+            $tx1 = (float) $tb['bbox'][2];
+            $insertAt = count($other);
+            foreach ($other as $idx => $ob) {
+                $obb = $ob['bbox'] ?? null;
+                if (!is_array($obb)) {
+                    continue;
+                }
+                $overlapX = min($tx1, (float) $obb[2]) - max($tx0, (float) $obb[0]);
+                if ($overlapX > 20.0 && (float) $obb[1] > $ty + 2.0) {
+                    $insertAt = $idx;
+                    break;
+                }
+            }
+            array_splice($other, $insertAt, 0, [$tb]);
+        }
+
+        return $other;
+    }
+
+    /**
      * @param list<array<string,mixed>> $body
      * @return list<array<string,mixed>>
      */
     private function repairHeadings(array $body): array
     {
         $n = count($body);
-        // Demote a "heading" that is really a broken line of running text.
+        // Demote a "heading" that is really a broken line of running text, equation, wrapped caption tail, or example step.
         for ($i = 0; $i < $n; $i++) {
             $it = $body[$i];
             if (!in_array($it['type'], ['heading', 'title'], true)) {
                 continue;
             }
+            $prev = $i > 0 ? $body[$i - 1] : null;
             $next = $body[$i + 1] ?? null;
             $x = $it['text'];
+            $fs = $it['fontSize'] ?? null;
+            $atBody = $fs === null || $this->bodyFs === null || $fs <= $this->bodyFs + 0.6;
+            $prevWrappedBold = $prev !== null && $prev['type'] === 'paragraph' && !empty($prev['bold']) && str_ends_with(trim($prev['text']), ',');
             // A real title can run to 14 words ("Case Study of Water Tanks Built by the Gond Kings"); a longer one, or a
             // 10+ word line ending like a sentence, is running text.
             $demote = P::words($x) > 14
                 || (P::words($x) > 9 && preg_match('/[.!?।]$/u', $x) === 1)
                 || preg_match('/^[\^_]\{/u', $x) === 1
+                || (str_contains($x, '=') && $atBody)
+                || ($atBody && preg_match('/^Step\s+\d+\s*:/iu', $x) === 1)
+                || ($atBody && $prevWrappedBold)
                 || (preg_match('/[.!?:।]$/u', $x) !== 1 && $next !== null && in_array($next['type'], ['paragraph', 'list'], true) && preg_match('/^\p{Ll}/u', $next['text']) === 1 && P::words($x) >= 5);
             if ($demote) {
                 $body[$i]['type'] = 'paragraph';
@@ -988,6 +1108,26 @@ final class TextbookLayoutAnalyzer
                 }
                 $cur = ['term' => P::trimSet(implode(' ', $term), " \t:：-–—"), 'def' => [], 'raw' => array_map(static fn ($k) => $frags[$k]['raw'], range($i, $termEnd)), 'colon' => true, 'y' => $frags[$i]['y']];
                 $i = $termEnd + 1;
+
+                continue;
+            }
+            // A single merged fragment starting with "Term: Definition..." splits on the colon when the lead looks like a term.
+            if (($cur === null || $cur['def'] !== [])
+                && preg_match('/^([^\n:：]{2,60}?)\s*[:：]\s+(\S.{3,})$/us', $frags[$i]['text'], $inlineColon) === 1
+                && P::words($inlineColon[1]) <= 5
+                && preg_match('/\p{L}/u', $inlineColon[1]) === 1
+                && preg_match('/^(?:fig(?:ure)?|table|chart|map|note|understanding)\b|^\d+(?:\.\d+)*$/iu', trim($inlineColon[1])) !== 1) {
+                if ($cur !== null) {
+                    $entries[] = $cur;
+                }
+                $cur = [
+                    'term' => P::trimSet($inlineColon[1], " \t:：-–—"),
+                    'def' => [trim($inlineColon[2])],
+                    'raw' => [$frags[$i]['raw']],
+                    'colon' => true,
+                    'y' => $frags[$i]['y'],
+                ];
+                $i++;
 
                 continue;
             }

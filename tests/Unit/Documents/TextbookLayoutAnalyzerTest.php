@@ -224,4 +224,25 @@ class TextbookLayoutAnalyzerTest extends TestCase
         $this->assertCount(1, $r['blocks']);
         $this->assertStringStartsWith('Fig. 1.8.', $r['blocks'][0]['text']);
     }
+
+    public function test_bold_lettered_subheadings_in_list_or_paragraph_blocks_are_promoted_to_headings(): void
+    {
+        $it = static fn (string $t, array $bb, bool $bold = false, float $fs = 10.5) => [
+            'text' => $t, 'bbox' => $bb, 'fontSize' => $fs, 'font' => $bold ? 'Noto-Bold' : 'Noto-Regular',
+        ];
+        $bodyIntro = 'Body paragraph introducing multiple common options available to long term savers across regions and banks today.';
+        $items = [
+            $it($bodyIntro, [75, 80, 500, 95], false, 10.5),
+            $it('a) Fixed Deposits (FDs)', [75, 110, 220, 124], true, 12.0),
+            $it('b) Bonds', [75, 180, 140, 194], true, 12.0),
+        ];
+        $page = $this->page([
+            $this->block('paragraph', $bodyIntro, [75, 80, 500, 95]),
+            $this->block('list', 'a) Fixed Deposits (FDs)', [75, 110, 220, 124]),
+            $this->block('paragraph', 'b) Bonds', [75, 180, 140, 194]),
+        ], [], $items);
+        $r = (new TextbookLayoutAnalyzer([$page]))->analyze($page);
+        $heads = array_values(array_filter($r['blocks'], static fn ($b) => $b['type'] === 'heading'));
+        $this->assertSame(['a) Fixed Deposits (FDs)', 'b) Bonds'], array_column($heads, 'text'));
+    }
 }

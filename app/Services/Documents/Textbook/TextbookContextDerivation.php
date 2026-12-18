@@ -373,15 +373,14 @@ final class TextbookContextDerivation
             $shared = array_keys(array_intersect_key($selfStems, $this->stems($cn . ' ' . mb_substr($content, 0, 400))));
             $nameShared = array_intersect_key($this->stems($name), $this->stems($cn));
             $term = $selfKind === 'term' && ($c['kind'] ?? '') === 'term';
-            // Not term cards: vocabulary alone is not enough. One must also name the other, or the two must share their last
-            // name word ("Forest Biome", "Desert Biome"), and they must share at least three content words.
-            $linked = $this->mentionsName($selfText, $cn) || $this->mentionsName($content, $name) || $this->sameHeadWord($name, $cn);
+            $linked = $this->sameHeadWord($name, $cn);
             $vocab = count($shared) >= 3 && count($selfStems) >= 3 && $linked;
             if (!$term && !$vocab) {
                 continue;
             }
             $out[] = ['name' => $cn, 'distance' => abs($p - $pos), 'shared' => count($shared), 'why' => $term ? 'term card under the same topic' : 'shared vocabulary (' . implode(', ', array_slice($shared, 0, 3)) . ')',
                 'pages' => $c['pages'] ?? [], 'printed' => $c['printed_pages'] ?? null, 'first' => P::clip($first, 170),
+                'term_pair' => $term, 'same_head' => $this->sameHeadWord($name, $cn), 'contrastive' => false,
                 'own_distinct' => $this->distinct($selfWords, $peerWords, $ctx['df'] ?? [], count((array) ($ctx['concepts'] ?? []))), 'peer_distinct' => $this->distinct($peerWords, $selfWords, $ctx['df'] ?? [], count((array) ($ctx['concepts'] ?? [])))];
         }
         usort($out, static fn ($a, $b) => [$b['shared'], $a['distance']] <=> [$a['shared'], $b['distance']]);
@@ -804,15 +803,18 @@ final class TextbookContextDerivation
     {
         $out = [];
         $mine = P::clip((string) (array_values(array_filter(array_map('trim', P::sentences(P::norm($text))), fn ($x) => mb_strlen($x) >= 12))[0] ?? $text), 170);
-        if (count($parts) === 2 && $text !== '') {
+        $bothDefinedSeparately = count($parts) === 2 && $text !== ''
+            && preg_match('/\b' . preg_quote(explode(' ', $parts[0])[0], '/') . '\b.{0,120}\b(?:whereas|while|compared|differs?|opposite|instead|former|latter|called)\b.{0,120}\b' . preg_quote(explode(' ', $parts[1])[0], '/') . '\b/iu', $text) === 1;
+        if ($bothDefinedSeparately) {
             $out[] = ['misconception' => 'Learners may treat ' . $parts[0] . ' and ' . $parts[1] . ' as one and the same feature.',
                 'statement' => 'The textbook gives one statement for both: "' . $mine . '"',
                 'root_cause' => 'The heading joins the two names.', 'correction' => 'Separate what the textbook says about ' . $parts[0] . ' from what it says about ' . $parts[1] . ' before treating them as one.',
                 'basis' => 'The heading joins the two names', 'provenance' => 'rule_derived', 'review' => true];
         }
         foreach ($peers as $p) {
-            if ($p['own_distinct'] === [] || $p['peer_distinct'] === [] || count($out) >= 3) {
-                continue; // no genuine difference between their statements, so no confusion to describe
+            $isTaxonomic = !empty($p['term_pair']) || !empty($p['same_head']);
+            if (!$isTaxonomic || count($p['own_distinct']) < 2 || count($p['peer_distinct']) < 2 || count($out) >= 3) {
+                continue; // only surface potential confusion between taxonomic/term-card peers
             }
             $out[] = ['misconception' => 'Learners may confuse ' . $this->q($name) . ' with ' . $this->q((string) $p['name']) . '.',
                 'statement' => 'The textbook describes them differently: ' . $this->q($name) . ' - "' . $mine . '"; ' . $this->q((string) $p['name']) . ' - "' . $p['first'] . '"',

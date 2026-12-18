@@ -69,6 +69,20 @@ final class TextbookReviewAssembler
             $skip = (bool) ($ed['skip'] ?? false);
 
             $mapping = $auto[$key];
+            if (isset($c['selected_chapter_id'])) {
+                $selectedId = (int) $c['selected_chapter_id'];
+                $selected = null;
+                foreach ($options as $option) {
+                    if ((int) $option['id'] === $selectedId) {
+                        $selected = $option;
+                        break;
+                    }
+                }
+                if ($selected === null) {
+                    throw new TextbookStoreException('The selected curriculum chapter is no longer available.', [$key => ['Reload the textbook review and select a valid chapter.']], 409);
+                }
+                $mapping = ['chapter_id' => $selectedId, 'chapter_name' => (string) $selected['name'], 'status' => 'selected', 'score' => 1.0, 'candidates' => [], 'reason' => null];
+            }
             if (array_key_exists('chapter_id', $ed)) {
                 if ($ed['chapter_id'] === null) {
                     $mapping = ['chapter_id' => null, 'chapter_name' => null, 'status' => 'unmatched', 'score' => null, 'candidates' => $mapping['candidates'], 'reason' => $mapping['reason'] ?? null];

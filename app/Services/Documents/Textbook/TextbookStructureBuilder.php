@@ -59,6 +59,8 @@ final class TextbookStructureBuilder
     private array $reviewPages = [];
     /** @var array<int,bool> pages whose text layer the engine rates reliable */
     private array $trustedTextPages = [];
+    /** @var array<int,bool> pages where the engine selected OCR over the PDF text layer */
+    private array $ocrSelectedPages = [];
     private int $pageCount = 0;
     /** @var array<int,int> page => first kept item index */
     private array $pageFirst = [];
@@ -100,6 +102,77 @@ final class TextbookStructureBuilder
         };
         $phase('chapters');
         [$starts, $skip, $ends, $docWarnings] = $this->detectChapters();
+        if (!empty($options['single_chapter_id'])) {
+            $selected = (int) $options['single_chapter_id'];
+            $chapterName = trim((string) ($options['single_chapter_name'] ?? ''));
+            if (count($starts) > 1 && $chapterName !== '') {
+                $bestIndex = null;
+                $bestScore = 0.0;
+                foreach ($starts as $candidateIndex => $candidate) {
+                    $score = TextbookNames::similarity((string) ($candidate['name'] ?? ''), $chapterName);
+                    if ($score > $bestScore) { $bestScore = $score; $bestIndex = $candidateIndex; }
+                }
+                if ($bestIndex !== null && $bestScore >= 0.65) {
+                    $candidate = $starts[$bestIndex];
+                    $next = $starts[$bestIndex + 1] ?? null;
+                    $candidate['selected_chapter_id'] = $selected;
+                    $candidate['scope_to_idx'] = $next['idx'] ?? count($this->items);
+                    $candidate['scope_page_to'] = $next !== null
+                        ? max((int) $candidate['page'], (int) $next['page'] - ((int) $next['page'] > (int) $candidate['page'] ? 1 : 0))
+                        : $this->pageCount;
+                    $starts = [$candidate];
+                    $skip = [];
+                    for ($k = 0; $k < (int) ($candidate['consume'] ?? 0); $k++) $skip[(int) $candidate['idx'] + $k] = true;
+                    $ends = [];
+                    $docWarnings = [];
+                } else {
+                    $starts = [[
+                        'idx' => 0, 'page' => $this->items[0]['p'] ?? 1, 'number' => null, 'name' => $chapterName,
+                        'source' => 'selected_chapter_mismatch', 'consume' => 0,
+                        'warnings' => ['No detected chapter title matches the selected curriculum chapter; review before storing.'],
+                        'selected_chapter_id' => $selected, 'scope_to_idx' => 0, 'scope_page_to' => $this->items[0]['p'] ?? 1,
+                    ]];
+                    $skip = [];
+                    $ends = [];
+                    $docWarnings = ['The PDF contains multiple detected chapters but none matches the selected curriculum chapter.'];
+                }
+            } elseif (count($starts) === 1 && $chapterName !== '') {
+                $detectedName = trim((string) ($starts[0]['name'] ?? ''));
+                if ($detectedName === '') {
+                    $detectedName = (string) ($this->firstHeadingText((int) $starts[0]['idx'], count($this->items)) ?? '');
+                }
+                $score = $detectedName !== '' ? TextbookNames::similarity($detectedName, $chapterName) : 0.0;
+                $starts[0]['selected_chapter_id'] = $selected;
+                if ($score >= 0.65) {
+                    $starts[0]['name'] = $chapterName;
+                    $starts[0]['consume_opener'] = true;
+                    if (($starts[0]['warnings'][0] ?? '') === 'No chapter headings were found; the whole document is treated as one chapter.') {
+                        $starts[0]['warnings'] = [];
+                        $docWarnings = [];
+                    }
+                } elseif ($detectedName === '') {
+                    // Single unheaded chapter PDF without an explicit chapter title banner: keep the whole PDF under the selected chapter.
+                    $starts[0]['name'] = $chapterName;
+                } else {
+                    $starts[0]['scope_to_idx'] = (int) $starts[0]['idx'];
+                    $starts[0]['scope_page_to'] = (int) $starts[0]['page'];
+                    $starts[0]['warnings'][] = 'The detected chapter title does not match the selected curriculum chapter; review before storing.';
+                    $docWarnings[] = 'The detected chapter title does not match the selected curriculum chapter.';
+                }
+            } elseif ($starts === [] && $this->items !== []) {
+                $firstHeading = $this->firstHeadingText(0, count($this->items));
+                $skip = [];
+                if ($firstHeading !== null && $chapterName !== '' && TextbookNames::similarity($firstHeading, $chapterName) >= 0.65) {
+                    foreach ($this->items as $itemIndex => $item) {
+                        if ($item['x'] === $firstHeading) { $skip[$itemIndex] = true; break; }
+                    }
+                }
+                $starts = [[
+                    'idx' => 0, 'page' => $this->items[0]['p'], 'number' => null, 'name' => $chapterName,
+                    'source' => 'selected_curriculum_chapter', 'consume' => 0, 'warnings' => [], 'selected_chapter_id' => $selected,
+                ]];
+            }
+        }
         $phase('topics');
         $states = [];
         $nStarts = count($starts);
@@ -107,12 +180,12 @@ final class TextbookStructureBuilder
         for ($c = 0; $c < $nStarts; $c++) {
             $s = $starts[$c];
             $from = $s['idx'];
-            $to = $c + 1 < $nStarts ? $starts[$c + 1]['idx'] : count($this->items);
+            $to = isset($s['scope_to_idx']) ? (int) $s['scope_to_idx'] : ($c + 1 < $nStarts ? $starts[$c + 1]['idx'] : count($this->items));
             $pageFrom = $s['page'];
             if ($c + 1 < $nStarts) {
                 $pageTo = max($pageFrom, $starts[$c + 1]['page'] - ($starts[$c + 1]['page'] > $pageFrom ? 1 : 0));
             } else {
-                $pageTo = $lastPage;
+                $pageTo = isset($s['scope_page_to']) ? max($pageFrom, (int) $s['scope_page_to']) : $lastPage;
             }
             // Back matter (index, appendix ...) ends the chapter it follows.
             foreach ($ends as $e) {
@@ -123,22 +196,34 @@ final class TextbookStructureBuilder
                 }
             }
             $states[] = $this->prepareChapter($c + 1, $s, $from, $to, $pageFrom, $pageTo, $skip);
+            if (!empty($s['selected_chapter_id']) && isset($states[array_key_last($states)])) {
+                $states[array_key_last($states)]['selected_chapter_id'] = (int) $s['selected_chapter_id'];
+            }
         }
         $phase('concepts');
+        $miner = new TextbookConceptMiner($this->reviewThreshold);
+        $generic = $this->genericTermsFromItems($states, $miner);
         $chapters = [];
         if ($headingsOnly) {
-            // Chapter -> topic -> concept: a concept is an explicit sub heading of the textbook, nothing is mined or invented.
+            // Hybrid extraction: explicit headings + bounded callouts + margin/inline definitions + narrative mining on unheaded sections.
             foreach ($states as $st) {
-                $chapters[] = $this->finishHeadingChapter($st, $skip);
+                $chapters[] = $this->finishHeadingChapter($st, $skip, $miner, $generic);
             }
         } else {
             foreach ($states as $st) {
                 $this->collectChapter($st, $skip);
             }
-            $miner = new TextbookConceptMiner($this->reviewThreshold);
-            $generic = $this->genericTerms($states, $miner);
+            $genericMined = $this->genericTerms($states, $miner);
             foreach ($states as $st) {
-                $chapters[] = $this->finishChapter($st, $miner, $generic);
+                $chapters[] = $this->finishChapter($st, $miner, $genericMined);
+            }
+        }
+
+        if (!empty($options['single_chapter_id']) && isset($chapters[0])) {
+            $chapters[0]['selected_chapter_id'] = (int) $options['single_chapter_id'];
+            $selectedName = trim((string) ($options['single_chapter_name'] ?? ''));
+            if ($selectedName !== '' && !empty($chapters[0]['selected_chapter_id'])) {
+                $chapters[0]['name'] = $selectedName;
             }
         }
 
@@ -178,6 +263,8 @@ final class TextbookStructureBuilder
         $this->pageHasText = [];
         $this->tableRows = [];
         $this->reviewPages = [];
+        $this->trustedTextPages = [];
+        $this->ocrSelectedPages = [];
         $this->pageCount = 0;
         $this->pageFirst = [];
         $this->furniture = [];
@@ -207,10 +294,17 @@ final class TextbookStructureBuilder
         // A page the engine flags because a picture region disagrees with OCR still has a born-digital text layer that the
         // engine itself rates reliable; concepts read from that layer are only lightly discounted (see add()).
         $this->trustedTextPages = [];
+        $this->ocrSelectedPages = [];
         foreach ($in as [$pn, , $p]) {
             $tl = $p['quality']['textLayer']['reliability'] ?? null;
             if ($tl === 'reliable' && (float) ($p['quality']['score'] ?? 0) >= 0.9 && !in_array($p['pageStatus'] ?? '', ['failed', 'ocr_required'], true)) {
                 $this->trustedTextPages[$pn] = true;
+            }
+            foreach ((array) ($p['warnings'] ?? []) as $w) {
+                if (is_array($w) && ($w['code'] ?? '') === 'ocr_text_selected') {
+                    $this->ocrSelectedPages[$pn] = true;
+                    break;
+                }
             }
         }
 
@@ -227,7 +321,7 @@ final class TextbookStructureBuilder
             usort($pending, static fn ($x, $y) => $x['y'] <=> $y['y']);
             $emitMargin = function (array $m) use (&$seq, $pn, &$parts): void {
                 $parts[] = $m['evidence'];
-                $this->items[] = ['p' => $pn, 't' => 'margin_term', 'x' => $m['evidence'], 'l' => null, 'h' => null, 'lv' => null, 'seq' => $seq++, 'term' => $m['term'], 'def' => $m['definition'], 'colon' => $m['colon']];
+                $this->items[] = ['p' => $pn, 't' => 'margin_term', 'x' => $m['evidence'], 'l' => null, 'h' => null, 'lv' => null, 'seq' => $seq++, 'term' => $m['term'], 'def' => $m['definition'], 'colon' => $m['colon'], 'bb' => [0.0, (float) ($m['y'] ?? 0), 0.0, (float) ($m['y'] ?? 0)]];
             };
             foreach ($a['blocks'] as $b) {
                 while ($pending !== [] && is_array($b['bbox']) && $pending[0]["y"] < $b["bbox"][1]) {
@@ -241,11 +335,14 @@ final class TextbookStructureBuilder
                     $ls = array_values(array_filter(array_map([P::class, 'norm'], preg_split('/\R/u', $raw) ?: []), static fn ($l) => $l !== ''));
                     $lines = count($ls) > 1 ? $ls : null;
                 }
+                if ($text !== '') {
+                    $parts[] = $text;
+                }
                 // Heading size is the font size the engine reports. A box height is not comparable between a one line heading and a
                 // wrapped one, so a heading without a font size has no size.
                 $h = ($b['fontSize'] ?? null) !== null && (float) $b['fontSize'] > 0 ? round((float) $b['fontSize'], 1) : null;
                 $lv = isset($b['level']) && is_numeric($b['level']) ? (int) $b['level'] : null;
-                $this->items[] = ['p' => $pn, 't' => $type, 'x' => $text, 'l' => $lines, 'h' => $h, 'lv' => $lv, 'seq' => $seq++, 'card' => !empty($b['card'])];
+                $this->items[] = ['p' => $pn, 't' => $type, 'x' => $text, 'l' => $lines, 'h' => $h, 'lv' => $lv, 'seq' => $seq++, 'card' => !empty($b['card']), 'boxed' => !empty($b['boxed']), 'bb' => is_array($b['bbox'] ?? null) ? $b['bbox'] : null];
             }
             foreach ($pending as $m) {
                 $emitMargin($m);
@@ -351,7 +448,7 @@ final class TextbookStructureBuilder
         unset($n);
     }
 
-    /** Joins a paragraph that was cut at a block boundary (same page, adjacent in the engine output). */
+    /** Joins a paragraph that was cut at a block or line boundary (same page, adjacent in the engine output). */
     private function mergeBroken(): void
     {
         $out = [];
@@ -360,10 +457,29 @@ final class TextbookStructureBuilder
             if ($last >= 0 && $it['t'] === 'paragraph' && $out[$last]['t'] === 'paragraph' && $out[$last]['p'] === $it['p']
                 && $out[$last]['seq'] + 1 === $it['seq'] && $out[$last]['l'] === null && $it['l'] === null
                 && preg_match('/[.!?:;।"”’)\]]$/u', $out[$last]['x']) !== 1
-                && preg_match('/^\p{Ll}/u', $it['x']) === 1) {
-                $out[$last]['x'] .= ' ' . $it['x'];
-                $out[$last]['seq'] = $it['seq'];
-                continue;
+                && !$this->isBookRunningNoise($out[$last]['x']) && !$this->isBookRunningNoise($it['x'])
+                && preg_match('/^\d{3,4}(?:[–\-]\d{2,4})?\s*:/u', $out[$last]['x']) !== 1
+                && preg_match('/^\d{3,4}(?:[–\-]\d{2,4})?\s*:/u', $it['x']) !== 1) {
+                $startsLower = preg_match('/^\p{Ll}/u', $it['x']) === 1;
+                $b1 = is_array($out[$last]['bb'] ?? null) ? $out[$last]['bb'] : null;
+                $b2 = is_array($it['bb'] ?? null) ? $it['bb'] : null;
+                $sameColWrapped = $b1 !== null && $b2 !== null
+                    && abs((float) $b1[0] - (float) $b2[0]) <= 20.0
+                    && ((float) $b2[1] - (float) $b1[3]) >= -2.0
+                    && ((float) $b2[1] - (float) $b1[3]) <= 6.5
+                    && ((float) $b1[2] - (float) $b1[0]) >= 220.0
+                    && P::words($out[$last]['x']) >= 8
+                    && P::words($it['x']) >= 2
+                    && !P::isFormulaLine($it['x'])
+                    && preg_match('/\d{1,4}$/u', $out[$last]['x']) !== 1;
+                if ($startsLower || $sameColWrapped) {
+                    $out[$last]['x'] .= ' ' . $it['x'];
+                    $out[$last]['seq'] = $it['seq'];
+                    if ($b1 !== null && $b2 !== null) {
+                        $out[$last]['bb'] = [min($b1[0], $b2[0]), min($b1[1], $b2[1]), max($b1[2], $b2[2]), max($b1[3], $b2[3])];
+                    }
+                    continue;
+                }
             }
             $out[] = $it;
         }
@@ -957,13 +1073,26 @@ final class TextbookStructureBuilder
      * @param array<int,bool> $skip
      * @return array<string,mixed>
      */
-    private function prepareChapter(int $no, array $s, int $from, int $to, int $pageFrom, int $pageTo, array $skip): array
+    private function prepareChapter(int $no, array $s, int $from, int $to, int $pageFrom, int $pageTo, array &$skip): array
     {
         $ck = 'c' . $no;
         $name = (string) $s['name'];
         $warnings = (array) ($s['warnings'] ?? []);
-        if ($name === '') {
-            $name = $this->firstHeadingText($from, $to) ?? ('Chapter ' . (($s['number'] ?? null) !== null && $s['number'] !== '' ? $s['number'] : $no));
+        $openerIdx = null;
+        if ($name === '' || !empty($s['consume_opener'])) {
+            $detected = $this->firstHeadingText($from, $to, $openerIdx);
+            if ($name === '') {
+                $name = $detected ?? ('Chapter ' . (($s['number'] ?? null) !== null && $s['number'] !== '' ? $s['number'] : $no));
+            }
+            if ($detected !== null && $openerIdx !== null && ($s['consume'] ?? 0) === 0
+                && TextbookNames::similarity($detected, $name) >= 0.55) {
+                $firstPage = (int) ($this->items[$from]['p'] ?? $pageFrom);
+                for ($k = $from; $k <= $openerIdx; $k++) {
+                    if ($this->items[$k]['p'] === $firstPage) {
+                        $skip[$k] = true;
+                    }
+                }
+            }
         }
         // OCR noise around a decorative title ("Lo₌ [=][3", "RO काव्य खंड =") is not a chapter name.
         if (preg_match('/[=_{}\[\]|₌<>~^]/u', $name) === 1) {
@@ -1015,12 +1144,27 @@ final class TextbookStructureBuilder
             }
         }
         $topHeight = $this->topHeight($heights, $heightPages);
-        // Decorative text set far larger than the chapter's main heading size (diagram labels, banners) is not a heading.
+        // Decorative text set far larger than the chapter's main heading size (diagram labels, banners) or boxed diagram labels at body size are not headings.
+        $chapLatin = $this->isMostlyLatin($name);
+        $bodyH0 = $this->bodyFontSize();
         if ($topHeight !== null) {
             foreach ($cls as $i => $h) {
-                if ($h['kind'] === 'topic' && $h['h'] !== null && $h['h'] > $topHeight + 3.0) {
-                    unset($cls[$i]);
-                    $headCount--;
+                if ($h['kind'] === 'topic') {
+                    if ($h['h'] !== null && $h['h'] > $topHeight + 3.0) {
+                        unset($cls[$i]);
+                        $headCount--;
+                        continue;
+                    }
+                    if (!empty($this->items[$i]['boxed']) && ($h['h'] === null || ($bodyH0 !== null && $h['h'] <= $bodyH0 + 0.6))) {
+                        unset($cls[$i]);
+                        $headCount--;
+                        continue;
+                    }
+                    // A non-Latin epigraph/shloka quote inside a Latin-script chapter is body quotation, not a concept heading.
+                    if ($chapLatin && !$this->isMostlyLatin((string) ($h['name'] ?? ''))) {
+                        unset($cls[$i]);
+                        $headCount--;
+                    }
                 }
             }
         }
@@ -1031,8 +1175,10 @@ final class TextbookStructureBuilder
         }
 
         $pos = [];
+        $exerciseAt = [];
         $exerciseSection = false;
         $afterExercises = false;
+        $box = null; // bounded callout state: ['page', 'minX0', 'maxX1', 'blocks', 'sawPrompt', 'lastSentEnded']
         for ($i = $from; $i < $to; $i++) {
             if (!isset($skip[$i])) {
                 $h = $cls[$i] ?? null;
@@ -1040,16 +1186,36 @@ final class TextbookStructureBuilder
                 if ($h !== null && $h['kind'] === 'mode') {
                     $ctx->mode = $h['mode'];
                     $exerciseSection = !empty($h['exercise']);
+                    $box = in_array($h['mode'], ['box', 'info_box'], true)
+                        ? ['page' => $it['p'], 'minX0' => is_array($it['bb'] ?? null) ? (float) $it['bb'][0] : null, 'maxX1' => null, 'blocks' => 0, 'sawPrompt' => false, 'lastSentEnded' => false]
+                        : null;
+                } elseif ($h !== null && $h['kind'] === 'label') {
+                    // Formal Example / Theorem / Principle / Definition / Activity labels start outside any prompt/callout box.
+                    if ($box !== null && $ctx->mode !== 'skip') {
+                        $ctx->mode = 'body';
+                        $box = null;
+                    }
                 } elseif ($h !== null && $h['kind'] === 'topic') {
+                    $hv = $h['h'];
+                    $tol = isset($this->ocrSelectedPages[(int) $it['p']]) ? 0.8 : 1.2;
+                    $inBox = in_array($ctx->mode, ['box', 'info_box'], true);
+                    $boxEndedByNewPage = $box !== null && $it['p'] > $box['page'] && empty($it['boxed']);
+                    $isSmallBoxLabel = $inBox && !$boxEndedByNewPage && $topHeight !== null && ($hv === null || ($bodyH0 !== null ? $hv <= $bodyH0 + 0.6 : $hv < $topHeight - $tol));
+                    if ($isSmallBoxLabel) {
+                        // Only body-sized labels/titles inside an open callout/sidebar stay inside that box; real larger subheadings close it.
+                        $pos[$i] = [$ctx->cur, $ctx->sub, $ctx->mode];
+
+                        continue;
+                    }
                     $afterExercises = $exerciseSection && $ctx->mode === 'skip';
                     $ctx->mode = 'body';
-                    $hv = $h['h'];
+                    $box = null;
                     if ($h['depth'] >= 3) {
                         $level = 'sub';
                     } elseif ($h['depth'] === 2) {
                         $level = 'topic';
                     } elseif ($topHeight !== null && $hv !== null) {
-                        $level = $hv >= $topHeight - 1.2 ? 'topic' : 'sub';
+                        $level = $hv >= $topHeight - $tol ? 'topic' : 'sub';
                     } elseif ($numbered >= 2 && $ctx->cur >= 0 && ($ctx->topics[$ctx->cur]['numbered'] ?? false)) {
                         $level = 'sub';
                     } else {
@@ -1059,7 +1225,7 @@ final class TextbookStructureBuilder
                     $review = false;
                     // In a book whose headings differ in size, a "heading" no larger than the body text is often a table
                     // cell or a box label; keep it but ask for a look.
-                    if ($level === 'sub' && $topHeight !== null && $hv !== null && ($bodyH = $this->bodyFontSize()) !== null && $hv <= $bodyH + 0.6) {
+                    if ($level === 'sub' && $topHeight !== null && $hv !== null && $bodyH0 !== null && $hv <= $bodyH0 + 0.6) {
                         $flags[] = 'heading_at_body_size';
                         $review = true;
                     }
@@ -1070,6 +1236,12 @@ final class TextbookStructureBuilder
                         $review = true;
                     }
                     if ($level === 'sub' && $ctx->cur < 0) {
+                        // Small/diagram headings before the chapter's first topic belong to chapter intro, not as a fake topic.
+                        if (!empty($it['boxed']) || ($bodyH0 !== null && $hv !== null && $hv < $bodyH0 + 1.8 && ($topHeight === null || $hv < $topHeight - 2.5))) {
+                            $pos[$i] = [-1, -1, 'body'];
+
+                            continue;
+                        }
                         $level = 'topic';
                         $flags[] = 'subheading_without_parent_topic';
                         $review = true;
@@ -1084,12 +1256,50 @@ final class TextbookStructureBuilder
                         $exerciseSection = false;
                         $this->openSub($ctx, $ck, $h['name'], $it['p'], $it['x'], $flags, $review);
                     }
+                } elseif ($box !== null) {
+                    $t = $it['t'];
+                    $txt = trim((string) $it['x']);
+                    $words = P::words($txt);
+                    $isProse = in_array($t, ['paragraph', 'list'], true) && !$this->isBookRunningNoise($txt) && P::m(P::LABEL_FIGURE, $txt) === null;
+                    if ($it['p'] > $box['page'] && empty($it['boxed']) && $t !== 'caption' && !$this->isBookRunningNoise($txt) && $ctx->mode === 'box') {
+                        // A prompt box ("Think and Reflect", "Hint") never spills across a page break onto unboxed body prose.
+                        $ctx->mode = 'body';
+                        $box = null;
+                    } elseif ($isProse && $box['blocks'] >= 1 && $words >= 12) {
+                        $bb = is_array($it['bb'] ?? null) ? $it['bb'] : null;
+                        $outerLeft = $bb !== null && $box['minX0'] !== null && $bb[0] <= $box['minX0'] - 5.0;
+                        $outerRight = $bb !== null && $box['maxX1'] !== null && $bb[2] >= $box['maxX1'] + 8.0;
+                        $cleanPageTurn = $it['p'] > $box['page'] && $box['lastSentEnded'] && preg_match('/^\p{Lu}/u', $txt) === 1 && $words >= 15 && !$this->looksLikeBoxPrompt($txt);
+                        $promptDone = $ctx->mode === 'box' && $box['sawPrompt'] && $t === 'paragraph' && $words >= 18 && !str_ends_with($txt, '?') && !$this->looksLikeBoxPrompt($txt);
+                        if ($outerLeft || $outerRight || $cleanPageTurn || $promptDone) {
+                            $ctx->mode = 'body';
+                            $box = null;
+                        }
+                    }
+                    if ($box !== null && in_array($t, ['paragraph', 'list', 'caption'], true) && !$this->isBookRunningNoise($txt)) {
+                        $box['blocks']++;
+                        $box['page'] = $it['p'];
+                        if ($isProse && $words >= 6) {
+                            $bb = is_array($it['bb'] ?? null) ? $it['bb'] : null;
+                            if ($bb !== null) {
+                                $box['minX0'] = $box['minX0'] === null ? (float) $bb[0] : min($box['minX0'], (float) $bb[0]);
+                                $box['maxX1'] = $box['maxX1'] === null ? (float) $bb[2] : max($box['maxX1'], (float) $bb[2]);
+                            }
+                            if ($t === 'list' || str_ends_with($txt, '?') || $this->looksLikeBoxPrompt($txt)) {
+                                $box['sawPrompt'] = true;
+                            }
+                            $box['lastSentEnded'] = preg_match('/[.!?।]["”’)]?$/u', $txt) === 1;
+                        }
+                    }
                 }
+            }
+            if ($ctx->mode === 'skip' && $exerciseSection && !isset($skip[$i])) {
+                $exerciseAt[$i] = true;
             }
             $pos[$i] = [$ctx->cur, $ctx->sub, $ctx->mode];
         }
 
-        return ['ck' => $ck, 'name' => $name, 'warnings' => $warnings, 'ctx' => $ctx, 'cls' => $cls, 'pos' => $pos, 'from' => $from, 'to' => $to, 'pageFrom' => $pageFrom, 'pageTo' => $pageTo, 's' => $s];
+        return ['ck' => $ck, 'name' => $name, 'warnings' => $warnings, 'ctx' => $ctx, 'cls' => $cls, 'pos' => $pos, 'exerciseAt' => $exerciseAt, 'headCount' => $headCount, 'from' => $from, 'to' => $to, 'pageFrom' => $pageFrom, 'pageTo' => $pageTo, 's' => $s];
     }
 
     /**
@@ -1099,6 +1309,90 @@ final class TextbookStructureBuilder
      * @param list<array<string,mixed>> $states
      * @return array<string,float>
      */
+    /** @return array<string,float> */
+    private function genericTermsFromItems(array $states, TextbookConceptMiner $miner): array
+    {
+        $n = count($states);
+        if ($n < 3) {
+            return [];
+        }
+        $df = [];
+        foreach ($states as $st) {
+            $set = [];
+            for ($i = $st['from']; $i < $st['to']; $i++) {
+                $it = $this->items[$i];
+                if (!in_array($it['t'], ['paragraph', 'list'], true) || $this->isBookRunningNoise($it['x'])) {
+                    continue;
+                }
+                $mode = $st['pos'][$i][2] ?? 'body';
+                if (!in_array($mode, ['body', 'info_box'], true)) {
+                    continue;
+                }
+                foreach ($miner->termSet($it['x']) as $k => $_) {
+                    $set[$k] = true;
+                }
+            }
+            foreach ($set as $k => $_) {
+                $df[$k] = ($df[$k] ?? 0) + 1;
+            }
+        }
+        $out = [];
+        foreach ($df as $k => $c) {
+            if ($c / $n >= 0.5) {
+                $out[$k] = round($c / $n, 2);
+            }
+        }
+
+        return $out;
+    }
+
+    /** Short broken running-header / OCR scrap printed at page edges or glued into body order. */
+    private function isBookRunningNoise(string $x): bool
+    {
+        $t = P::norm($x);
+        if ($t === '') {
+            return true;
+        }
+        $w = P::words($t);
+        if ($w <= 12 && mb_strlen($t) <= 85) {
+            $k = P::key($t);
+            if ($k !== '' && isset($this->furniture[$k])) {
+                return true;
+            }
+            // Spaced-out OCR running header/footer fragment ("India a n d B e y o n d", "adGer 9 Part 2", "ade9Part2Gr").
+            if (preg_match('/(?:\b\p{L}\s+){3,}\p{L}\b/u', $t) === 1 && !preg_match('/[.!?]$/u', $t)) {
+                return true;
+            }
+            if (preg_match('/^(?:understanding\s*society|india\s+and\s+beyond|grade\s*\d+\s*part|adger\s*\d|ade\d+part)/iu', str_replace(' ', '', $t)) === 1
+                || (preg_match('/^(?:understanding\s+society\s*:?|india\s+a\s*n\s*d\s+b\s*e\s*y\s*o\s*n\s*d|grade\s+\d+\s+part\s+\d+|\d{1,3}\s*[–\-]\s+)/iu', $t) === 1 && $w <= 10 && !preg_match('/[.!?]$/u', $t))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function isMostlyLatin(string $s): bool
+    {
+        $letters = preg_match_all('/\p{L}/u', $s);
+        if (!$letters) {
+            return true;
+        }
+
+        return preg_match_all('/\p{Latin}/u', $s) / $letters >= 0.5;
+    }
+
+    /** Whether a paragraph reads like a student prompt/question inside a reader box. */
+    private function looksLikeBoxPrompt(string $x): bool
+    {
+        $t = trim($x);
+        if (str_ends_with($t, '?')) {
+            return true;
+        }
+
+        return preg_match('/^(?:explore|identify|locate|discuss|recall|do\s+you\s+remember|you\s+may\s+recall|in\s+(?:class|grade)\s+\w+.*?\byou\s+(?:have|may)|think\s+back|find\s+out|compare|watch|imagine|write|draw|share|on\s+a\s+map\s+of|consider\s+the\s+following)\b/iu', $t) === 1;
+    }
+
     private function genericTerms(array $states, TextbookConceptMiner $miner): array
     {
         $n = count($states);
@@ -1148,13 +1442,13 @@ final class TextbookStructureBuilder
             }
             [$ctx->cur, $ctx->sub, $ctx->mode] = $pos[$i];
             if ($it['t'] === 'margin_term') {
-                if ($ctx->mode !== 'skip') {
+                if (!in_array($ctx->mode, ['skip', 'box'], true)) {
                     $this->marginTerm($ctx, $it);
                 }
                 continue;
             }
             if ($h !== null && $h['kind'] === 'label') {
-                if ($ctx->mode === 'skip') {
+                if (in_array($ctx->mode, ['skip', 'box'], true)) {
                     $ctx->skippedBlocks++;
                     continue;
                 }
@@ -1162,7 +1456,7 @@ final class TextbookStructureBuilder
                 continue;
             }
 
-            if ($ctx->mode === 'skip') {
+            if (in_array($ctx->mode, ['skip', 'box'], true)) {
                 $ctx->skippedBlocks++;
                 continue;
             }
@@ -1340,55 +1634,159 @@ final class TextbookStructureBuilder
         return null;
     }
 
-    private function finishHeadingChapter(array $st, array $skip): array
+    private function finishHeadingChapter(array $st, array $skip, ?TextbookConceptMiner $miner = null, array $generic = []): array
     {
         ['ck' => $ck, 'name' => $name, 'warnings' => $warnings, 'ctx' => $ctx, 'cls' => $cls, 'pos' => $pos, 'from' => $from, 'to' => $to, 'pageFrom' => $pageFrom, 'pageTo' => $pageTo, 's' => $s] = $st;
+        $exerciseAt = $st['exerciseAt'] ?? [];
+        $headCount = $st['headCount'] ?? 1;
+        $miner ??= new TextbookConceptMiner($this->reviewThreshold);
+        $hybrid = new TextbookHybridExtractor($miner, $this->reviewThreshold);
 
-        // Body text per (topic, sub heading): paragraphs and lists only, never exercises, reader boxes, tables or captions.
+        // Body text per (topic, sub heading), plus uncovered prose, margin glossaries, labels, formulas, summary, exercises, and terms.
         $text = [];
         $isCard = [];
         $secPages = [];
         $intro = [];
+        $introBlocks = [];
+        $exerciseItems = [];
         $tableUnder = [];
         $topicText = [];
+        $topicBlocks = [];
         $topicPages = [];
+        $topicMargins = [];
+        $topicLabels = [];
+        $topicFormulas = [];
+        $summaryItems = [];
+        $termItems = [];
+        $proseWords = 0;
+
         for ($i = $from; $i < $to; $i++) {
-            if (isset($skip[$i]) || isset($cls[$i])) {
+            if (isset($skip[$i])) {
                 continue;
             }
-            [$ti, $si, $mode] = $pos[$i];
             $it = $this->items[$i];
+            [$ti, $si, $mode] = $pos[$i];
+
+            if (isset($cls[$i])) {
+                $h = $cls[$i];
+                if ($h['kind'] === 'label' && $ti >= 0 && !in_array($mode, ['skip', 'box'], true)) {
+                    $topicLabels[$ti][] = $i;
+                }
+                continue;
+            }
+
+            if ($it['t'] === 'margin_term') {
+                if ($ti >= 0 && !in_array($mode, ['skip', 'box'], true)) {
+                    $topicMargins[$ti][] = $it;
+                }
+                continue;
+            }
+
+            if ($mode === 'skip' && isset($exerciseAt[$i]) && in_array($it['t'], ['paragraph', 'list', 'table'], true) && !$this->isBookRunningNoise($it['x'])) {
+                $exerciseItems[] = ['page' => (int) $it['p'], 'text' => P::norm($it['x'])];
+                continue;
+            }
+            if ($mode === 'summary' && in_array($it['t'], ['paragraph', 'list', 'table'], true) && !$this->isBookRunningNoise($it['x'])) {
+                $summaryItems[] = $it;
+                continue;
+            }
+            if ($mode === 'terms' && in_array($it['t'], ['paragraph', 'list'], true) && !$this->isBookRunningNoise($it['x'])) {
+                $termItems[] = $it;
+                continue;
+            }
+
             if ($mode === 'body' && $it['t'] === 'table' && $ti >= 0 && $si >= 0 && P::words($it['x']) >= 3) {
-                // A table under a sub heading is that heading's content when there is no prose (a worked step shown as a table).
                 $tableUnder["$ti:$si"][] = $it['x'];
                 $secPages["$ti:$si"][$it['p']] = true;
                 continue;
             }
-            if ($mode !== 'body' || !in_array($it['t'], ['paragraph', 'list'], true) || P::m(P::LABEL_FIGURE, $it['x']) !== null) {
+
+            if (!in_array($mode, ['body', 'info_box'], true) || !in_array($it['t'], ['paragraph', 'list'], true) || P::m(P::LABEL_FIGURE, $it['x']) !== null) {
                 continue;
             }
+            if ($this->isBookRunningNoise($it['x']) || preg_match('/^(?:legend|major\s+centres|\*\s*names?\s+marked)/iu', trim($it['x'])) === 1) {
+                continue;
+            }
+
             if ($ti < 0) {
-                $intro[] = $it['x']; // the chapter's opening text, before its first topic heading
+                if (in_array($mode, ['body', 'info_box'], true)) {
+                    $intro[] = $it['x'];
+                    $introBlocks[] = ['page' => (int) $it['p'], 'text' => $it['x'], 'source' => $mode];
+                }
                 continue;
             }
-            if ($si < 0) {
-                // Prose directly under a topic heading (before its first sub heading) belongs to the topic.
-                $topicText[$ti][] = $it['x'];
-                $topicPages[$ti][$it['p']] = true;
+
+            if (P::isFormulaLine($it['x'])) {
+                $topicFormulas[$ti][] = ['i' => $i, 'it' => $it, 'si' => $si];
+            }
+
+            if ($si < 0 || $mode === 'info_box') {
+                $w = P::words($it['x']);
+                $isTimeline = preg_match('/^\d{3,4}(?:[–\-]\d{2,4})?(?:\s*c\.)?\s*:/u', $it['x']) === 1 && $w <= 28;
+                if (!$isTimeline) {
+                    $topicBlocks[$ti][] = ['page' => (int) $it['p'], 'text' => $it['x'], 'source' => $mode];
+                    $proseWords += $w;
+                    if ($mode === 'body' && $si < 0) {
+                        $topicText[$ti][] = $it['x'];
+                        $topicPages[$ti][$it['p']] = true;
+                    }
+                }
                 continue;
             }
-            $text["$ti:$si"][] = $it['x'];
-            if (!empty($it['card'])) {
-                $isCard["$ti:$si"] = true;
+
+            if ($mode === 'body') {
+                $w = P::words($it['x']);
+                $isTimeline = preg_match('/^\d{3,4}(?:[–\-]\d{2,4})?(?:\s*c\.)?\s*:/u', $it['x']) === 1 && $w <= 28;
+                if ($isTimeline) {
+                    continue;
+                }
+                $text["$ti:$si"][] = $it['x'];
+                $proseWords += $w;
+                if (!empty($it['card'])) {
+                    $isCard["$ti:$si"] = true;
+                }
+                $secPages["$ti:$si"][$it['p']] = true;
             }
-            $secPages["$ti:$si"][$it['p']] = true;
         }
 
         $topicsOut = [];
         $nt = 0;
         $nc = 0;
+        $narrativeDone = false;
+        if ($headCount === 0 && count($ctx->topics) === 1 && ($topicBlocks[0] ?? []) !== []) {
+            $narrativeOut = $this->organizeNarrativeChapterTopics(
+                $ck,
+                $name,
+                $ctx->topics[0],
+                $topicBlocks[0],
+                $topicFormulas[0] ?? [],
+                $topicMargins[0] ?? [],
+                $hybrid,
+                $generic,
+                $ctx
+            );
+            if ($narrativeOut !== null) {
+                $topicsOut = $narrativeOut['topics'];
+                $nt = count($topicsOut);
+                foreach ($topicsOut as $tRow) {
+                    $nc += count($tRow['concepts']);
+                }
+                $warnings = array_values(array_diff($warnings, ['No topic headings were found; the chapter name is used as the single topic.']));
+                $narrativeDone = true;
+            }
+        }
+        if (!$narrativeDone && $headCount > 0 && $introBlocks !== []) {
+            $introTopic = $this->maybeBuildIntroTopic($ck, $name, $introBlocks, $hybrid, $generic);
+            if ($introTopic !== null) {
+                $topicsOut[] = $introTopic;
+                $nt++;
+                $nc += count($introTopic['concepts']);
+                $intro = []; // consumed by structured opening topic
+            }
+        }
+        if (!$narrativeDone) {
         foreach ($ctx->topics as $ti => $t) {
-            $tk = $ck . '-t' . ($ti + 1);
+            $tk = $ck . '-t' . ($nt + 1);
             $concepts = [];
             $seen = [];
             foreach ($t['subs'] as $si => $sub) {
@@ -1397,20 +1795,33 @@ final class TextbookStructureBuilder
                 $key = P::key($sub['name']);
                 $page = (int) $sub['page'];
                 $reason = null;
+                $replaceIdx = null;
+                $baseKey = P::key((string) preg_replace('/\s*\([^)]+\)\s*/u', ' ', $sub['name']));
+                $matchKey = isset($seen[$key]) ? $key : ($baseKey !== '' && isset($seen[$baseKey]) && ($concepts[$seen[$baseKey]]['kind'] ?? '') === 'term' ? $baseKey : null);
                 if ($key === '' || isset($this->furniture[$key])) {
                     $reason = 'Sub heading is a running header or footer; dropped';
                 } elseif (P::m(P::LABEL_FIGURE, $sub['name']) !== null || P::m(P::LABEL_TABLE, $sub['name']) !== null) {
                     $reason = 'Sub heading is a figure or table caption; dropped';
-                } elseif (isset($seen[$key])) {
-                    // The same heading again under one topic: one concept, with the further pages added.
-                    $ref = &$concepts[$seen[$key]];
-                    $ref['pages'] = array_values(array_unique(array_merge($ref['pages'], array_keys($secPages["$ti:$si"] ?? []), [$page])));
-                    sort($ref['pages']);
-                    unset($ref);
-                    continue;
+                } elseif ($matchKey !== null) {
+                    $ref = &$concepts[$seen[$matchKey]];
+                    if (($ref['kind'] ?? '') === 'term' && !isset($isCard["$ti:$si"]) && !empty($text["$ti:$si"])) {
+                        // A full prose subtopic replaces an earlier diagram/card blurb with the same name (e.g., Fig 5.2 summary cards).
+                        $replaceIdx = $seen[$matchKey];
+                        unset($ref);
+                    } else {
+                        // The same heading again under one topic: one concept, with the further pages added.
+                        $ref['pages'] = array_values(array_unique(array_merge($ref['pages'], array_keys($secPages["$ti:$si"] ?? []), [$page])));
+                        sort($ref['pages']);
+                        unset($ref);
+                        continue;
+                    }
                 }
                 if ($reason !== null) {
                     $this->flag($ctx, $page, $sub['evidence'], $reason);
+                    continue;
+                }
+                if (preg_match('/^(?:proof|solution|answer|worked\s+example|discussion|note|hint|exercise|question|problem)(?:\s+\d+(?:\.\d+)*)?$/iu', trim($sub['name'])) === 1) {
+                    $this->flag($ctx, $page, $sub['evidence'], 'Generic pedagogical or proof label; not accepted as an educational concept');
                     continue;
                 }
                 $ev = P::norm((string) $sub['evidence']);
@@ -1427,10 +1838,37 @@ final class TextbookStructureBuilder
                     $body0 = trim(implode(' ', $tableUnder["$ti:$si"]));
                     $flags[] = 'text_is_table';
                 }
+                // Keep description verbatim on the concept's primary page (for provenance invariant) while content carries full multi-page text.
+                $pageBodyParts = [];
+                for ($pi = $from; $pi < $to; $pi++) {
+                    if (isset($skip[$pi]) || isset($cls[$pi])) {
+                        continue;
+                    }
+                    [$pti, $psi, $pmode] = $pos[$pi];
+                    $pit = $this->items[$pi];
+                    if ($pti === $ti && $psi === $si && $pmode === 'body' && (int) $pit['p'] === $page
+                        && in_array($pit['t'], ['paragraph', 'list'], true) && !$this->isBookRunningNoise($pit['x'])) {
+                        $pageBodyParts[] = trim($pit['x']);
+                    }
+                }
+                $descSource = $pageBodyParts !== [] ? implode(' ', $pageBodyParts) : $body0;
+                if ($descSource !== '' && !str_contains($this->pageText[$page] ?? '', $descSource)) {
+                    $descSource = $pageBodyParts[0] ?? $body0;
+                }
                 if ($body0 === '' && isset($t['subs'][$si + 1])) {
                     // A heading that only introduces the sub headings after it carries no teachable text of its own.
                     $this->flag($ctx, $page, $sub['evidence'], 'Heading only groups the headings below it and has no text of its own; it is not a concept');
                     continue;
+                }
+                if (isset($isCard["$ti:$si"]) && $body0 !== '') {
+                    // Drop diagram/map bullet-name cards ("• Saint A • Saint B...") or broken lowercase fragments ("and promotive...") without finite verbs.
+                    $hasFiniteVerb = preg_match('/\b(?:is|are|was|were|has|have|had|refers|means|includes|extends|formed|divided|built|created|used|located|helps|involves|deciding|keeping)\b|[\p{Devanagari}]+(?:है|हैं)|[\p{Gujarati}]+(?:છે)/iu', $body0) === 1;
+                    $isBulletNameList = substr_count($body0, '•') >= 3 && !$hasFiniteVerb && substr_count($body0, '.') <= 1;
+                    $isBrokenLowerFrag = preg_match('/^\p{Ll}/u', $body0) === 1 && !$hasFiniteVerb && P::words($body0) < 12;
+                    if ($isBulletNameList || $isBrokenLowerFrag) {
+                        $this->flag($ctx, $page, $sub['evidence'], 'Diagram label or map list with no explanatory sentence; skipped as a standalone concept');
+                        continue;
+                    }
                 }
                 // A heading with no text under it (a diagram caption, a box label) is kept for the reviewer to judge.
                 $subReview = $sub['needs_review'];
@@ -1458,26 +1896,140 @@ final class TextbookStructureBuilder
                 $pages[] = $page;
                 $pages = array_values(array_unique($pages));
                 sort($pages);
-                $concepts[] = [
-                    'name' => $sub['name'], 'description' => $body === '' ? null : P::clip($body, 1500),
+                $descExcerpt = $descSource;
+                if ($descSource !== '') {
+                    $dSents = P::sentences($descSource);
+                    $shortDesc = trim((string) ($dSents[0] ?? $descSource));
+                    if (isset($dSents[1]) && mb_strlen($shortDesc . ' ' . $dSents[1]) <= 360) {
+                        $shortDesc .= ' ' . $dSents[1];
+                    }
+                    $descExcerpt = mb_strlen($shortDesc) <= 380 ? $shortDesc : P::clip($shortDesc, 360);
+                    if (!str_contains($this->pageText[$page] ?? '', $descExcerpt)) {
+                        $descExcerpt = P::clip($descSource, 360);
+                    }
+                }
+                $newConcept = [
+                    'name' => $sub['name'], 'description' => $descExcerpt === '' ? null : $descExcerpt,
                     // A term card is a term with its definition printed under it, so that text is the definition.
-                    'definition' => $body === '' ? null : (isset($isCard["$ti:$si"]) ? P::clip($body, 1500) : $this->definitionIn($sub['name'], $body)),
+                    'definition' => $body === '' ? null : (isset($isCard["$ti:$si"]) ? P::clip($descExcerpt, 360) : $this->definitionIn($sub['name'], $body)),
                     // The whole text under the heading (the description is only its opening), for the intelligence step.
                     'content' => $body === '' ? null : P::clip($body, 12000),
                     'printed_pages' => $this->printedPages($pages),
                     'kind' => isset($isCard["$ti:$si"]) ? 'term' : 'heading', 'page' => $page, 'pages' => $pages, 'evidence' => $ev,
                     'confidence' => $conf, 'needs_review' => $conf < $this->reviewThreshold,
                     'flags' => array_values(array_unique($body === '' ? array_merge($flags, ['no_text_under_heading']) : $flags)),
+                    'key_terms' => [],
                 ];
-                $seen[$key] = count($concepts) - 1;
+                if ($replaceIdx !== null) {
+                    $prevStub = $concepts[$replaceIdx];
+                    if (!empty($prevStub['definition']) && mb_strtolower((string) $prevStub['name']) !== mb_strtolower($newConcept['name'])) {
+                        $newConcept['key_terms'][] = ['term' => $prevStub['name'], 'definition' => $prevStub['definition'], 'page' => $prevStub['page']];
+                    }
+                    $concepts[$replaceIdx] = $newConcept;
+                    $seen[$key] = $replaceIdx;
+                } else {
+                    $concepts[] = $newConcept;
+                    $seen[$key] = count($concepts) - 1;
+                }
             }
+
+            // Labelled Definitions/Principles/Examples and standalone formulas under this topic.
+            foreach ($topicLabels[$ti] ?? [] as $li) {
+                $lConcept = $this->buildHeadingLabelConcept($li, $to, $seen);
+                if ($lConcept !== null) {
+                    $seen[P::key($lConcept['name'])] = count($concepts);
+                    $concepts[] = $lConcept;
+                }
+            }
+            foreach ($topicFormulas[$ti] ?? [] as $fm) {
+                $fk = P::key($fm['it']['x']);
+                if ($fk !== '' && !isset($seen[$fk]) && str_contains($this->pageText[$fm['it']['p']] ?? '', P::norm($fm['it']['x']))) {
+                    $fConf = isset($this->reviewPages[$fm['it']['p']]) ? 0.6 : 0.7;
+                    $seen[$fk] = count($concepts);
+                    $concepts[] = [
+                        'name' => P::norm($fm['it']['x']),
+                        'description' => P::norm($fm['it']['x']),
+                        'definition' => null,
+                        'content' => P::norm($fm['it']['x']),
+                        'printed_pages' => $this->printedPages([$fm['it']['p']]),
+                        'kind' => 'formula',
+                        'page' => (int) $fm['it']['p'],
+                        'pages' => [(int) $fm['it']['p']],
+                        'evidence' => P::norm($fm['it']['x']),
+                        'confidence' => $fConf,
+                        'needs_review' => $fConf < $this->reviewThreshold,
+                        'flags' => [],
+                    ];
+                }
+            }
+
             $tBody = trim(implode(' ', array_map('trim', $topicText[$ti] ?? [])));
             $tPages = array_keys($topicPages[$ti] ?? []);
             $tPages[] = (int) $t['page'];
             $tPages = array_values(array_unique($tPages));
             sort($tPages);
-            if ($concepts === [] && P::words($tBody) >= 25 && $this->hasOwnText($t['name'], $tBody)) {
-                // A topic with no sub headings is one teaching unit: its text is the concept, so it is not lost.
+
+            $blocks = $topicBlocks[$ti] ?? [];
+            $hasExplicitSubs = $t['subs'] !== [];
+            $uncoveredWords = array_reduce($blocks, static fn (int $acc, array $b) => $acc + P::words($b['text']), 0);
+            $hasSubstantialInfoBox = array_reduce($blocks, static fn (int $acc, array $b) => $acc + ($b['source'] === 'info_box' ? P::words($b['text']) : 0), 0) >= 75;
+
+            if (!$hasExplicitSubs && $uncoveredWords >= 20) {
+                $hasFormalCue = false;
+                if ($uncoveredWords < 65) {
+                    foreach ($blocks as $blk) {
+                        if (P::principle($blk['text']) !== null || (($d = P::definition($blk['text'])) !== null && !$d['uncertain']) || P::inlineDefinition($blk['text']) !== null || P::subjectIs($blk['text']) !== null) {
+                            $hasFormalCue = true;
+                            break;
+                        }
+                    }
+                }
+                if ($uncoveredWords >= 65 || count($blocks) >= 2 || $hasFormalCue) {
+                    // Narrative topic without subheadings: extract explicit inline definitions (>= 20 words) & thematic idea units.
+                    $extracted = $hybrid->extract(
+                        $t['name'],
+                        $blocks,
+                        $this->pageText,
+                        $this->reviewPages,
+                        $this->trustedTextPages,
+                        $generic,
+                        $seen,
+                        fn (string $nm, string $kd = 'explanation') => $this->badConceptName($nm, $kd),
+                        20,
+                        false
+                    );
+                    foreach ($extracted as $ec) {
+                        $ec['printed_pages'] = $this->printedPages($ec['pages']);
+                        $seen[P::key($ec['name'])] = count($concepts);
+                        $concepts[] = $ec;
+                    }
+                }
+            } elseif ($hasExplicitSubs && ($uncoveredWords >= 100 || $hasSubstantialInfoBox)) {
+                // Even when subheadings exist, recover distinct concepts from substantial uncovered narrative/sidebars.
+                $supplemental = $hybrid->extract(
+                    $t['name'],
+                    $blocks,
+                    $this->pageText,
+                    $this->reviewPages,
+                    $this->trustedTextPages,
+                    $generic,
+                    $seen,
+                    fn (string $nm, string $kd = 'explanation') => $this->badConceptName($nm, $kd),
+                    75,
+                    true
+                );
+                foreach ($supplemental as $ec) {
+                    $ec['printed_pages'] = $this->printedPages($ec['pages']);
+                    $seen[P::key($ec['name'])] = count($concepts);
+                    $concepts[] = $ec;
+                }
+            }
+
+            // Bind margin vocabulary entries into the concepts that teach them; only keep genuinely uncovered or substantive ones standalone.
+            $this->bindMarginTermsToConcepts($concepts, $topicMargins[$ti] ?? [], $seen);
+
+            if ($concepts === [] && (P::words($tBody) >= 25 || (P::words($tBody) >= 10 && preg_match('/[.!?।]$/u', trim($tBody)) === 1)) && $this->hasOwnText($t['name'], $tBody)) {
+                // A short or single-concept topic with no finer concepts: its text is the concept so nothing is lost.
                 $tEv = P::norm((string) $t['evidence']);
                 $tVerified = str_contains($this->pageText[(int) $t['page']] ?? '', $tEv);
                 $tConf = $tVerified && !$t['needs_review'] ? 0.85 : 0.5;
@@ -1486,8 +2038,29 @@ final class TextbookStructureBuilder
                     $tConf -= isset($this->trustedTextPages[(int) $t['page']]) ? 0.05 : 0.15;
                     $tFlags[] = 'engine_marked_page_for_review';
                 }
+                $descT = $tBody;
+                $tSents = P::sentences($tBody);
+                if ($tSents !== []) {
+                    $candDesc = trim($tSents[0]);
+                    if (isset($tSents[1]) && mb_strlen($candDesc . ' ' . $tSents[1]) <= 360) {
+                        $candDesc .= ' ' . $tSents[1];
+                    }
+                    if (str_contains($this->pageText[(int) $t['page']] ?? '', $candDesc)) {
+                        $descT = $candDesc;
+                    }
+                }
+                if (!$tVerified || $tConf < $this->reviewThreshold || $this->badConceptName($t['name'], 'explanation') !== null) {
+                    $this->flag($ctx, (int) $t['page'], $tEv, 'Narrative fallback lacks enough validated evidence to become a concept');
+                    $topicsOut[] = [
+                        'key' => $tk, 'name' => $t['name'], 'page' => $t['page'], 'evidence' => $t['evidence'],
+                        'flags' => array_values(array_unique($t['flags'])), 'needs_review' => true,
+                        'content' => P::clip($tBody, 6000), 'concepts' => [], 'subtopics' => [],
+                    ];
+                    $nt++;
+                    continue;
+                }
                 $concepts[] = [
-                    'name' => $t['name'], 'description' => P::clip($tBody, 1500), 'definition' => $this->definitionIn($t['name'], $tBody),
+                    'name' => $t['name'], 'description' => P::clip($descT, 380), 'definition' => $this->definitionIn($t['name'], $tBody),
                     'content' => P::clip($tBody, 12000), 'printed_pages' => $this->printedPages($tPages), 'kind' => 'explanation',
                     'page' => (int) $t['page'], 'pages' => $tPages, 'evidence' => $tVerified ? $tEv : P::norm($t['name']),
                     'confidence' => max(0.0, round($tConf, 2)), 'needs_review' => $tConf < $this->reviewThreshold, 'flags' => array_values(array_unique($tFlags)),
@@ -1505,6 +2078,21 @@ final class TextbookStructureBuilder
             $nt++;
             $nc += count($concepts);
         }
+        }
+
+        // Glossary / Key terms section placed on best-matching topic when present.
+        $nc += $this->attachHybridGlossary($topicsOut, $termItems);
+
+        // Chapter summary takeaways ("Before we move on...", "Chapter Summary") reinforce matching concepts and validate coverage.
+        [$reinforced, $summaryValidation] = $this->reinforceHeadingFromSummaryDetailed($topicsOut, $summaryItems);
+
+        $repWords = 0;
+        foreach ($topicsOut as $tOut) {
+            foreach ($tOut['concepts'] as $cOut) {
+                $repWords += P::words((string) ($cOut['content'] ?? $cOut['description'] ?? ''));
+            }
+        }
+        $repWords = min($proseWords, $repWords);
 
         $noText = [];
         for ($p = $pageFrom; $p <= $pageTo; $p++) {
@@ -1515,7 +2103,6 @@ final class TextbookStructureBuilder
         if ($noText !== []) {
             $warnings[] = (count($noText) === 1 ? 'Page ' : 'Pages ') . $this->ranges($noText) . (count($noText) === 1 ? ' has' : ' have') . ' no extracted text';
         }
-        // Pages the engine doubts are reported once, through the coverage detail below.
         $rp = array_values(array_filter(range($pageFrom, max($pageFrom, $pageTo)), fn ($p) => isset($this->reviewPages[$p])));
         if (count($ctx->flagged) > $this->maxFlagged) {
             $ctx->flagged = array_slice($ctx->flagged, 0, $this->maxFlagged);
@@ -1530,17 +2117,747 @@ final class TextbookStructureBuilder
             'source' => $s['source'],
             'warnings' => $warnings,
             'topics' => $topicsOut,
+            'exercises' => $exerciseItems,
             'intro' => ($ib = trim(implode(' ', array_map('trim', $intro)))) === '' ? null : P::clip($ib, 6000),
             'flagged' => $ctx->flagged,
             'pages_without_text' => $noText,
-            'stats' => ['topics' => $nt, 'subtopics' => 0, 'concepts' => $nc, 'reinforced_by_summary' => 0],
-            // Heading mode has no prose mining to measure; only pages the engine doubts are reported.
+            'stats' => ['topics' => $nt, 'subtopics' => 0, 'concepts' => $nc, 'reinforced_by_summary' => $reinforced, 'exercises' => count($exerciseItems)],
             'coverage' => [
-                'hierarchy' => 'headings', 'status' => $rp !== [] ? 'review' : 'text_covered', 'prose_words' => 0, 'represented_words' => 0,
-                'unprocessed_sections' => [], 'unprocessed_section_count' => 0, 'unprocessed_words' => 0, 'thin_sections' => [],
+                'hierarchy' => 'headings', 'status' => $rp !== [] ? 'review' : 'text_covered', 'prose_words' => $proseWords, 'represented_words' => $repWords,
+                'unprocessed_sections' => [], 'unprocessed_section_count' => 0, 'unprocessed_words' => max(0, $proseWords - $repWords), 'thin_sections' => [],
                 'untouched_pages' => [], 'ocr_review_pages' => $rp, 'mapping_issues' => 0, 'unverified_dropped' => 0,
+                'summary_validation' => $summaryValidation,
             ],
         ];
+    }
+
+    /**
+     * Binds short margin glossary definitions into covering concepts as structured key_terms
+     * instead of turning supporting vocabulary (e.g. "Bāchārī", "Mansab") into standalone fragment concepts.
+     *
+     * @param list<array<string,mixed>> $concepts
+     * @param list<array<string,mixed>> $margins
+     * @param array<string,int> $seen
+     */
+    private function bindMarginTermsToConcepts(array &$concepts, array $margins, array &$seen): void
+    {
+        foreach ($margins as $mt) {
+            $term = P::trimSet((string) ($mt['term'] ?? ''), " \t:：-–—");
+            $def = P::norm((string) ($mt['def'] ?? ''));
+            $ev = P::norm((string) ($mt['x'] ?? ''));
+            $page = (int) ($mt['p'] ?? 0);
+            $pt = $this->pageText[$page] ?? '';
+            if ($term === '' || P::words($def) < 3 || $ev === '' || !str_contains($pt, $ev)) {
+                continue;
+            }
+            $tk = P::key($term);
+            if ($tk === '' || $this->badConceptName($term, 'definition') !== null) {
+                continue;
+            }
+
+            if (isset($seen[$tk])) {
+                $ci = $seen[$tk];
+                if (isset($concepts[$ci])) {
+                    $concepts[$ci]['key_terms'][] = ['term' => $term, 'definition' => $def, 'page' => $page];
+                    if (!in_array('in_glossary', $concepts[$ci]['flags'], true)) {
+                        $concepts[$ci]['flags'][] = 'in_glossary';
+                    }
+                    $concepts[$ci]['confidence'] = min(1.0, round((float) $concepts[$ci]['confidence'] + 0.05, 2));
+                }
+                continue;
+            }
+
+            // If a concise margin gloss (< 35 words) explains a term already taught in a concept on this topic, attach as key_terms.
+            if (P::words($def) < 35 && $concepts !== []) {
+                $bestIdx = null;
+                $bestScore = 0;
+                $termTokens = P::tokens($term);
+                foreach ($concepts as $ci => $c) {
+                    $hay = (string) ($c['name'] ?? '') . ' ' . (string) ($c['content'] ?? '') . ' ' . (string) ($c['description'] ?? '');
+                    $score = 0;
+                    if (mb_stripos($hay, $term) !== false) {
+                        $score += 5;
+                    }
+                    foreach ($termTokens as $tt) {
+                        if (mb_stripos($hay, $tt) !== false) {
+                            $score += 2;
+                        }
+                    }
+                    if (in_array($page, (array) ($c['pages'] ?? []), true)) {
+                        $score += 1;
+                    }
+                    if ($score > $bestScore && $score >= 2) {
+                        $bestScore = $score;
+                        $bestIdx = $ci;
+                    }
+                }
+                if ($bestIdx !== null) {
+                    $concepts[$bestIdx]['key_terms'][] = ['term' => $term, 'definition' => $def, 'page' => $page];
+                    if (!in_array('has_margin_vocabulary', $concepts[$bestIdx]['flags'], true)) {
+                        $concepts[$bestIdx]['flags'][] = 'has_margin_vocabulary';
+                    }
+                    continue;
+                }
+            }
+
+            $mConcept = $this->buildMarginConcept($mt, $seen);
+            if ($mConcept !== null) {
+                $seen[$tk] = count($concepts);
+                $concepts[] = $mConcept;
+            }
+        }
+    }
+
+    /** Builds a concept row from a verified margin glossary entry, or null when malformed. */
+    private function buildMarginConcept(array $it, array $seen): ?array
+    {
+        $term = P::trimSet((string) ($it['term'] ?? ''), " \t:：-–—");
+        $def = P::norm((string) ($it['def'] ?? ''));
+        $ev = P::norm((string) ($it['x'] ?? ''));
+        $page = (int) $it['p'];
+        $pt = $this->pageText[$page] ?? '';
+        if ($term === '' || P::words($def) < 3 || $ev === '' || !str_contains($pt, $ev)) {
+            return null;
+        }
+        if ($this->badConceptName($term, 'definition') !== null || isset($seen[P::key($term)])) {
+            return null;
+        }
+        // Clip any stray trailing timeline year or diagram ticks merged into the margin definition if it still verifies cleanly.
+        $cleanDef = preg_replace('/(?:\s+\d+\.)+$|\s+\d{3,4}$/u', '', $def) ?? $def;
+        if (!str_contains($pt, $cleanDef)) {
+            $cleanDef = $def;
+        }
+        $flags = ['margin_reconstructed'];
+        $conf = !empty($it['colon']) ? 0.85 : 0.5;
+        if (empty($it['colon'])) {
+            $flags[] = 'margin_term_uncertain';
+        }
+        if (isset($this->reviewPages[$page])) {
+            $conf -= isset($this->trustedTextPages[$page]) ? 0.05 : 0.15;
+            $flags[] = 'engine_marked_page_for_review';
+        }
+        $conf = max(0.0, round($conf, 2));
+
+        return [
+            'name' => $term,
+            'description' => P::clip($cleanDef, 1500),
+            'definition' => P::clip($cleanDef, 1500),
+            'content' => P::clip($cleanDef, 3500),
+            'printed_pages' => $this->printedPages([$page]),
+            'kind' => 'definition',
+            'page' => $page,
+            'pages' => [$page],
+            'evidence' => P::clip($ev, 300),
+            'confidence' => $conf,
+            'needs_review' => $conf < $this->reviewThreshold,
+            'flags' => $flags,
+        ];
+    }
+
+    /** Builds a concept from a labelled Definition / Principle / Theorem / Example heading when not already covered. */
+    private function buildHeadingLabelConcept(int $idx, int $to, array $seen): ?array
+    {
+        $it = $this->items[$idx];
+        $kind = $this->labelKind($it['x'], true);
+        if (!in_array($kind, ['definition', 'principle', 'example'], true)) {
+            return null;
+        }
+        if ($kind === 'example') {
+            $afterEx = trim((string) preg_replace(P::LABEL_EXAMPLE, '', $it['x']));
+            $afterEx = trim((string) preg_replace('/^\s*(?:\d+(?:\.\d+)*)?\s*[:.\-–—]?\s*/u', '', $afterEx));
+            // Bare "Example 1:" headings without a descriptive concept subtitle belong to body narrative flow, not standalone concepts.
+            if ($afterEx === '' || P::words($afterEx) < 2) {
+                return null;
+            }
+        }
+        $name = P::clip(P::trimSet($it['x'], " \t:–—-"), 100);
+        if ($kind === 'definition') {
+            $after = trim((string) preg_replace(P::LABEL_DEFINITION, '', $it['x']));
+            $d = P::definition(P::trimSet($after, " \t:.-–—"));
+            if ($d !== null) {
+                $name = $d['term'];
+            }
+        }
+        $nk = P::key($name);
+        if ($nk === '' || isset($seen[$nk]) || $this->badConceptName($name, $kind) !== null) {
+            return null;
+        }
+        $page = (int) $it['p'];
+        $pt = $this->pageText[$page] ?? '';
+        $ev = P::clip(P::norm($it['x']), 300);
+        if (!str_contains($pt, $ev)) {
+            return null;
+        }
+        $desc = null;
+        $nx = $this->items[$idx + 1] ?? null;
+        if ($idx + 1 < $to && $nx !== null && $nx['p'] === $page && in_array($nx['t'], ['paragraph', 'list'], true)) {
+            $candidate = P::clip(P::norm($nx['x']), 1500);
+            if ($candidate !== '' && str_contains($pt, $candidate)) {
+                $desc = $candidate;
+            }
+        }
+        $conf = in_array($kind, ['definition', 'principle'], true) ? 0.85 : 0.8;
+        if ($desc === null) {
+            $conf -= 0.1;
+        }
+        if (isset($this->reviewPages[$page])) {
+            $conf -= isset($this->trustedTextPages[$page]) ? 0.05 : 0.15;
+        }
+        $conf = max(0.0, round($conf, 2));
+
+        return [
+            'name' => $name,
+            'description' => $desc ?? $ev,
+            'definition' => in_array($kind, ['definition', 'principle'], true) ? $desc : null,
+            'content' => $desc ?? $ev,
+            'printed_pages' => $this->printedPages([$page]),
+            'kind' => $kind,
+            'page' => $page,
+            'pages' => [$page],
+            'evidence' => $ev,
+            'confidence' => $conf,
+            'needs_review' => $conf < $this->reviewThreshold,
+            'flags' => ['labelled_' . $kind],
+        ];
+    }
+
+    /** @param list<array<string,mixed>> $topicsOut @param list<array<string,mixed>> $termItems */
+    private function attachHybridGlossary(array &$topicsOut, array $termItems): int
+    {
+        if ($topicsOut === [] || $termItems === []) {
+            return 0;
+        }
+        $added = 0;
+        $existing = [];
+        $tokIdx = [];
+        foreach ($topicsOut as $ti => $t) {
+            foreach (P::tokens($t['name']) as $tk) {
+                $tokIdx[$tk][$ti] = true;
+            }
+            foreach ($t['concepts'] as $ci => $c) {
+                $existing[P::key($c['name'])] = [$ti, $ci];
+                foreach (P::tokens($c['name']) as $tk) {
+                    $tokIdx[$tk][$ti] = true;
+                }
+            }
+        }
+        foreach ($termItems as $it) {
+            $lines = $it['l'] ?? [$it['x']];
+            $page = (int) $it['p'];
+            $pt = $this->pageText[$page] ?? '';
+            foreach ($lines as $line) {
+                $line = trim((string) preg_replace('/^(?:[•▪●○◦·\-–*]|\d+[.)])\s*/u', '', $line));
+                if (!($m = P::m('/^(?<t>[^:–—]{2,60}?)\s*(?::|\s[–—-]\s|—)\s*(?<d>\S.{6,})$/u', $line)) || P::words($m['t']) > 6) {
+                    continue;
+                }
+                $term = trim($m['t']);
+                $tk = P::key($term);
+                if ($tk === '' || $this->badConceptName($term, 'term') !== null || !str_contains($pt, P::norm($line))) {
+                    continue;
+                }
+                if (isset($existing[$tk])) {
+                    [$ti, $ci] = $existing[$tk];
+                    $ref = &$topicsOut[$ti]['concepts'][$ci];
+                    if (!in_array('in_glossary', $ref['flags'], true)) {
+                        $ref['flags'][] = 'in_glossary';
+                        $ref['confidence'] = min(1.0, round($ref['confidence'] + 0.1, 2));
+                        $ref['needs_review'] = $ref['confidence'] < $this->reviewThreshold;
+                    }
+                    unset($ref);
+                    continue;
+                }
+                $score = [];
+                foreach (P::tokens($line) as $tok) {
+                    foreach ($tokIdx[$tok] ?? [] as $ti => $_) {
+                        $score[$ti] = ($score[$ti] ?? 0) + 1;
+                    }
+                }
+                $targetTi = $score !== [] ? (int) array_key_first(array_filter($score, static fn ($v) => $v === max($score))) : 0;
+                $topicsOut[$targetTi]['concepts'][] = [
+                    'key' => $topicsOut[$targetTi]['key'] . '-k' . (count($topicsOut[$targetTi]['concepts']) + 1),
+                    'name' => $term,
+                    'description' => P::clip(P::norm($line), 1500),
+                    'definition' => P::clip(P::norm($line), 1500),
+                    'content' => P::clip(P::norm($line), 3500),
+                    'printed_pages' => $this->printedPages([$page]),
+                    'kind' => 'term',
+                    'page' => $page,
+                    'pages' => [$page],
+                    'evidence' => P::clip(P::norm($line), 300),
+                    'confidence' => 0.8,
+                    'needs_review' => false,
+                    'flags' => ['from_key_terms'],
+                ];
+                $existing[$tk] = [$targetTi, count($topicsOut[$targetTi]['concepts']) - 1];
+                $added++;
+            }
+        }
+
+        return $added;
+    }
+
+    /** @param list<array<string,mixed>> $topicsOut @param list<array<string,mixed>> $summaryItems */
+    private function reinforceHeadingFromSummary(array &$topicsOut, array $summaryItems): int
+    {
+        return $this->reinforceHeadingFromSummaryDetailed($topicsOut, $summaryItems)[0];
+    }
+
+    /**
+     * Reinforces matching concepts with `in_summary` provenance and validates summary coverage against extracted concepts.
+     *
+     * @param list<array<string,mixed>> $topicsOut
+     * @param list<array<string,mixed>> $summaryItems
+     * @return array{0:int,1:array<string,mixed>}
+     */
+    private function reinforceHeadingFromSummaryDetailed(array &$topicsOut, array $summaryItems): array
+    {
+        $emptyReport = ['total_points' => 0, 'covered_points' => 0, 'uncovered_points' => []];
+        if ($topicsOut === [] || $summaryItems === []) {
+            return [0, $emptyReport];
+        }
+        $points = [];
+        foreach ($summaryItems as $it) {
+            if (!empty($it['l']) && is_array($it['l'])) {
+                foreach ($it['l'] as $li) {
+                    $part = trim((string) preg_replace('/^[•▪●○◦·\-–—*]\s*/u', '', trim((string) $li)));
+                    if (P::words($part) >= 4) {
+                        $points[] = ['page' => (int) $it['p'], 'text' => $part];
+                    }
+                }
+                continue;
+            }
+            $raw = str_replace('|', ' ', (string) ($it['x'] ?? ''));
+            $parts = preg_split('/\r?\n|\s*[Æ•▪●○◦]\s+/u', ' ' . $raw) ?: [$raw];
+            foreach ($parts as $part) {
+                $part = trim((string) preg_replace('/^[•▪●○◦·\-–—*]\s*/u', '', trim($part)));
+                if (P::words($part) >= 5) {
+                    $points[] = ['page' => (int) $it['p'], 'text' => $part];
+                }
+            }
+        }
+        if ($points === []) {
+            return [0, $emptyReport];
+        }
+        $reinforced = 0;
+        $coveredCount = 0;
+        $uncovered = [];
+        $done = [];
+        foreach ($points as $pt) {
+            $pKey = P::key($pt['text']);
+            $pTok = P::tokens($pt['text']);
+            $pointCovered = false;
+            foreach ($topicsOut as $ti => &$t) {
+                foreach ($t['concepts'] as $ci => &$c) {
+                    $cId = "$ti:$ci";
+                    $ck = P::key($c['name']);
+                    $cTok = P::tokens($c['name']);
+                    $bodyTok = P::tokens((string) ($c['definition'] ?? $c['description'] ?? ''));
+                    $nameMatch = ($ck !== '' && str_contains($pKey, $ck))
+                        || (count($cTok) >= 2 && count(array_intersect($cTok, $pTok)) >= min(2, count($cTok)))
+                        || (count($cTok) === 1 && mb_strlen($cTok[0]) >= 6 && in_array($cTok[0], $pTok, true));
+                    $bodyMatch = count(array_intersect(array_merge($cTok, $bodyTok), $pTok)) >= 3;
+                    if ($nameMatch || $bodyMatch) {
+                        $pointCovered = true;
+                        if (!isset($done[$cId])) {
+                            $done[$cId] = true;
+                            if (!in_array($pt['page'], $c['pages'], true)) {
+                                $c['pages'][] = $pt['page'];
+                                sort($c['pages']);
+                                $c['printed_pages'] = $this->printedPages($c['pages']);
+                            }
+                            if (!in_array('in_summary', $c['flags'], true)) {
+                                $c['flags'][] = 'in_summary';
+                                $c['confidence'] = min(1.0, round($c['confidence'] + 0.1, 2));
+                                $c['needs_review'] = $c['confidence'] < $this->reviewThreshold;
+                            }
+                            $reinforced++;
+                        }
+                    }
+                }
+                unset($c);
+            }
+            unset($t);
+            if ($pointCovered) {
+                $coveredCount++;
+            } else {
+                $uncovered[] = ['page' => $pt['page'], 'text' => P::clip($pt['text'], 220)];
+            }
+        }
+
+        return [$reinforced, [
+            'total_points' => count($points),
+            'covered_points' => $coveredCount,
+            'uncovered_points' => $uncovered,
+        ]];
+    }
+
+    /**
+     * Synthesizes a grounded opening topic when a chapter with explicit later headings opens with rich formal definitions.
+     *
+     * @param list<array{page:int,text:string,source:string}> $introBlocks
+     * @param array<string,float> $generic
+     * @return ?array<string,mixed>
+     */
+    private function maybeBuildIntroTopic(string $ck, string $chapterName, array $introBlocks, TextbookHybridExtractor $hybrid, array $generic): ?array
+    {
+        $words = array_reduce($introBlocks, static fn (int $acc, array $b) => $acc + P::words($b['text']), 0);
+        $pages = array_values(array_unique(array_column($introBlocks, 'page')));
+        $hasFormal = false;
+        foreach ($introBlocks as $b) {
+            if ($this->containsFormalConceptCue($b['text'])) {
+                $hasFormal = true;
+                break;
+            }
+        }
+        if ($words < 70 || (!$hasFormal && (count($pages) < 2 || $words < 140))) {
+            return null;
+        }
+        $concepts = $hybrid->extract($chapterName, $introBlocks, $this->pageText, $this->reviewPages, $this->trustedTextPages, $generic, [], fn (string $nm, string $kd = 'explanation') => $this->badConceptName($nm, $kd), 20, false);
+        if ($concepts === []) {
+            return null;
+        }
+        foreach ($concepts as &$ec) {
+            $ec['printed_pages'] = $this->printedPages($ec['pages']);
+        }
+        unset($ec);
+        $tk = $ck . '-t1';
+        $usedNames = [];
+        $title = $this->deriveNarrativeTopicTitle($concepts, $introBlocks, $usedNames, $chapterName);
+        $p0 = (int) $introBlocks[0]['page'];
+        $body = trim(implode(' ', array_column($introBlocks, 'text')));
+
+        return [
+            'key' => $tk,
+            'name' => $title,
+            'page' => $p0,
+            'evidence' => P::clip(P::norm($introBlocks[0]['text']), 220),
+            'flags' => ['synthesized_from_intro_definitions'],
+            'needs_review' => false,
+            'content' => P::clip($body, 6000),
+            'concepts' => $this->finishConcepts($tk, $concepts),
+            'subtopics' => [],
+        ];
+    }
+
+    /**
+     * Groups an unheaded narrative chapter (without explicit topic headings) into coherent pedagogical topics
+     * using formal concept introductions, bounded info-box transitions, and lexical cohesion shifts.
+     *
+     * @param array<string,mixed> $baseTopic
+     * @param list<array{page:int,text:string,source:string}> $blocks
+     * @param list<array<string,mixed>> $formulas
+     * @param list<array<string,mixed>> $margins
+     * @param array<string,float> $generic
+     * @return ?array{topics:list<array<string,mixed>>}
+     */
+    private function organizeNarrativeChapterTopics(
+        string $ck,
+        string $chapterName,
+        array $baseTopic,
+        array $blocks,
+        array $formulas,
+        array $margins,
+        TextbookHybridExtractor $hybrid,
+        array $generic,
+        object $ctx
+    ): ?array {
+        $totalWords = array_reduce($blocks, static fn (int $acc, array $b) => $acc + P::words($b['text']), 0);
+        $totalPages = count(array_unique(array_column($blocks, 'page')));
+        if ($totalWords < 240 && $totalPages < 3) {
+            return null;
+        }
+
+        $n = count($blocks);
+        $remWords = array_fill(0, $n + 1, 0);
+        for ($i = $n - 1; $i >= 0; $i--) {
+            $remWords[$i] = $remWords[$i + 1] + P::words($blocks[$i]['text']);
+        }
+
+        $chunks = [];
+        $cur = ['blocks' => [], 'words' => 0, 'tokens' => [], 'recent' => [], 'principles' => [], 'hasDef' => false, 'hasExample' => false, 'lastSource' => 'body'];
+        foreach ($blocks as $i => $b) {
+            $bw = P::words($b['text']);
+            $bTok = P::tokens($b['text']);
+            $isFormal = $this->containsFormalConceptCue($b['text']);
+            $bPrinciple = $this->namedPrincipleInText($b['text']);
+            $bPrincKey = $bPrinciple !== null ? P::key((string) preg_replace('/^(?:the\s+|converse\s+of\s+(?:the\s+)?)+/iu', '', $bPrinciple)) : '';
+            $isNewPrinciple = $bPrinciple !== null && $bPrincKey !== '' && !isset($cur['principles'][$bPrincKey]);
+            $isExample = preg_match('/\bexample\b|\bconsider\b|\bimagine\b|\blet\s+[a-z]\b/iu', $b['text']) === 1;
+            $isInfoTurn = $b['source'] === 'info_box' && $cur['lastSource'] !== 'info_box';
+
+            // Compare against a sliding window of recent blocks so early vocabulary does not mask genuine later topic shifts.
+            $recentToks = [];
+            foreach ($cur['recent'] as $rList) {
+                foreach ($rList as $rt) {
+                    $recentToks[$rt] = true;
+                }
+            }
+            $recentKeys = array_keys($recentToks);
+            $sim = ($recentKeys === [] || $bTok === []) ? 1.0 : count(array_intersect($bTok, $recentKeys)) / max(1, min(count($bTok), 16));
+
+            $shouldSplit = $cur['blocks'] !== [] && $remWords[$i] >= 45 && (
+                ($isInfoTurn && $cur['words'] >= 110 && $bw >= 25 && $sim <= 0.25)
+                || ($isNewPrinciple && $cur['words'] >= 110)
+                || ($isFormal && $cur['words'] >= 135 && $sim <= 0.16 && ($cur['hasExample'] || $cur['lastSource'] === 'info_box' || $cur['hasDef']))
+                || ($cur['words'] >= 180 && $sim <= 0.10)
+            );
+            if ($shouldSplit) {
+                $chunks[] = $cur;
+                $cur = ['blocks' => [], 'words' => 0, 'tokens' => [], 'recent' => [], 'principles' => [], 'hasDef' => false, 'hasExample' => false, 'lastSource' => $b['source']];
+            }
+            $cur['blocks'][] = $b;
+            $cur['words'] += $bw;
+            foreach ($bTok as $t) {
+                $cur['tokens'][$t] = true;
+            }
+            $cur['recent'][] = $bTok;
+            if (count($cur['recent']) > 3) {
+                array_shift($cur['recent']);
+            }
+            if ($bPrinciple !== null && $bPrincKey !== '') {
+                $cur['principles'][$bPrincKey] = true;
+            }
+            $cur['hasDef'] = $cur['hasDef'] || $isFormal;
+            $cur['hasExample'] = $cur['hasExample'] || $isExample;
+            $cur['lastSource'] = $b['source'];
+        }
+        if ($cur['blocks'] !== []) {
+            $chunks[] = $cur;
+        }
+        if (count($chunks) < 2) {
+            return null;
+        }
+
+        // First pass per chunk: extract concepts; merge any concept-less transitional chunk into its neighbor so no empty/artificial topic is emitted.
+        $resolved = [];
+        foreach ($chunks as $idx => $ch) {
+            $cBlocks = $ch['blocks'];
+            $testConcepts = $hybrid->extract(
+                'Section ' . ($idx + 1),
+                $cBlocks,
+                $this->pageText,
+                $this->reviewPages,
+                $this->trustedTextPages,
+                $generic,
+                [],
+                fn (string $nm, string $kd = 'explanation') => $this->badConceptName($nm, $kd),
+                20,
+                false
+            );
+            $cPageSet0 = array_flip(array_column($cBlocks, 'page'));
+            $hasFormula = false;
+            foreach ($formulas as $fm) {
+                if (isset($cPageSet0[(int) $fm['it']['p']])) {
+                    $hasFormula = true;
+                    break;
+                }
+            }
+            if ($testConcepts === [] && !$hasFormula && $resolved !== []) {
+                $prevIdx = count($resolved) - 1;
+                $resolved[$prevIdx]['blocks'] = array_merge($resolved[$prevIdx]['blocks'], $cBlocks);
+                $resolved[$prevIdx]['words'] += $ch['words'];
+                continue;
+            }
+            $resolved[] = $ch;
+        }
+        if (count($resolved) >= 2) {
+            // Also check if the very first chunk ended up empty: merge forward into chunk 1.
+            $firstTest = $hybrid->extract('Section 1', $resolved[0]['blocks'], $this->pageText, $this->reviewPages, $this->trustedTextPages, $generic, [], fn (string $nm, string $kd = 'explanation') => $this->badConceptName($nm, $kd), 20, false);
+            if ($firstTest === []) {
+                $resolved[1]['blocks'] = array_merge($resolved[0]['blocks'], $resolved[1]['blocks']);
+                $resolved[1]['words'] += $resolved[0]['words'];
+                array_shift($resolved);
+            }
+        }
+        if (count($resolved) < 2) {
+            return null;
+        }
+
+        $topicsOut = [];
+        $usedTopicNames = [];
+        $seenAll = [];
+        foreach ($resolved as $idx => $ch) {
+            $tk = $ck . '-t' . (count($topicsOut) + 1);
+            $cBlocks = $ch['blocks'];
+            $cPages = array_values(array_unique(array_column($cBlocks, 'page')));
+            sort($cPages);
+            $cPageSet = array_flip($cPages);
+
+            $concepts = $hybrid->extract(
+                'Section ' . ($idx + 1),
+                $cBlocks,
+                $this->pageText,
+                $this->reviewPages,
+                $this->trustedTextPages,
+                $generic,
+                $seenAll,
+                fn (string $nm, string $kd = 'explanation') => $this->badConceptName($nm, $kd),
+                20,
+                false
+            );
+            foreach ($formulas as $fm) {
+                if (!isset($cPageSet[(int) $fm['it']['p']])) {
+                    continue;
+                }
+                $fk = P::key($fm['it']['x']);
+                if ($fk !== '' && !isset($seenAll[$fk]) && str_contains($this->pageText[$fm['it']['p']] ?? '', P::norm($fm['it']['x']))) {
+                    $fConf = isset($this->reviewPages[$fm['it']['p']]) ? 0.6 : 0.7;
+                    $concepts[] = [
+                        'name' => P::norm($fm['it']['x']),
+                        'description' => P::norm($fm['it']['x']),
+                        'definition' => null,
+                        'content' => P::norm($fm['it']['x']),
+                        'kind' => 'formula',
+                        'page' => (int) $fm['it']['p'],
+                        'pages' => [(int) $fm['it']['p']],
+                        'evidence' => P::norm($fm['it']['x']),
+                        'confidence' => $fConf,
+                        'needs_review' => $fConf < $this->reviewThreshold,
+                        'flags' => [],
+                    ];
+                }
+            }
+            $chunkMargins = array_values(array_filter($margins, static fn ($m) => isset($cPageSet[(int) $m['p']])));
+            $localSeen = [];
+            foreach ($concepts as $ci => $cc) {
+                $k = P::key($cc['name']);
+                $localSeen[$k] = $ci;
+                $seenAll[$k] = count($seenAll);
+            }
+            $this->bindMarginTermsToConcepts($concepts, $chunkMargins, $localSeen);
+            foreach ($concepts as &$ec) {
+                $ec['printed_pages'] = $this->printedPages($ec['pages']);
+            }
+            unset($ec);
+
+            $topicTitle = $this->deriveNarrativeTopicTitle($concepts, $cBlocks, $usedTopicNames, $chapterName . ' (Part ' . ($idx + 1) . ')');
+            $usedTopicNames[P::key($topicTitle)] = true;
+            $p0 = (int) $cPages[0];
+            $firstTxt = P::norm((string) $cBlocks[0]['text']);
+            $body = trim(implode(' ', array_column($cBlocks, 'text')));
+            $ev = P::clip($firstTxt, 220);
+
+            $topicsOut[] = [
+                'key' => $tk,
+                'name' => $topicTitle,
+                'page' => $p0,
+                'evidence' => $ev,
+                'flags' => ['synthesized_narrative_topic'],
+                'needs_review' => $concepts === [],
+                'content' => P::clip($body, 6000),
+                'concepts' => $this->finishConcepts($tk, $concepts),
+                'subtopics' => [],
+            ];
+        }
+
+        return ['topics' => $topicsOut];
+    }
+
+    private function namedPrincipleInText(string $text): ?string
+    {
+        foreach (P::sentences($text) as $s) {
+            if (preg_match('/^\(?\s*hint\s*:/iu', ltrim($s)) === 1 || preg_match('/\b(?:Use|Recall|Apply|See)\s+the\s+[^.]*?(?:Theorem|Law|Principle)\b/u', $s) === 1) {
+                continue;
+            }
+            if (($pn = P::principle($s)) !== null) {
+                return $pn;
+            }
+            if (preg_match('/(?<thName>[\p{Lu}][\p{L}\p{M}\'’–\-]+(?:\s+(?:of|and|the|for)\s+[\p{Lu}][\p{L}\p{M}\'’–\-]+|\s+[\p{Lu}][\p{L}\p{M}\'’–\-]+){0,3}\s+(?:[Tt]heorem|[Ll]aw|[Pp]rinciple|[Aa]xiom|[Pp]ostulate|[Ll]emma))\b/u', $s, $m) === 1) {
+                return trim($m['thName']);
+            }
+        }
+
+        return null;
+    }
+
+    private function containsFormalConceptCue(string $text): bool
+    {
+        foreach (P::sentences($text) as $s) {
+            if (P::principle($s) !== null || P::inlineDefinition($s) !== null) {
+                return true;
+            }
+            if (($d = P::definition($s)) !== null && !$d['uncertain']) {
+                return true;
+            }
+            if (preg_match('/(?:[Tt]heorem|[Ll]aw|[Pp]rinciple|[Aa]xiom)\b/u', $s) === 1 && preg_match('/^\(?\s*hint\s*:/iu', ltrim($s)) !== 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Derives a non-boilerplate, textbook-grounded topic title from the chunk's own verified concepts/definitions.
+     *
+     * @param list<array<string,mixed>> $concepts
+     * @param list<array{page:int,text:string,source:string}> $blocks
+     * @param array<string,bool> $usedNames
+     */
+    private function deriveNarrativeTopicTitle(array $concepts, array $blocks, array $usedNames, string $fallback): string
+    {
+        $ranked = $concepts;
+        usort($ranked, static function ($a, $b) {
+            $pri = ['principle' => 4, 'definition' => 3, 'explanation' => 1, 'formula' => 0];
+            $ka = $pri[$a['kind'] ?? 'explanation'] ?? 1;
+            $kb = $pri[$b['kind'] ?? 'explanation'] ?? 1;
+            // Prioritize canonical core definitions (defined_as / is_called) ahead of phrasing rules when naming a topic.
+            if (in_array('phrasing_definition', (array) ($a['flags'] ?? []), true)) {
+                $ka = 2;
+            }
+            if (in_array('phrasing_definition', (array) ($b['flags'] ?? []), true)) {
+                $kb = 2;
+            }
+
+            return [$kb, (float) ($b['confidence'] ?? 0)] <=> [$ka, (float) ($a['confidence'] ?? 0)];
+        });
+        $capTitle = static function (string $s): string {
+            return preg_match('/^\p{Ll}/u', $s) === 1 && preg_match('/[\p{Devanagari}\p{Gujarati}]/u', $s) !== 1
+                ? mb_strtoupper(mb_substr($s, 0, 1)) . mb_substr($s, 1)
+                : $s;
+        };
+        $names = [];
+        $usedTitleToks = [];
+        foreach ($ranked as $c) {
+            $nm = $capTitle(trim((string) ($c['name'] ?? '')));
+            if ($nm === '' || ($c['kind'] ?? '') === 'formula') {
+                continue;
+            }
+            $nToks = P::tokens($nm);
+            // Avoid redundant pairs like "Converse of a Proposition and Proposition" when one is already a subset of the other.
+            if ($names !== [] && $nToks !== [] && array_diff($nToks, $usedTitleToks) === []) {
+                continue;
+            }
+            if ($names !== [] && $usedTitleToks !== [] && array_diff($usedTitleToks, $nToks) === []) {
+                $names[count($names) - 1] = $nm;
+                $usedTitleToks = array_values(array_unique(array_merge($usedTitleToks, $nToks)));
+                continue;
+            }
+            $names[] = $nm;
+            $usedTitleToks = array_values(array_unique(array_merge($usedTitleToks, $nToks)));
+            if (count($names) >= 2) {
+                break;
+            }
+        }
+        $candidate = $fallback;
+        if (count($names) >= 2 && !preg_match('/\band\b/iu', $names[0]) && !preg_match('/\band\b/iu', $names[1])
+            && P::words($names[0] . ' and ' . $names[1]) <= 8) {
+            $candidate = $names[0] . ' and ' . $names[1];
+        } elseif ($names !== []) {
+            $candidate = $names[0];
+        } else {
+            // Synthesize directly from the most frequent grounded 2-word content phrase in the chunk's prose.
+            $body = implode(' ', array_column($blocks, 'text'));
+            $toks = array_slice(P::tokens($body), 0, 4);
+            if (count($toks) >= 2) {
+                $candidate = mb_convert_case(implode(' ', array_slice($toks, 0, 3)), MB_CASE_TITLE, 'UTF-8');
+            }
+        }
+        if (isset($usedNames[P::key($candidate)]) && count($ranked) >= 3) {
+            $candidate .= ': ' . $ranked[2]['name'];
+        }
+
+        return P::clip($candidate, 95);
     }
 
     /**
@@ -1675,35 +2992,85 @@ final class TextbookStructureBuilder
         $ctx->mined = $res['sections'];
     }
 
-    private function firstHeadingText(int $from, int $to): ?string
+    private function firstHeadingText(int $from, int $to, ?int &$matchedIdx = null): ?string
     {
-        for ($i = $from; $i < min($to, $from + 4); $i++) {
-            if (in_array($this->items[$i]['t'], ['heading', 'title'], true)) {
-                return P::cleanHeading($this->items[$i]['x']);
+        $matchedIdx = null;
+        $p0 = $this->items[$from]['p'] ?? null;
+        $cleanOpener = static function (string $s): string {
+            $s = (string) preg_replace('/[_^]\{[^}]*\}/u', '', $s);
+            $s = (string) preg_replace('/\b\d{3,}[A-Z]{2,}\d*\b/i', '', $s);
+
+            return trim((string) preg_replace('/\s+/u', ' ', $s));
+        };
+        // Prefer a large display-size opener block (including paragraph-typed titles like "Propositions and" /
+        // "9 their Converses_{0905CH09}") if one appears at the top of the first page before body text or section headings.
+        $bodyH = $this->bodyFontSize();
+        $minDisplayH = $bodyH !== null ? $bodyH + 3.0 : 14.5;
+        $displayParts = [];
+        for ($i = $from; $i < min($to, $from + 12); $i++) {
+            $it = $this->items[$i];
+            if ($it['p'] !== $p0) {
+                break;
+            }
+            if (!in_array($it['t'], ['heading', 'title', 'paragraph'], true)) {
+                continue;
+            }
+            $rawText = trim((string) $it['x']);
+            if ($it['t'] === 'paragraph' && P::words($rawText) >= 18) {
+                break;
+            }
+            $h = $it['h'] !== null ? (float) $it['h'] : null;
+            if ($h === null || $h < $minDisplayH) {
+                continue;
+            }
+            $cleaned = $cleanOpener($rawText);
+            $cleaned = trim((string) preg_replace('/^\d{1,2}\s+(?=\p{L})/u', '', $cleaned));
+            $cleaned = trim((string) preg_replace('/\s+\d{1,2}$/u', '', $cleaned));
+            if ($cleaned === '' || preg_match('/^\d+\.\d+\b/u', $cleaned) === 1 || P::words($cleaned) > 14
+                || preg_match('/[.!?]$/u', $cleaned) === 1 || preg_match(P::END_MATTER, $cleaned) === 1) {
+                continue;
+            }
+            if (preg_match_all('/[\p{L}\p{M}]/u', $cleaned) >= 3) {
+                $displayParts[] = ['i' => $i, 'h' => $h, 't' => $cleaned];
             }
         }
-        // Books that only set the title in a large size (no "Chapter" word, no heading type): the largest line of the
-        // first page, ignoring bare numerals and decorative noise.
-        $bodyH = $this->bodyFontSize();
-        $best = null;
-        $bestH = 0.0;
-        $p0 = $this->items[$from]['p'] ?? null;
-        for ($i = $from; $i < min($to, $from + 10); $i++) {
-            $it = $this->items[$i];
-            if ($it['p'] !== $p0 || $it['h'] === null || $bodyH === null || (float) $it['h'] < $bodyH + 6.0) {
-                continue;
-            }
-            $letters = preg_match_all('/[\p{L}\p{M}]/u', $it['x']);
-            if ($letters < 6 || P::words($it['x']) < 2 || P::words($it['x']) > 14 || preg_match('/[.!?]$/u', $it['x']) === 1) {
-                continue;
-            }
-            if ((float) $it['h'] > $bestH) {
-                $bestH = (float) $it['h'];
-                $best = $it['x'];
+        if ($displayParts !== [] && max(array_column($displayParts, 'h')) >= $minDisplayH) {
+            $joined = implode(' ', array_column($displayParts, 't'));
+            $stripped = P::cleanHeading($this->stripChapterWord($joined));
+            $final = $stripped !== '' ? $stripped : P::cleanHeading($joined);
+            if ($final !== '' && P::words($final) <= 18) {
+                $matchedIdx = $displayParts[count($displayParts) - 1]['i'];
+
+                return $final;
             }
         }
 
-        return $best !== null ? P::cleanHeading($best) : null;
+        for ($i = $from; $i < min($to, $from + 8); $i++) {
+            $it = $this->items[$i];
+            if ($p0 !== null && $it['p'] !== $p0) {
+                break;
+            }
+            if (!in_array($it['t'], ['heading', 'title'], true)) {
+                continue;
+            }
+            $raw = $cleanOpener((string) $it['x']);
+            if ($raw === '' || preg_match('/^\d{1,3}$/u', $raw) === 1 || preg_match('/^\d{2,}[A-Z]{2,}\d*$/i', $raw) === 1
+                || preg_match('/^\d+\.\d+\b/u', $raw) === 1 || preg_match(P::END_MATTER, $raw) === 1) {
+                continue;
+            }
+            $clean = P::cleanHeading($this->stripChapterWord($raw));
+            if ($clean === '') {
+                $clean = P::cleanHeading($raw);
+            }
+            if (preg_match_all('/[\p{L}\p{M}]/u', $clean) < 3) {
+                continue;
+            }
+            $matchedIdx = $i;
+
+            return $clean;
+        }
+
+        return null;
     }
 
     /**
@@ -1766,6 +3133,9 @@ final class TextbookStructureBuilder
         $short = P::words($x) <= 5 && $len <= 50;
         // "LET'S EXPLORE 8": a reader box numbered by the layout is still the box label.
         $bare = trim((string) preg_replace('/^\d{1,3}\s+|\s+\d{1,3}$/u', '', trim($x, " :.")), " :.");
+        $bare = (string) preg_replace('/^a\s+(?=notes?\b)/iu', '', $bare);
+        // Reader prompts and exercise headings are frequently emitted as paragraph blocks with line metadata.
+        // Their semantic label is sufficient for exclusion; requiring a specific block type let these through.
         if (($isHead || $short) && $it['l'] === null) {
             if (preg_match(P::SECTION_SUMMARY, $bare) === 1) {
                 return ['kind' => 'mode', 'mode' => 'summary'];
@@ -1773,13 +3143,20 @@ final class TextbookStructureBuilder
             if (preg_match(P::SECTION_TERMS, $bare) === 1) {
                 return ['kind' => 'mode', 'mode' => 'terms'];
             }
-            if (preg_match(P::SECTION_SKIP, $bare) === 1) {
+            if (preg_match(P::SECTION_SKIP, $bare) === 1 || preg_match(P::SECTION_NUMBERED_EXERCISE, $bare) === 1) {
                 return ['kind' => 'mode', 'mode' => 'skip', 'exercise' => true];
             }
-            if (preg_match(P::SECTION_BOX, $bare) === 1) {
-                // "Questions and activities", "Before we move on", "Notes": the numbered items after them are exercises.
-                return ['kind' => 'mode', 'mode' => 'skip', 'exercise' => preg_match('/questions?|move\s+on|^notes?$|check/iu', $bare) === 1];
+            if (preg_match(P::SECTION_INFO_BOX, $bare) === 1) {
+                return ['kind' => 'mode', 'mode' => 'info_box', 'box' => true];
             }
+            if (preg_match(P::SECTION_BOX, $bare) === 1) {
+                $isEx = preg_match('/questions?\s+and\s+activities|intext\s+questions?|quick\s+check|check\s+your/iu', $bare) === 1;
+
+                return ['kind' => 'mode', 'mode' => $isEx ? 'skip' : 'box', 'exercise' => $isEx];
+            }
+        }
+        if ($short && (preg_match(P::SECTION_SKIP, $bare) === 1 || preg_match(P::SECTION_NUMBERED_EXERCISE, $bare) === 1)) {
+            return ['kind' => 'mode', 'mode' => 'skip', 'exercise' => true];
         }
         if ($isHead) {
             if ($this->labelKind($x, true) !== null) {
@@ -1788,7 +3165,7 @@ final class TextbookStructureBuilder
             // A fragment, a bullet, a stray letter, or an item of a numbered question list is not a topic title.
             $plain = $this->headingName($x);
             if ($plain === null
-                || preg_match('/^(?:[•·▪◦\-–—*]|(?:and|or|of|the|in|on|to|for|with|by|a|an|as|at|but|from)\b)/u', trim($x)) === 1
+                || preg_match('/^(?:[•·▪◦\-–—*]|(?:and|or|of|the|in|on|to|for|with|by|a|an|as|at|but|from)\b(?![.)]))/u', trim($x)) === 1
                 || preg_match('/^\d{1,2}[.)]\s+\p{L}.*\?$/u', P::digits(trim($x))) === 1) {
                 return null;
             }
@@ -1830,7 +3207,7 @@ final class TextbookStructureBuilder
         $name = P::cleanHeading($t);
         if (preg_match_all('/\p{L}/u', $name) < 3
             || preg_match('/^\p{Ll}{3,}\b/u', $name) === 1
-            || preg_match('/^\(?\p{L}\)\s/u', $name) === 1
+            || preg_match('/^\(?\p{L}\)\s+(?!\p{Lu})/u', $name) === 1
             || preg_match('/[\[\]{}|<>~]/u', $name) === 1
             || preg_match('/(?<![\p{L}])(\p{L})\1{2,}(?![\p{L}])/u', $name) === 1
             || preg_match('/\p{Ll}\.\s+\p{Ll}/u', $name) === 1) {
@@ -1936,6 +3313,9 @@ final class TextbookStructureBuilder
         }
         if (preg_match(P::LABEL_FIGURE, $name) === 1 || preg_match('/^(?:page|contents?|index|chapter|unit|lesson)\b/iu', $name) === 1 || preg_match('/[\^_]\{/u', $name) === 1) {
             return 'Concept name is a label or markup; item dropped';
+        }
+        if (preg_match('/^(?:if\s+\p{L}|seen\s+written\b|consider\s+the\s+following\b|discussion\s+|hint\s+|exercise\s+set\b|think\s+and\s+reflect\b)/iu', $name) === 1) {
+            return 'Concept name is a prompt, condition or structural label; item dropped';
         }
         // "7.5. Despite these differences ...", "Table 3.1. Wind speeds", "Earth’s": numbering, captions and bare possessives are not concepts.
         if (preg_match('/^\d+(?:\.\d+)*[.)]?\s/u', $name) === 1 || preg_match('/^(?:table|fig(?:ure)?\.?|chart|map|box|activity)\s*\d/iu', $name) === 1
@@ -2277,9 +3657,32 @@ final class TextbookStructureBuilder
                     }
                 }
             }
-            if ($captions < count($tables)) {
+            if ($captions < count($realTables = array_values(array_filter($tables, static function (array $rows): bool {
+                $flat = [];
+                foreach ($rows as $r) {
+                    $line = trim(implode(' ', array_filter($r, static fn ($c) => $c !== '')));
+                    if ($line !== '') {
+                        $flat[] = $line;
+                    }
+                }
+                if ($flat === []) {
+                    return false;
+                }
+                $first = $flat[0];
+                $digits = preg_match_all('/\d/', $first);
+                $letters = preg_match_all('/\p{L}/u', $first);
+                // Ignore timeline rulers, coordinate grids, unpacked prose boxes, or Fig captions misdetected as tables.
+                if (preg_match('/^(?:Fig\.?|Æ|=|64°E|N\s+Hindu|\d{3,4}(?:\s+\d{3,4}){2,})/u', $first) === 1) {
+                    return false;
+                }
+                if (P::words($first) >= 18 || ($digits > 8 && $letters <= 4)) {
+                    return false;
+                }
+
+                return count($flat) >= 2;
+            })))) {
                 $head = '';
-                foreach ($tables[0] as $r) {
+                foreach ($realTables[0] as $r) {
                     $head = implode(' | ', array_filter($r, static fn ($c) => $c !== ''));
                     if ($head !== '') {
                         break;

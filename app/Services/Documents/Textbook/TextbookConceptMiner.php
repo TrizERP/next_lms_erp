@@ -26,13 +26,16 @@ use App\Services\Documents\Textbook\TextbookPatterns as P;
  */
 final class TextbookConceptMiner
 {
-    private const STOP_EN = ['the', 'and', 'for', 'are', 'was', 'were', 'has', 'have', 'had', 'with', 'from', 'that', 'this', 'they', 'their', 'them', 'which', 'who', 'whom', 'whose', 'what', 'when', 'where', 'why', 'how', 'can', 'could', 'would', 'should', 'may', 'might', 'will', 'shall', 'not', 'but', 'also', 'such', 'than', 'then', 'into', 'onto', 'over', 'under', 'between', 'among', 'through', 'during', 'before', 'after', 'about', 'other', 'others', 'more', 'most', 'many', 'much', 'some', 'any', 'all', 'each', 'every', 'both', 'either', 'neither', 'one', 'two', 'three', 'its', 'his', 'her', 'our', 'your', 'you', 'we', 'he', 'she', 'it', 'is', 'as', 'at', 'by', 'in', 'of', 'on', 'or', 'to', 'up', 'be', 'been', 'being', 'do', 'does', 'did', 'done', 'so', 'if', 'no', 'yes', 'these', 'those', 'there', 'here', 'while', 'whereas', 'however', 'therefore', 'because', 'since', 'thus', 'hence', 'often', 'usually', 'generally', 'however', 'only', 'even', 'just', 'like', 'very', 'well', 'still', 'again', 'now', 'out', 'off', 'own', 'same', 'another', 'within', 'without', 'across', 'against', 'along', 'around', 'upon', 'per', 'via', 'whether', 'until', 'towards', 'toward', 'being', 'become', 'became', 'becomes', 'make', 'makes', 'made', 'making', 'used', 'using', 'use', 'uses', 'called', 'known', 'including', 'include', 'includes', 'various', 'several', 'different', 'certain', 'important', 'example', 'examples', 'etc', 'new', 'first', 'second', 'time', 'times', 'way', 'ways', 'part', 'parts', 'people', 'form', 'forms', 'case', 'cases', 'help', 'helps', 'need', 'needs', 'based', 'among', 'may', 'must', 'take', 'takes', 'taken', 'give', 'gives', 'given', 'come', 'comes', 'came', 'become', 'get', 'gets', 'see', 'seen', 'say', 'said', 'think', 'know', 'ago', 'year', 'years', 'million', 'millions', 'thousand', 'thousands', 'hundred', 'today', 'early', 'later', 'earlier', 'long', 'word', 'words', 'thing', 'things', 'kind', 'kinds', 'type', 'types', 'back', 'back', 'high', 'low', 'large', 'small', 'big', 'good', 'great', 'little', 'able', 'least', 'less', 'least', 'next', 'last', 'present', 'whole', 'world'];
+    private const STOP_EN = ['the', 'and', 'for', 'are', 'was', 'were', 'has', 'have', 'had', 'with', 'from', 'that', 'this', 'they', 'their', 'them', 'which', 'who', 'whom', 'whose', 'what', 'when', 'where', 'why', 'how', 'can', 'could', 'would', 'should', 'may', 'might', 'will', 'shall', 'not', 'but', 'also', 'such', 'than', 'then', 'into', 'onto', 'over', 'under', 'between', 'among', 'through', 'during', 'before', 'after', 'about', 'other', 'others', 'more', 'most', 'many', 'much', 'some', 'any', 'all', 'each', 'every', 'both', 'either', 'neither', 'one', 'two', 'three', 'its', 'his', 'her', 'our', 'your', 'you', 'we', 'he', 'she', 'it', 'is', 'as', 'at', 'by', 'in', 'of', 'on', 'or', 'to', 'up', 'be', 'been', 'being', 'do', 'does', 'did', 'done', 'so', 'if', 'no', 'yes', 'these', 'those', 'there', 'here', 'while', 'whereas', 'however', 'therefore', 'because', 'since', 'thus', 'hence', 'often', 'usually', 'generally', 'only', 'even', 'just', 'like', 'very', 'well', 'still', 'again', 'now', 'out', 'off', 'own', 'same', 'another', 'within', 'without', 'across', 'against', 'along', 'around', 'upon', 'per', 'via', 'whether', 'until', 'towards', 'toward', 'become', 'became', 'becomes', 'make', 'makes', 'made', 'making', 'used', 'using', 'use', 'uses', 'called', 'known', 'including', 'include', 'includes', 'various', 'several', 'different', 'certain', 'important', 'example', 'examples', 'etc', 'new', 'first', 'second', 'time', 'times', 'way', 'ways', 'part', 'parts', 'people', 'form', 'forms', 'case', 'cases', 'help', 'helps', 'need', 'needs', 'based', 'must', 'take', 'takes', 'taken', 'give', 'gives', 'given', 'come', 'comes', 'came', 'get', 'gets', 'see', 'seen', 'say', 'said', 'think', 'know', 'ago', 'year', 'years', 'century', 'centuries', 'decade', 'decades', 'onwards', 'period', 'era', 'million', 'millions', 'thousand', 'thousands', 'hundred', 'today', 'early', 'later', 'earlier', 'present-day', 'long', 'word', 'words', 'thing', 'things', 'kind', 'kinds', 'type', 'types', 'back', 'high', 'low', 'large', 'small', 'big', 'good', 'great', 'little', 'able', 'least', 'less', 'next', 'last', 'present', 'whole', 'world'];
+    /** Bare unseeded words or generic directional/narrative phrases that do not name a distinct concept on their own. */
+    private const NOISE_SINGLE = ['state', 'states', 'force', 'forces', 'power', 'powers', 'ruler', 'rulers', 'kingdom', 'kingdoms', 'empire', 'empires', 'king', 'kings', 'queen', 'queens', 'leader', 'leaders', 'group', 'groups', 'community', 'communities', 'area', 'areas', 'region', 'regions', 'place', 'places', 'centre', 'centres', 'center', 'centers', 'role', 'shift', 'shifts', 'change', 'changes', 'growth', 'factor', 'factors', 'aspect', 'aspects', 'control', 'rule', 'effort', 'efforts', 'attempt', 'attempts', 'attack', 'attacks', 'battle', 'battles', 'war', 'wars', 'conflict', 'conflicts', 'resistance', 'struggle', 'victory', 'defeat', 'history', 'society', 'tradition', 'traditions', 'practice', 'practices', 'process', 'system', 'period', 'india', 'indian', 'turkish', 'turkic', 'mughal', 'mughals', 'french', 'english', 'dutch', 'portuguese', 'italian', 'persian', 'european', 'europeans', 'hindu', 'muslim', 'islamic', 'guru', 'gurus', 'saint', 'saints', 'temple', 'temples', 'merchant', 'merchants', 'trader', 'traders', 'peasant', 'peasants', 'army', 'armies', 'pradesh', 'religious', 'spiritual', 'political', 'cultural', 'economic', 'social', 'administrative', 'commercial', 'strategic'];
+    private const NOISE_PHRASE = '/^(?:(?:northern|southern|eastern|western|central|coastal)\s+(?:india|europe|asia|areas?|regions?|cities|ports?)|present[- ]day\s+.+|stiff\s+resistance|heavy\s+tax|local\s+(?:people|groups|rulers|populations|languages|traders)|merchant\s+groups|major\s+(?:developments?|powers?|changes?|centres?)|growing\s+\w+|armed\s+forces|military\s+forces|(?:turkish|turkic|mughal|british|european|foreign)\s+(?:forces|empire|state|authority|rule|control|ambitions?|invasions?)|sultanate\s+rule)$/iu';
     private const STOP_HI = ['का', 'की', 'के', 'में', 'से', 'है', 'हैं', 'और', 'यह', 'वह', 'को', 'पर', 'था', 'थी', 'थे', 'एक', 'भी', 'तो', 'जो', 'कि', 'हम', 'आप', 'वे', 'कर', 'करना', 'करके', 'होता', 'होती', 'होते', 'जाता', 'जाती', 'जाते', 'लिए', 'साथ', 'बाद', 'पहले', 'अपने', 'उनके', 'इस', 'उस', 'ये', 'वो', 'कुछ', 'सभी', 'या', 'नहीं', 'तथा', 'द्वारा', 'लिये', 'वाले', 'वाली', 'अन्य', 'किया', 'किसी', 'जब', 'तक', 'ही', 'बहुत', 'हो', 'गया', 'गई', 'गए', 'रहा', 'रही', 'रहे', 'सकता', 'सकती', 'सकते'];
     private const STOP_GU = ['છે', 'અને', 'આ', 'તે', 'ના', 'ની', 'નું', 'માં', 'થી', 'થયો', 'થયા', 'થઈ', 'એક', 'પણ', 'તો', 'જે', 'કે', 'અમે', 'તમે', 'તેઓ', 'કરવા', 'કરે', 'કર્યું', 'હતા', 'હતી', 'હતું', 'માટે', 'સાથે', 'પછી', 'પહેલા', 'પોતાના', 'તેમના', 'કોઈ', 'બધા', 'અથવા', 'નથી', 'તેને', 'તેનો', 'તેની', 'ને', 'ના', 'છૅ', 'હોય', 'શકે', 'થાય', 'કરી', 'કરીને', 'જેમ', 'ત્યારે', 'જ્યારે', 'વધુ', 'ખૂબ'];
 
     private const CAUSE_EN = '/\b(?:because|therefore|hence|thus|as a result|consequently|leads? to|led to|results? in|resulted in|due to|so that|in order to|in turn|which means|this is why|owing to|caused|causes)\b/iu';
     private const CAUSE_INDIC = '/(?:इसलिए|क्योंकि|परिणामस्वरूप|फलस्वरूप|कारण|इसके कारण|જેથી|તેથી|કારણ કે|પરિણામે|પરિણામ સ્વરૂપ)/u';
-    private const DEFINE_EN = '/\b(?:means?|refers? to|is known as|are known as|is called|are called|is defined|consists? of|is the|are the|is a|is an|are a|can be defined|is described|is considered|is understood)\b/iu';
+    private const DEFINE_EN = '/\b(?:means?|refers? to|is known as|are known as|is called|are called|is defined|consists? of|is the|are the|is a|is an|are a|can be defined|is described|is considered|is understood|was a|was an|was the|were a|functioned as|served as|represented|established|founded|adopted|introduced|emerged as)\b/iu';
     private const DEFINE_INDIC = '/(?:कहलाता|कहलाती|कहलाते|कहते हैं|का अर्थ|से तात्पर्य|कहेवाય|કહેવાય|કહે છે|એટલે|અર્થ)/u';
     private const PRINCIPLE_EN = '/\b(?:always|generally|tends? to|depends? on|must|in general|as a rule|whenever|the more|the less|increases?|decreases?|rises?|falls?|determines?|affects?|influences?)\b/iu';
     private const INSTRUCTION = '/^(?:read|write|discuss|think|find|collect|list|prepare|draw|observe|identify|compare|explain|describe|state|name|match|fill|tick|complete|answer|choose|imagine|suppose|look|try|do|let us|let\'s|pick|search|visit|talk|ask|share|make|use|create|design|analy[sz]e|reflect|can you|do you|have you|why do|how do|what do|which of|उत्तर|लिखिए|बताइए|चर्चा|सोचिए|ચર્ચા|લખો|વિચારો)\b/iu';
@@ -91,8 +94,8 @@ final class TextbookConceptMiner
                     continue;
                 }
                 // A plain narrative sentence supports a concept only for a term the chapter itself marks as important
-                // (heading, glossary) or a multi word term that recurs; a bare common word needs an explaining sentence.
-                if ($q['bonus'] <= 0.0 && !$info['seed'] && !(count($info['tokens']) > 1 && $info['sf'] >= 3)) {
+                // (heading, glossary) or a recurring multi-word term (2+ words in >=2 sentences); a bare common word needs an explaining sentence.
+                if ($q['bonus'] <= 0.0 && !$info['seed'] && !(count($info['tokens']) > 1 && $info['sf'] >= 2)) {
                     continue;
                 }
                 $score = $q['score'] + 0.5 * $info['weight'] + ($this->inHeadPosition($tok[$i], $info['tokens']) ? 0.08 : 0.0);
@@ -277,22 +280,41 @@ final class TextbookConceptMiner
             if (preg_match('/^[\p{N}\s]+$/u', $key) === 1) {
                 continue;
             }
+            if (!$isSeed && (($len === 1 && (in_array($key, self::NOISE_SINGLE, true) || preg_match('/(?:ous|ive|ical|ial)$/u', $key) === 1)) || preg_match(self::NOISE_PHRASE, $key) === 1)) {
+                continue;
+            }
             $w = log(1 + $count) * (1 + 0.6 * ($len - 1)) * (1 + 0.8 * min(1.0, $cap / max(1, $count))) * ($isSeed ? 2.2 : 1.0);
             if (isset($generic[$key])) {
                 $w *= max(0.25, 1.0 - $generic[$key]);
             }
             $cands[$key] = ['tokens' => $parts, 'display' => $isSeed ? $seed[$key] : $display[$key], 'weight' => $w, 'seed' => $isSeed, 'sf' => $count, 'occ' => $occ[$key]];
         }
-        // A single word that is only ever part of a longer recurring term is not a term of its own.
+        // A shorter term that is mostly covered by longer recurring terms of this chapter is subsumed by them.
         foreach ($cands as $key => $c) {
-            if (count($c['tokens']) !== 1 || $c['seed']) {
+            if ($c['seed']) {
                 continue;
             }
+            $len1 = count($c['tokens']);
+            if ($len1 > 2) {
+                continue;
+            }
+            $covered = [];
+            $prefixSubsumed = false;
             foreach ($cands as $k2 => $c2) {
-                if (count($c2['tokens']) > 1 && in_array($key, $c2['tokens'], true) && $c2['sf'] >= 0.6 * $c['sf']) {
-                    unset($cands[$key]);
-                    break;
+                if (count($c2['tokens']) <= $len1) {
+                    continue;
                 }
+                if (array_diff($c['tokens'], $c2['tokens']) === []) {
+                    foreach ($c2['occ'] as $sid) {
+                        $covered[$sid] = true;
+                    }
+                    if ($c2['sf'] >= 0.6 * $c['sf'] || str_starts_with($k2, $key . ' ')) {
+                        $prefixSubsumed = true;
+                    }
+                }
+            }
+            if ($prefixSubsumed || count($covered) >= 0.7 * $c['sf']) {
+                unset($cands[$key]);
             }
         }
         $max = 0.0;

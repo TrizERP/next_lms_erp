@@ -49,6 +49,12 @@ final class TextbookStructureService
         }
         // Reading again an already reviewed or stored textbook: remember what it had so its edits and stored counts carry over.
         $from = is_array($rec->textbook_summary) ? ($rec->textbook_summary['rebuild_from'] ?? null) : null;
+        $fromSummary = is_array($from['summary'] ?? null) ? $from['summary'] : null;
+        $preservedTarget = is_array($rec->textbook_summary['target'] ?? null)
+            ? $rec->textbook_summary['target']
+            : (is_array($fromSummary['target'] ?? null)
+                ? $fromSummary['target']
+                : (is_array($from['target'] ?? null) ? $from['target'] : null));
         $old = ['proposal' => null, 'edits' => []];
         if (is_array($from) && $rec->structure_storage_path) {
             try {
@@ -59,7 +65,15 @@ final class TextbookStructureService
         }
         try {
             $rec->forceFill(['textbook_status' => 'structuring', 'textbook_stage' => 'extracting_topics'])->save();
-            $proposal = $this->builder->build($engine, ['title' => (string) $doc->title, 'on_phase' => function (string $phase) use ($rec): void {
+            $singleChapterId = (int) ($rec->single_chapter_id ?? 0);
+            $singleChapterName = $singleChapterId > 0
+                ? (string) DB::table('chapter_master')->where('id', $singleChapterId)->where('sub_institute_id', $doc->sub_institute_id)->value('chapter_name')
+                : '';
+            $proposal = $this->builder->build($engine, [
+                'title' => (string) $doc->title,
+                'single_chapter_id' => $singleChapterId ?: null,
+                'single_chapter_name' => $singleChapterName,
+                'on_phase' => function (string $phase) use ($rec): void {
                 $stage = ['chapters' => 'extracting_topics', 'topics' => 'extracting_topics', 'concepts' => 'extracting_concepts'][$phase] ?? null;
                 if ($stage !== null) {
                     $rec->forceFill(['textbook_stage' => $stage])->save();
@@ -72,19 +86,34 @@ final class TextbookStructureService
             $path = sprintf('documents/extractions/%d/%d/v%d/%s/textbook-structure.json', $doc->sub_institute_id, $doc->id, $rec->version_number, $rec->job_uuid);
             $stored = $storage->putPrivate($path, $json);
             $summary = $this->summaryOfProposal($proposal);
+            if ($rec->parent_document_id === null) {
+                $targetMeta = is_array($preservedTarget) ? array_filter($preservedTarget, static fn ($v) => $v !== null && $v !== '') : [];
+                if (empty($targetMeta['standard_id']) || empty($targetMeta['subject_id'])) {
+                    $fromStored = $this->inferTargetFromStoredChapters($doc, $singleChapterId > 0 ? $singleChapterId : null);
+                    $inferred = $this->inferTargetFromDocument($doc, $proposal);
+                    $targetMeta = array_filter($targetMeta + $fromStored + $inferred, static fn ($v) => $v !== null && $v !== '');
+                }
+                if ($targetMeta !== []) {
+                    $summary['target'] = $targetMeta;
+                }
+            }
+            $prev = is_array($from) ? (array) ($from['summary'] ?? []) : [];
+            $hadStored = is_array($from) && (
+                in_array((string) ($from['status'] ?? ''), ['partially_stored', 'changes_pending', 'stored'], true)
+                || ((int) ($prev['stored_topics'] ?? 0) + (int) ($prev['stored_concepts'] ?? 0) + (int) ($prev['stored'] ?? 0)) > 0
+            );
             $rec->forceFill([
                 'structure_storage_path' => $stored['storage_path'],
                 'structure_sha256' => $stored['checksum_sha256'],
                 'review_storage_path' => null,
                 'review_sha256' => null,
-                'textbook_status' => 'awaiting_review',
+                'textbook_status' => $hadStored ? 'partially_stored' : 'awaiting_review',
                 'textbook_stage' => null,
                 'textbook_stored_at' => is_array($from) ? ($from['stored_at'] ?? null) : null,
             ]);
             if (is_array($from) && is_array($old['proposal'])) {
                 [$carried, $report] = $this->carryEdits($old['proposal'], $old['edits'], $proposal);
                 // What the database holds is unchanged until the reviewer approves again; the stored counts stay visible meanwhile.
-                $prev = (array) ($from['summary'] ?? []);
                 foreach (['stored', 'stored_topics', 'stored_concepts', 'approved_topics', 'approved_concepts'] as $k) {
                     if (isset($prev[$k])) {
                         $summary[$k] = $prev[$k];
@@ -93,8 +122,15 @@ final class TextbookStructureService
                 $summary['rebuild'] = $report + ['at' => now()->toIso8601String(), 'previous_status' => $from['status'] ?? null];
                 $rec->forceFill(['textbook_summary' => $summary])->save();
                 $this->writeEdits($doc, $rec, $storage, $carried);
+                // Reconcile status & chapter-wise counts against live database records immediately (read-only on course tables).
+                $rev = $this->review($doc, $storage);
+                $this->refreshSummary($rec->fresh(), $rev['totals'], $rev['textbook_status']);
             } else {
                 $rec->forceFill(['textbook_summary' => $summary])->save();
+                if ($this->actualStoredByChapter($doc) !== []) {
+                    $rev = $this->review($doc, $storage);
+                    $this->refreshSummary($rec->fresh(), $rev['totals'], $rev['textbook_status']);
+                }
             }
         } catch (Throwable $e) {
             report($e);
@@ -344,34 +380,338 @@ final class TextbookStructureService
     // ------------------------------------------------------------------ context
 
     /**
-     * The textbook's extraction row, the curriculum it belongs to and the target inherited from it.
+     * The textbook's extraction row, the optional curriculum it belongs to and the resolved target.
      *
-     * @return array{rec:DocumentPdfExtraction,parent:DocumentMaster,target:array<string,mixed>,parent_rec:DocumentPdfExtraction}
+     * @return array{rec:DocumentPdfExtraction,parent:?DocumentMaster,target:array<string,mixed>,parent_rec:?DocumentPdfExtraction}
      */
     public function context(DocumentMaster $textbook): array
     {
         $rec = DocumentPdfExtraction::where('document_id', $textbook->id)->where('pipeline', 'textbook')->orderByDesc('id')->first()
             ?? throw new TextbookStoreException('This document is not a textbook extraction.', [], 404);
-        $parent = DocumentMaster::where('id', (int) $rec->parent_document_id)->where('sub_institute_id', $textbook->sub_institute_id)->first()
-            ?? throw new TextbookStoreException('The curriculum this textbook belongs to could not be found.', [], 404);
-        $parentRec = DocumentPdfExtraction::where('document_id', $parent->id)->where('pipeline', 'curriculum')->orderByDesc('id')->first();
-        $t = is_array($parentRec?->curriculum_summary) ? ($parentRec->curriculum_summary['target'] ?? null) : null;
-        if (!$parentRec || $parentRec->curriculum_status !== 'stored' || !is_array($t) || empty($t['standard_id']) || empty($t['subject_id']) || empty($t['syear'])) {
-            throw new TextbookStoreException('The curriculum has not been stored yet, so its chapters cannot be matched.');
+        if ((int) ($rec->parent_document_id ?? 0) > 0) {
+            $parent = DocumentMaster::where('id', (int) $rec->parent_document_id)->where('sub_institute_id', $textbook->sub_institute_id)->first()
+                ?? throw new TextbookStoreException('The curriculum this textbook belongs to could not be found.', [], 404);
+            $parentRec = DocumentPdfExtraction::where('document_id', $parent->id)->where('pipeline', 'curriculum')->orderByDesc('id')->first();
+            $t = is_array($parentRec?->curriculum_summary) ? ($parentRec->curriculum_summary['target'] ?? null) : null;
+            if (!$parentRec || $parentRec->curriculum_status !== 'stored' || !is_array($t) || empty($t['standard_id']) || empty($t['subject_id']) || empty($t['syear'])) {
+                throw new TextbookStoreException('The curriculum has not been stored yet, so its chapters cannot be matched.');
+            }
+            $target = [
+                'standard_id' => (int) $t['standard_id'], 'standard_name' => $t['standard_name'] ?? null,
+                'subject_id' => (int) $t['subject_id'], 'subject_name' => $t['subject_name'] ?? null,
+                'syear' => (int) $t['syear'], 'curriculum_id' => isset($t['curriculum_id']) ? (int) $t['curriculum_id'] : null,
+            ];
+
+            return ['rec' => $rec, 'parent' => $parent, 'target' => $target, 'parent_rec' => $parentRec];
         }
+
+        $tenant = (int) $textbook->sub_institute_id;
+        $t = is_array($rec->textbook_summary) && is_array($rec->textbook_summary['target'] ?? null)
+            ? $rec->textbook_summary['target']
+            : [];
+        $standardId = !empty($t['standard_id']) ? (int) $t['standard_id'] : null;
+        $subjectId = !empty($t['subject_id']) ? (int) $t['subject_id'] : null;
+        $syear = !empty($t['syear']) ? (int) $t['syear'] : $this->defaultSyear($tenant, $textbook->academic_year, $standardId, $subjectId);
+
+        $standardName = $t['standard_name'] ?? null;
+        if ($standardId !== null && ($standardName === null || $standardName === '')) {
+            $standardName = DB::table('standard')->where('sub_institute_id', $tenant)->where('id', $standardId)->value('name');
+        }
+        $subjectName = $t['subject_name'] ?? null;
+        if ($subjectId !== null && ($subjectName === null || $subjectName === '')) {
+            $subRow = DB::table('sub_std_map as m')->join('subject as s', 's.id', '=', 'm.subject_id')
+                ->where('m.standard_id', $standardId)->where('s.id', $subjectId)->first(['s.subject_name', 'm.display_name']);
+            $subjectName = $subRow ? trim((string) ($subRow->display_name ?: $subRow->subject_name)) : DB::table('subject')->where('id', $subjectId)->value('subject_name');
+        }
+
         $target = [
-            'standard_id' => (int) $t['standard_id'], 'standard_name' => $t['standard_name'] ?? null,
-            'subject_id' => (int) $t['subject_id'], 'subject_name' => $t['subject_name'] ?? null,
-            'syear' => (int) $t['syear'], 'curriculum_id' => isset($t['curriculum_id']) ? (int) $t['curriculum_id'] : null,
+            'standard_id' => $standardId,
+            'standard_name' => $standardName !== null ? trim((string) $standardName) : null,
+            'subject_id' => $subjectId,
+            'subject_name' => $subjectName !== null ? trim((string) $subjectName) : null,
+            'syear' => $syear,
+            'curriculum_id' => null,
         ];
 
-        return ['rec' => $rec, 'parent' => $parent, 'target' => $target, 'parent_rec' => $parentRec];
+        return ['rec' => $rec, 'parent' => null, 'target' => $target, 'parent_rec' => null];
+    }
+
+    /** @return list<array<string,mixed>>|array<string,mixed> */
+    public function targetCandidates(int $tenant, ?int $standardId = null, ?int $subjectId = null): array
+    {
+        $standards = DB::table('standard')
+            ->where('sub_institute_id', $tenant)
+            ->orderBy('sort_order')->orderBy('id')
+            ->get(['id', 'name'])
+            ->map(fn ($r) => ['id' => (int) $r->id, 'name' => trim((string) $r->name)])
+            ->all();
+
+        $subjects = [];
+        if ($standardId !== null && $standardId > 0) {
+            $subjects = DB::table('sub_std_map as m')
+                ->join('subject as s', 's.id', '=', 'm.subject_id')
+                ->where('m.standard_id', $standardId)
+                ->where('m.status', 1)->whereNull('m.deleted_at')
+                ->where('s.sub_institute_id', $tenant)
+                ->select('s.id', 's.subject_name', 'm.display_name')
+                ->distinct()->orderBy('s.subject_name')->get()
+                ->map(fn ($r) => ['id' => (int) $r->id, 'name' => trim((string) ($r->display_name ?: $r->subject_name))])
+                ->all();
+        }
+
+        $chapters = [];
+        if ($standardId !== null && $standardId > 0 && $subjectId !== null && $subjectId > 0) {
+            $cq = DB::table('chapter_master')
+                ->where('sub_institute_id', $tenant)
+                ->where('standard_id', $standardId)
+                ->where('subject_id', $subjectId);
+            if (TextbookChapterOrigin::supported()) {
+                $cq->where(fn ($w) => $w->whereNull('source_type')->orWhere('source_type', '!=', TextbookChapterOrigin::TYPE));
+            }
+            $chapters = $cq->orderBy('sort_order')->orderBy('id')
+                ->get(['id', 'chapter_name'])
+                ->map(fn ($r) => ['id' => (int) $r->id, 'name' => trim((string) $r->chapter_name)])
+                ->all();
+        }
+
+        $curriculums = [];
+        if (app(\App\Services\Documents\Extraction\PdfEngine\CurriculumPdfPipelineService::class)->hasPipelineColumns()) {
+            $rows = DocumentPdfExtraction::where('sub_institute_id', $tenant)
+                ->where('pipeline', 'curriculum')->where('curriculum_status', 'stored')
+                ->orderByDesc('id')->get(['document_id', 'curriculum_summary'])->unique('document_id');
+            if ($rows->isNotEmpty()) {
+                $docs = DocumentMaster::whereIn('id', $rows->pluck('document_id'))->whereNull('deleted_at')->get(['id', 'title'])->keyBy('id');
+                foreach ($rows as $row) {
+                    $doc = $docs[$row->document_id] ?? null;
+                    $t = is_array($row->curriculum_summary) ? ($row->curriculum_summary['target'] ?? []) : [];
+                    if (!$doc || empty($t['standard_id']) || empty($t['subject_id'])) {
+                        continue;
+                    }
+                    $curriculums[] = [
+                        'id' => (int) $doc->id,
+                        'title' => (string) $doc->title,
+                        'standard_id' => (int) $t['standard_id'],
+                        'standard_name' => $t['standard_name'] ?? null,
+                        'subject_id' => (int) $t['subject_id'],
+                        'subject_name' => $t['subject_name'] ?? null,
+                        'syear' => isset($t['syear']) ? (int) $t['syear'] : null,
+                    ];
+                }
+            }
+        }
+
+        return [
+            'standards' => $standards,
+            'subjects' => $subjects,
+            'chapters' => $chapters,
+            'syear' => $this->defaultSyear($tenant, null, $standardId, $subjectId),
+            'curriculums' => $curriculums,
+        ];
+    }
+
+    /** Updates standard, subject and year on a standalone textbook and returns the refreshed review. */
+    public function updateTarget(DocumentMaster $textbook, DocumentStorageService $storage, array $input, ?int $userId): array
+    {
+        $ctx = $this->context($textbook);
+        $rec = $ctx['rec'];
+        if ((int) ($rec->parent_document_id ?? 0) > 0) {
+            throw new TextbookStoreException('This textbook inherits standard, subject and year from its curriculum.', [], 409);
+        }
+        $tenant = (int) $textbook->sub_institute_id;
+        $standardId = !empty($input['standard_id']) ? (int) $input['standard_id'] : null;
+        $subjectId = !empty($input['subject_id']) ? (int) $input['subject_id'] : null;
+        $syear = !empty($input['syear']) ? (int) $input['syear'] : $this->defaultSyear($tenant, $textbook->academic_year, $standardId, $subjectId);
+
+        $standard = $standardId !== null
+            ? DB::table('standard')->where('sub_institute_id', $tenant)->where('id', $standardId)->first(['id', 'name'])
+            : null;
+        if ($standardId !== null && !$standard) {
+            throw new TextbookStoreException('The chosen standard does not belong to this school.', ['target' => ['Select a valid standard.']], 422);
+        }
+        $subject = null;
+        if ($subjectId !== null) {
+            if ($standard === null) {
+                throw new TextbookStoreException('Choose a standard before selecting a subject.', ['target' => ['Select a standard first.']], 422);
+            }
+            $subject = DB::table('sub_std_map as m')
+                ->join('subject as s', 's.id', '=', 'm.subject_id')
+                ->where('m.standard_id', $standard->id)
+                ->where('m.status', 1)->whereNull('m.deleted_at')
+                ->where('s.sub_institute_id', $tenant)->where('s.id', $subjectId)
+                ->first(['s.id', 's.subject_name', 'm.display_name']);
+            if (!$subject) {
+                throw new TextbookStoreException('The chosen subject is not mapped to this standard.', ['target' => ['Select a valid subject for this standard.']], 422);
+            }
+        }
+
+        $summary = is_array($rec->textbook_summary) ? $rec->textbook_summary : [];
+        $summary['target'] = [
+            'standard_id' => $standard ? (int) $standard->id : null,
+            'standard_name' => $standard ? trim((string) $standard->name) : null,
+            'subject_id' => $subject ? (int) $subject->id : null,
+            'subject_name' => $subject ? trim((string) ($subject->display_name ?: $subject->subject_name)) : null,
+            'syear' => $syear,
+        ];
+        $rec->forceFill(['textbook_summary' => $summary])->save();
+        DocumentAuditService::log($textbook, 'textbook_target_updated', $userId, $summary['target']);
+
+        return $this->review($textbook, $storage);
+    }
+
+    private function defaultSyear(int $tenant, ?string $docYear, ?int $standardId = null, ?int $subjectId = null): ?int
+    {
+        if (is_string($docYear) && preg_match('/\b(20\d{2})\b/', $docYear, $m) === 1) {
+            return (int) $m[1];
+        }
+        if ($standardId !== null && $subjectId !== null && Schema::hasTable('chapter_master') && Schema::hasColumn('chapter_master', 'syear')) {
+            $cy = DB::table('chapter_master')
+                ->where('sub_institute_id', $tenant)
+                ->where('standard_id', $standardId)
+                ->where('subject_id', $subjectId)
+                ->max('syear');
+            if ($cy !== null && (int) $cy > 0) {
+                return (int) $cy;
+            }
+        }
+        foreach (['academic_year' => 'syear', 'chapter_master' => 'syear', 'school_setup' => 'syear'] as $table => $col) {
+            if (Schema::hasTable($table) && Schema::hasColumn($table, $col)) {
+                $q = DB::table($table);
+                if (Schema::hasColumn($table, 'sub_institute_id')) {
+                    $q->where('sub_institute_id', $tenant);
+                }
+                $y = $q->max($col);
+                if ($y !== null && (int) $y > 0) {
+                    return (int) $y;
+                }
+            }
+        }
+
+        return (int) date('Y');
+    }
+
+    /** Best-effort unambiguous hint match for standalone textbooks uploaded without target fields. */
+    private function inferTargetFromDocument(DocumentMaster $doc, array $proposal): array
+    {
+        $tenant = (int) $doc->sub_institute_id;
+        $text = trim(($doc->title ?? '') . ' ' . ($doc->original_file_name ?? '') . ' ' . ($proposal['document']['title'] ?? '') . ' ' . ($doc->subject ?? ''));
+        $syear = $this->defaultSyear($tenant, $doc->academic_year);
+
+        $stdId = null;
+        $stdName = null;
+        if (preg_match('/\b(?:class|std|standard|grade)\s*[-–:]?\s*(\d{1,2})\b/i', $text, $m) === 1) {
+            $num = (int) $m[1];
+            $matches = [];
+            foreach (DB::table('standard')->where('sub_institute_id', $tenant)->get(['id', 'name']) as $s) {
+                if (preg_match('/\b' . $num . '\b/', (string) $s->name) === 1) {
+                    $matches[] = $s;
+                }
+            }
+            if (count($matches) === 1) {
+                $stdId = (int) $matches[0]->id;
+                $stdName = trim((string) $matches[0]->name);
+            }
+        }
+
+        $subId = null;
+        $subName = null;
+        if ($stdId !== null) {
+            $lowerText = mb_strtolower($text);
+            $matchedSubs = [];
+            $rows = DB::table('sub_std_map as m')->join('subject as s', 's.id', '=', 'm.subject_id')
+                ->where('m.standard_id', $stdId)->where('m.status', 1)->whereNull('m.deleted_at')
+                ->where('s.sub_institute_id', $tenant)
+                ->get(['s.id', 's.subject_name', 'm.display_name']);
+            foreach ($rows as $r) {
+                $candidates = array_filter([mb_strtolower(trim((string) $r->subject_name)), mb_strtolower(trim((string) $r->display_name))]);
+                foreach ($candidates as $name) {
+                    if ($name !== '' && mb_strlen($name) >= 4 && str_contains($lowerText, $name)) {
+                        $matchedSubs[(int) $r->id] = $r;
+                        break;
+                    }
+                }
+            }
+            if (count($matchedSubs) === 1) {
+                $sub = reset($matchedSubs);
+                $subId = (int) $sub->id;
+                $subName = trim((string) ($sub->display_name ?: $sub->subject_name));
+            }
+        }
+
+        return array_filter([
+            'standard_id' => $stdId,
+            'standard_name' => $stdName,
+            'subject_id' => $subId,
+            'subject_name' => $subName,
+            'syear' => $syear,
+        ], static fn ($v) => $v !== null);
+    }
+
+    /** Recovers standard, subject and year from an already-linked single chapter or stored textbook topics. */
+    private function inferTargetFromStoredChapters(DocumentMaster $doc, ?int $singleChapterId = null): array
+    {
+        if (!Schema::hasTable('chapter_master')) {
+            return [];
+        }
+        $chapterIds = $singleChapterId !== null && $singleChapterId > 0 ? [$singleChapterId] : [];
+        foreach ($this->actualStoredByChapter($doc) as $ch) {
+            if (!empty($ch['chapter_id'])) {
+                $chapterIds[] = (int) $ch['chapter_id'];
+            }
+        }
+        $chapterIds = array_values(array_unique(array_filter($chapterIds, static fn ($id) => $id > 0)));
+        if ($chapterIds === []) {
+            return [];
+        }
+        $chRow = DB::table('chapter_master')
+            ->where('sub_institute_id', (int) $doc->sub_institute_id)
+            ->whereIn('id', $chapterIds)
+            ->whereNotNull('standard_id')
+            ->whereNotNull('subject_id')
+            ->orderByDesc('id')
+            ->first(['standard_id', 'subject_id', 'syear']);
+        if (!$chRow) {
+            return [];
+        }
+        $stdId = (int) $chRow->standard_id;
+        $subId = (int) $chRow->subject_id;
+        $stdName = (string) (DB::table('standard')->where('sub_institute_id', (int) $doc->sub_institute_id)->where('id', $stdId)->value('name') ?? '');
+        $subRow = DB::table('sub_std_map as m')
+            ->join('subject as s', 's.id', '=', 'm.subject_id')
+            ->where('m.standard_id', $stdId)->where('m.status', 1)->whereNull('m.deleted_at')
+            ->where('s.sub_institute_id', (int) $doc->sub_institute_id)->where('s.id', $subId)
+            ->first(['s.subject_name', 'm.display_name']);
+        $subName = $subRow ? trim((string) ($subRow->display_name ?: $subRow->subject_name)) : '';
+
+        return array_filter([
+            'standard_id' => $stdId > 0 ? $stdId : null,
+            'standard_name' => $stdName !== '' ? trim($stdName) : null,
+            'subject_id' => $subId > 0 ? $subId : null,
+            'subject_name' => $subName !== '' ? $subName : null,
+            'syear' => !empty($chRow->syear) ? (int) $chRow->syear : null,
+        ], static fn ($v) => $v !== null);
+    }
+
+    /** @param array<string,mixed> $target */
+    private function assertTargetReady(array $target): void
+    {
+        if (empty($target['standard_id']) || empty($target['subject_id']) || empty($target['syear'])) {
+            throw new TextbookStoreException(
+                'Choose the standard, subject and academic year before storing this textbook.',
+                ['target' => ['Select a standard, subject and academic year before storing.']],
+                422
+            );
+        }
     }
 
     /** @return list<array{id:int,name:string,sort_order:?int,has_topics:bool}> */
-    public function chapterOptions(DocumentMaster $textbook, array $target, DocumentPdfExtraction $parentRec): array
+    public function chapterOptions(DocumentMaster $textbook, array $target, ?DocumentPdfExtraction $parentRec = null): array
     {
-        $ids = array_values(array_filter(array_map(fn ($i) => (int) ($i['chapter_id'] ?? 0), (array) ($parentRec->curriculum_summary['chapter_ids'] ?? []))));
+        if (empty($target['standard_id']) || empty($target['subject_id'])) {
+            return [];
+        }
+        $ids = $parentRec !== null
+            ? array_values(array_filter(array_map(fn ($i) => (int) ($i['chapter_id'] ?? 0), (array) ($parentRec->curriculum_summary['chapter_ids'] ?? []))))
+            : [];
         $q = DB::table('chapter_master')->where('sub_institute_id', $textbook->sub_institute_id)
             ->where('standard_id', $target['standard_id'])->where('subject_id', $target['subject_id']);
         if (TextbookChapterOrigin::supported()) {
@@ -398,6 +738,21 @@ final class TextbookStructureService
             'sort_order' => $r->sort_order !== null ? (int) $r->sort_order : null, 'has_topics' => isset($withTopics[$r->id]),
             'vocab' => trim($vocab[(int) $r->id] ?? ''), 'outcome_count' => $count[(int) $r->id] ?? 0,
         ])->all();
+    }
+
+    /** Curriculum chapter choices for the upload dialog; identity and scope are derived from the stored curriculum. */
+    public function curriculumChapterOptions(DocumentMaster $curriculum): array
+    {
+        $rec = DocumentPdfExtraction::where('document_id', $curriculum->id)->where('pipeline', 'curriculum')->orderByDesc('id')->first();
+        if (!$rec || $rec->curriculum_status !== 'stored' || !is_array($rec->curriculum_summary['target'] ?? null)) {
+            return [];
+        }
+        $target = $rec->curriculum_summary['target'];
+        return array_map(static fn ($row) => ['id' => $row['id'], 'name' => $row['name']], $this->chapterOptions(
+            $curriculum,
+            ['standard_id' => (int) $target['standard_id'], 'subject_id' => (int) $target['subject_id'], 'curriculum_id' => isset($target['curriculum_id']) ? (int) $target['curriculum_id'] : null],
+            $rec
+        ));
     }
 
     // ------------------------------------------------------------------ proposal and edits
@@ -690,6 +1045,49 @@ final class TextbookStructureService
         return ['chapters' => $chapters];
     }
 
+    /** @param list<array<string,mixed>> $chapters */
+    private function assertSingleChapterScope(DocumentPdfExtraction $rec, array $chapters): void
+    {
+        $selected = (int) ($rec->single_chapter_id ?? 0);
+        if ($selected <= 0 || (int) ($rec->parent_document_id ?? 0) === 0) {
+            // Standalone single-chapter uploads pre-select the uploaded chapter while allowing manual chapter reassignment if needed.
+            return;
+        }
+        foreach ($chapters as $chapter) {
+            if (!empty($chapter['skip'])) continue;
+            if ((int) ($chapter['mapping']['chapter_id'] ?? 0) !== $selected) {
+                throw new TextbookStoreException('This PDF is restricted to its selected curriculum chapter.', [(string) $chapter['key'] => ['The mapped chapter must remain the one selected at upload.']], 422);
+            }
+        }
+    }
+
+    /** @param list<array<string,mixed>> $chapters */
+    private function assertConceptIntelligence(array $chapters): void
+    {
+        $expected = array_keys(TextbookConceptIntelligence::SECTIONS);
+        foreach ($chapters as $chapter) {
+            foreach ((array) ($chapter['topics'] ?? []) as $topic) {
+                foreach (array_merge((array) ($topic['concepts'] ?? []), ...array_map(static fn ($sub) => (array) ($sub['concepts'] ?? []), (array) ($topic['subtopics'] ?? []))) as $concept) {
+                    $sections = (array) ($concept['intelligence']['sections'] ?? []);
+                    if (array_keys($sections) !== $expected) {
+                        throw new TextbookStoreException('Concept Intelligence is incomplete.', [(string) ($chapter['key'] ?? '') => ['Every concept must contain all 18 sections before approval.']], 422);
+                    }
+                    foreach ($sections as $key => $section) {
+                        if ((int) ($section['count'] ?? -1) !== count((array) ($section['items'] ?? []))
+                            || ((int) ($section['count'] ?? 0) === 0 && trim((string) ($section['reason'] ?? '')) === '')) {
+                            throw new TextbookStoreException('Concept Intelligence validation failed.', [(string) ($concept['key'] ?? '') => ['Section "' . $key . '" has empty or invalid content.']], 422);
+                        }
+                        foreach ((array) ($section['items'] ?? []) as $item) {
+                            if (!is_array($item) || count(array_filter($item, static fn ($value) => is_string($value) ? trim($value) !== '' : $value !== null && $value !== [])) === 0) {
+                                throw new TextbookStoreException('Concept Intelligence validation failed.', [(string) ($concept['key'] ?? '') => ['Section "' . $key . '" contains empty content.']], 422);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /** @return array<string,mixed> TextbookReview */
     public function review(DocumentMaster $textbook, DocumentStorageService $storage, ?array $editsOverride = null): array
     {
@@ -697,6 +1095,10 @@ final class TextbookStructureService
         $proposal = $this->loadProposal($rec, $storage);
         $edits = $editsOverride ?? $this->loadEdits($rec, $storage);
         $options = $this->chapterOptions($textbook, $target, $parentRec);
+        if ((int) ($rec->single_chapter_id ?? 0) > 0 && (int) ($rec->parent_document_id ?? 0) > 0) {
+            // A curriculum-bound single-chapter upload is scoped to its selected curriculum chapter.
+            $options = array_values(array_filter($options, fn ($option) => (int) $option['id'] === (int) $rec->single_chapter_id));
+        }
         $own = TextbookChapterOrigin::forDocument((int) $textbook->sub_institute_id, (int) $textbook->id);
         $existing = $this->existingIndex(array_merge(array_column($options, 'id'), array_column($own, 'id')));
         $stored = $this->storedCounts($rec);
@@ -710,11 +1112,19 @@ final class TextbookStructureService
             ? self::uiStage($rec, (string) $textbook->processing_status)
             : self::uiStageFromStatus($computedStatus);
 
+        $standalone = $parent === null;
+        $candidates = $standalone
+            ? $this->targetCandidates((int) $textbook->sub_institute_id, $target['standard_id'])
+            : ['standards' => [], 'subjects' => []];
+
         return [
             'textbook' => ['id' => (int) $textbook->id, 'title' => (string) $textbook->title, 'total_pages' => (int) ($proposal['document']['page_count'] ?? $rec->total_pages ?? 0)],
+            'standalone' => $standalone,
             'target' => [
                 'curriculum_id' => $target['curriculum_id'], 'standard_id' => $target['standard_id'], 'standard_name' => $target['standard_name'],
                 'subject_id' => $target['subject_id'], 'subject_name' => $target['subject_name'], 'syear' => $target['syear'],
+                'standard_candidates' => $candidates['standards'],
+                'subject_candidates' => $candidates['subjects'],
             ],
             // Concept Intelligence preview per concept (18 sections with status), computed offline from the saved text.
             'chapters' => $a['chapters'],
@@ -736,6 +1146,13 @@ final class TextbookStructureService
             throw new TextbookStoreException('This textbook is not ready for review yet.', [], 409);
         }
         $clean = $this->sanitizeEdits($input);
+        if ((int) ($rec->single_chapter_id ?? 0) > 0 && (int) ($rec->parent_document_id ?? 0) > 0) {
+            foreach ((array) ($clean['chapters'] ?? []) as $edit) {
+                if (array_key_exists('chapter_id', $edit) && (int) $edit['chapter_id'] !== (int) $rec->single_chapter_id) {
+                    throw new TextbookStoreException('A single-chapter PDF cannot be remapped to another chapter.', [(string) ($edit['key'] ?? '') => ['The upload is locked to its selected curriculum chapter.']], 422);
+                }
+            }
+        }
         $edits = $this->mergeEdits($this->loadEdits($rec, $storage), $clean);
         $this->writeEdits($textbook, $rec, $storage, $edits);
         $review = $this->review($textbook, $storage, $edits);
@@ -759,6 +1176,9 @@ final class TextbookStructureService
         $rec = $ctx['rec'];
         $tenant = (int) $textbook->sub_institute_id;
         $own = TextbookChapterOrigin::forDocument($tenant, (int) $textbook->id)[$chapterKey] ?? null;
+        if ((int) ($rec->single_chapter_id ?? 0) > 0) {
+            throw new TextbookStoreException('This chapter PDF is already mapped to its selected curriculum chapter.', [], 409);
+        }
         if ($own === null) {
             throw new TextbookStoreException('This chapter has not been stored under its own textbook chapter, so there is nothing to move. Choose the curriculum chapter in the review instead.', [], 409);
         }
@@ -900,6 +1320,7 @@ final class TextbookStructureService
         if (!in_array($rec->status, ['completed', 'needs_review'], true) || !in_array($rec->textbook_status, ['awaiting_review', 'partially_stored', 'changes_pending', 'store_failed', 'stored'], true)) {
             throw new TextbookStoreException('The textbook is not ready to preview approval yet.', [], 409);
         }
+        $this->assertTargetReady($ctx['target']);
         $chapters = $this->review($textbook, $storage)['chapters'];
         if ($approveAllValidated) {
             $chapters = $this->approveValidated($chapters, $chapterKeys);
@@ -907,6 +1328,8 @@ final class TextbookStructureService
         $targetChapters = $chapterKeys === null
             ? $chapters
             : array_values(array_filter($chapters, fn ($chapter) => in_array($chapter['key'], $chapterKeys, true)));
+        $this->assertSingleChapterScope($rec, $targetChapters);
+        $this->assertConceptIntelligence($targetChapters);
         $errors = $this->validate($targetChapters);
         if ($errors !== []) {
             throw new TextbookStoreException('The review has problems that must be fixed before storing.', $errors);
@@ -923,6 +1346,7 @@ final class TextbookStructureService
         if (!in_array($rec->status, ['completed', 'needs_review'], true) || !in_array($rec->textbook_status, ['awaiting_review', 'partially_stored', 'changes_pending', 'store_failed', 'stored'], true)) {
             throw new TextbookStoreException('The textbook is not ready to be approved yet.', [], 409);
         }
+        $this->assertTargetReady($ctx['target']);
         $review = $this->review($textbook, $storage);
         $chapters = $review['chapters'];
         if ($approveAllValidated) {
@@ -931,6 +1355,8 @@ final class TextbookStructureService
         $targetChapters = $chapterKeys === null
             ? $chapters
             : array_values(array_filter($chapters, fn ($c) => in_array($c['key'], $chapterKeys, true)));
+        $this->assertSingleChapterScope($rec, $targetChapters);
+        $this->assertConceptIntelligence($targetChapters);
         // Chapter-level approval: a chapter that is not being approved (still unmapped, say) must not block the others.
         $errors = $this->validate($targetChapters);
         if ($errors !== []) {
@@ -1001,9 +1427,13 @@ final class TextbookStructureService
         ));
         $mergedSuggestions = array_merge($mergedSuggestions, (array) ($result['outcome_suggestions'] ?? []));
 
+        $targetMeta = ($rec->parent_document_id === null && is_array($rec->textbook_summary['target'] ?? null))
+            ? ['target' => $rec->textbook_summary['target']]
+            : [];
+
         // Recompute review & counts directly from actual DB rows so summary and textbook_status always match reality.
         $rec->forceFill([
-            'textbook_summary' => array_merge($this->summaryOfProposal($proposal), [
+            'textbook_summary' => array_merge($this->summaryOfProposal($proposal), $targetMeta, [
                 'stored' => [
                     'chapters' => $stored,
                     'created' => $result['created'],
@@ -1019,7 +1449,7 @@ final class TextbookStructureService
         $afterReview = $this->review($textbook, $storage);
         $afterTotals = $afterReview['totals'];
         $finalStatus = $afterReview['textbook_status'];
-        $summary = array_merge($this->summaryOfProposal($proposal), [
+        $summary = array_merge($this->summaryOfProposal($proposal), $targetMeta, [
             'db_topics' => $afterTotals['db_topics'],
             'db_concepts' => $afterTotals['db_concepts'],
             'chapters_matched' => $afterTotals['chapters_matched'],
@@ -1069,8 +1499,8 @@ final class TextbookStructureService
     }
 
     /**
-     * Approve every included, validated item, but a concept only under a topic or subtopic that is itself approved:
-     * a concept without an approved parent would fail validation, and the reviewer should not have to fix that by hand.
+     * Approve every included item with a usable name and source evidence, including items flagged for human review.
+     * This action is an explicit reviewer approval; concepts are approved only under an approved parent.
      *
      * @param list<array<string,mixed>> $chapters @return list<array<string,mixed>>
      */
@@ -1108,7 +1538,8 @@ final class TextbookStructureService
     /** @param array<string,mixed> $item */
     private function approveIfValid(array &$item, bool $parentApproved = true): void
     {
-        if ($parentApproved && $item['included'] && !$item['needs_review'] && trim((string) $item['name']) !== '' && !empty($item['evidence'])) {
+        if ($parentApproved && !empty($item['included']) && trim((string) ($item['name'] ?? '')) !== '' && !empty($item['evidence'])
+            && empty($item['needs_review'])) {
             $item['approved'] = true;
         }
     }
@@ -1508,10 +1939,33 @@ final class TextbookStructureService
     {
         $recs = DocumentPdfExtraction::where('pipeline', 'textbook')->where('parent_document_id', $curriculum->id)
             ->where('sub_institute_id', $curriculum->sub_institute_id)->orderByDesc('id')->get()->unique('document_id');
+
+        return $this->hydrateTextbookRows($recs, (int) $curriculum->sub_institute_id);
+    }
+
+    /**
+     * Standalone textbooks uploaded directly (not attached to a curriculum document), newest first.
+     *
+     * @return list<array<string,mixed>> TextbookRow
+     */
+    public function listStandalone(int $tenantId): array
+    {
+        $recs = DocumentPdfExtraction::where('pipeline', 'textbook')->whereNull('parent_document_id')
+            ->where('sub_institute_id', $tenantId)->orderByDesc('id')->get()->unique('document_id');
+
+        return $this->hydrateTextbookRows($recs, $tenantId);
+    }
+
+    /**
+     * @param \Illuminate\Support\Collection<int,DocumentPdfExtraction> $recs
+     * @return list<array<string,mixed>>
+     */
+    private function hydrateTextbookRows($recs, int $tenantId): array
+    {
         if ($recs->isEmpty()) {
             return [];
         }
-        $docs = DocumentMaster::whereIn('id', $recs->pluck('document_id'))->where('sub_institute_id', $curriculum->sub_institute_id)->get()->keyBy('id');
+        $docs = DocumentMaster::whereIn('id', $recs->pluck('document_id'))->where('sub_institute_id', $tenantId)->get()->keyBy('id');
         $rows = [];
         $reviewable = ['awaiting_review', 'partially_stored', 'changes_pending', 'store_failed', 'stored'];
         $rebuildable = ['awaiting_review', 'partially_stored', 'changes_pending', 'stored'];
@@ -1522,6 +1976,9 @@ final class TextbookStructureService
             }
             $stage = self::uiStage($rec, (string) $d->processing_status);
             $api = $rec->toApiSummary();
+            $target = is_array($rec->textbook_summary) && is_array($rec->textbook_summary['target'] ?? null)
+                ? $rec->textbook_summary['target']
+                : null;
             $rows[] = [
                 'id' => (int) $d->id, 'title' => (string) $d->title, 'file_name' => (string) $d->original_file_name, 'size' => (int) $d->size,
                 'uploaded_at' => $d->created_at?->toIso8601String(), 'stage' => $stage,
@@ -1534,6 +1991,13 @@ final class TextbookStructureService
                 'can_review' => in_array($rec->textbook_status, $reviewable, true),
                 'can_rebuild' => in_array($rec->textbook_status, $rebuildable, true) && $rec->json_storage_path !== null && $rec->structure_storage_path !== null,
                 'can_download' => true,
+                'target' => $target ? [
+                    'standard_id' => isset($target['standard_id']) ? (int) $target['standard_id'] : null,
+                    'standard_name' => $target['standard_name'] ?? null,
+                    'subject_id' => isset($target['subject_id']) ? (int) $target['subject_id'] : null,
+                    'subject_name' => $target['subject_name'] ?? null,
+                    'syear' => isset($target['syear']) ? (int) $target['syear'] : null,
+                ] : null,
                 'extraction' => $api,
                 'summary' => $rec->textbook_summary !== null || $rec->textbook_status !== null ? $this->summaryFor($rec) : null,
             ];
@@ -1558,10 +2022,12 @@ final class TextbookStructureService
         $items = is_array($rec->textbook_summary) ? ($rec->textbook_summary['stored']['items'] ?? []) : [];
         $chapterKeys = is_array($rec->textbook_summary['stored']['chapters'] ?? null) ? $rec->textbook_summary['stored']['chapters'] : [];
 
-        // Which textbooks of this curriculum each concept came from.
-        $siblings = DocumentPdfExtraction::where('pipeline', 'textbook')->where('parent_document_id', $ctx['parent']->id)
-            ->whereIn('textbook_status', ['stored', 'partially_stored', 'changes_pending'])
-            ->get(['document_id', 'textbook_summary']);
+        // Which textbooks of this curriculum each concept came from (or just this textbook if standalone).
+        $siblingsQuery = DocumentPdfExtraction::where('pipeline', 'textbook')
+            ->whereIn('textbook_status', ['stored', 'partially_stored', 'changes_pending']);
+        $siblings = $ctx['parent'] !== null
+            ? $siblingsQuery->where('parent_document_id', $ctx['parent']->id)->get(['document_id', 'textbook_summary'])
+            : $siblingsQuery->where('document_id', $textbook->id)->get(['document_id', 'textbook_summary']);
         $origin = [];
         foreach ($siblings as $s) {
             foreach ((array) ($s->textbook_summary['stored']['items'] ?? []) as $ch) {

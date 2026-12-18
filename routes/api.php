@@ -1222,9 +1222,13 @@ Route::prefix('v1')->middleware('api.session')->group(function () {
     Route::get('documents/curriculum', [\App\Http\Controllers\api\v1\DocumentController::class, 'curriculumIndex']);
     Route::get('documents/{id}/curriculum', [\App\Http\Controllers\api\v1\DocumentController::class, 'showCurriculum']);
     Route::post('documents/{id}/curriculum/approve', [\App\Http\Controllers\api\v1\DocumentController::class, 'approveCurriculum']);
+    Route::get('documents/textbooks', [\App\Http\Controllers\api\v1\TextbookController::class, 'standaloneIndex']);
+    Route::get('documents/textbook/targets', [\App\Http\Controllers\api\v1\TextbookController::class, 'targets']);
     Route::get('documents/{id}/textbooks', [\App\Http\Controllers\api\v1\TextbookController::class, 'index']);
     Route::get('documents/{id}/textbook/review', [\App\Http\Controllers\api\v1\TextbookController::class, 'review']);
     Route::put('documents/{id}/textbook/review', [\App\Http\Controllers\api\v1\TextbookController::class, 'saveReview']);
+    Route::post('documents/{id}/textbook/target', [\App\Http\Controllers\api\v1\TextbookController::class, 'updateTarget']);
+    Route::post('documents/{id}/textbook/extract', [\App\Http\Controllers\api\v1\TextbookController::class, 'extractAsTextbook']);
     Route::post('documents/{id}/textbook/approve', [\App\Http\Controllers\api\v1\TextbookController::class, 'approve']);
     Route::post('documents/{id}/textbook/map-chapter', [\App\Http\Controllers\api\v1\TextbookController::class, 'mapChapter']);
     Route::get('documents/{id}/textbook/tree', [\App\Http\Controllers\api\v1\TextbookController::class, 'tree']);

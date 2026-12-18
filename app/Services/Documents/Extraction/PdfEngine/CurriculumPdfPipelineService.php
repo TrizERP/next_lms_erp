@@ -52,7 +52,8 @@ class CurriculumPdfPipelineService
             return false;
         }
         $declared = strtolower((string) ($document->declared_type ?? ''));
-        if ($declared !== 'curriculum' && !($declared === 'textbook' && $this->isTextbookDocument($document))) {
+        $isTextbook = $this->isTextbookDocument($document);
+        if ($declared !== 'curriculum' && !$isTextbook) {
             return false;
         }
 
@@ -66,8 +67,7 @@ class CurriculumPdfPipelineService
     }
 
     /**
-     * A textbook is only read by the engine when it was uploaded under a curriculum (it has a textbook extraction
-     * row with that parent). A document merely labelled "textbook" in the category menu is left to the legacy path.
+     * A textbook is any PDF declared as a textbook or queued on the textbook pipeline (under a curriculum or standalone).
      */
     public function isTextbookDocument(DocumentMaster $document): bool
     {
@@ -75,8 +75,12 @@ class CurriculumPdfPipelineService
             return false;
         }
 
+        if (strtolower((string) ($document->declared_type ?? '')) === 'textbook') {
+            return true;
+        }
+
         return DocumentPdfExtraction::where('document_id', $document->id)
-            ->where('pipeline', 'textbook')->whereNotNull('parent_document_id')->exists();
+            ->where('pipeline', 'textbook')->exists();
     }
 
     public function isPdfDocument(DocumentMaster $document): bool
@@ -965,7 +969,16 @@ class CurriculumPdfPipelineService
             return [];
         }
 
-        return ['pipeline' => $previous->pipeline, 'parent_document_id' => $previous->parent_document_id];
+        $carried = [
+            'pipeline' => $previous->pipeline,
+            'parent_document_id' => $previous->parent_document_id,
+            'single_chapter_id' => $previous->single_chapter_id,
+        ];
+        if (is_array($previous->textbook_summary['target'] ?? null)) {
+            $carried['textbook_summary'] = ['target' => $previous->textbook_summary['target']];
+        }
+
+        return $carried;
     }
 
     private function claimOrCreateActiveRecord(

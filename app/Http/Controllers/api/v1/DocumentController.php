@@ -114,15 +114,20 @@ class DocumentController extends Controller
 
     private function storeUploadedDocument(Request $request)
     {
-        // A textbook uploaded under a curriculum is a whole book, so it has its own (larger) size limit.
-        $isTextbookUpload = $request->input('declared_type') === 'textbook' && $request->filled('parent_document_id');
+        // Textbooks (curriculum-linked or standalone) can be full books or chapter PDFs, so they use the larger limit.
+        $isTextbook = $request->input('declared_type') === 'textbook';
+        $isCurriculumTextbook = $isTextbook && $request->filled('parent_document_id');
         $validator = Validator::make($request->all(), [
-            'file' => 'required|file|max:' . ($isTextbookUpload
+            'file' => 'required|file|max:' . ($isTextbook
                 ? config('idms.max_textbook_upload_size_kb', 204800)
                 : config('idms.max_upload_size_kb', 51200)),
             'visibility' => 'nullable|in:private,department,organization',
             'declared_type' => 'nullable|in:question_paper,curriculum,general,textbook',
             'parent_document_id' => 'nullable|integer|min:1',
+            'single_chapter_id' => 'nullable|integer|min:1',
+            'standard_id' => 'nullable|integer|min:1',
+            'subject_id' => 'nullable|integer|min:1',
+            'syear' => 'nullable|integer|min:2000|max:2100',
         ]);
 
         if ($validator->fails()) {
@@ -154,15 +159,22 @@ class DocumentController extends Controller
             }
         }
 
-        // A textbook is filed under a curriculum that is already stored; its standard, subject, year and curriculum
-        // come from that curriculum, never from the client.
+        // A textbook can be uploaded under a stored curriculum (inheriting its target) OR standalone with optional
+        // standard/subject/year metadata (resolved before storage in the textbook review screen).
         $parentCurriculum = null;
-        if ($isTextbookUpload) {
+        $standaloneTarget = null;
+        if ($isCurriculumTextbook) {
             $checked = $this->checkTextbookUpload($request, $ctx, $file);
             if ($checked instanceof \Illuminate\Http\JsonResponse) {
                 return $checked;
             }
             $parentCurriculum = $checked;
+        } elseif ($isTextbook) {
+            $checked = $this->checkStandaloneTextbookUpload($request, $ctx, $file);
+            if ($checked instanceof \Illuminate\Http\JsonResponse) {
+                return $checked;
+            }
+            $standaloneTarget = $checked;
         }
 
         // Store file in DigitalOcean Spaces
@@ -198,11 +210,18 @@ class DocumentController extends Controller
             }
 
             $pdfService = app(CurriculumPdfPipelineService::class);
-            if ($parentCurriculum !== null) {
-                $extraction = $pdfService->ensureQueuedRecord($document, (int) $ctx['user']->id, 'explicit', [
+            if ($isTextbook) {
+                $extra = [
                     'pipeline' => 'textbook',
-                    'parent_document_id' => (int) $parentCurriculum->id,
-                ]);
+                    'parent_document_id' => $parentCurriculum !== null ? (int) $parentCurriculum->id : null,
+                    'single_chapter_id' => $request->filled('single_chapter_id')
+                        ? (int) $request->input('single_chapter_id')
+                        : null,
+                ];
+                if ($standaloneTarget !== null) {
+                    $extra['textbook_summary'] = ['target' => $standaloneTarget];
+                }
+                $extraction = $pdfService->ensureQueuedRecord($document, (int) $ctx['user']->id, 'explicit', $extra);
             } else {
                 $extraction = $pdfService->shouldUsePdfEngine($document)
                     ? $pdfService->ensureQueuedRecord($document, (int) $ctx['user']->id, 'explicit')
@@ -275,6 +294,18 @@ class DocumentController extends Controller
             return $refuse('Store the curriculum chapters first. A textbook is matched to the stored chapters.');
         }
 
+        if ($request->filled('single_chapter_id')) {
+            $chapterId = (int) $request->input('single_chapter_id');
+            $chapterIds = array_values(array_filter(array_map(static fn ($item) => (int) ($item['chapter_id'] ?? 0), (array) ($parentRec->curriculum_summary['chapter_ids'] ?? []))));
+            $valid = in_array($chapterId, $chapterIds, true)
+                && DB::table('chapter_master')->where('id', $chapterId)->where('sub_institute_id', $ctx['sub_institute_id'])
+                    ->where('standard_id', (int) ($parentRec->curriculum_summary['target']['standard_id'] ?? 0))
+                    ->where('subject_id', (int) ($parentRec->curriculum_summary['target']['subject_id'] ?? 0))->exists();
+            if (!$valid) {
+                return $refuse('Choose a chapter stored under this curriculum before uploading its chapter PDF.');
+            }
+        }
+
         $name = (string) $file->getClientOriginalName();
         $isPdf = strtolower(pathinfo($name, PATHINFO_EXTENSION)) === 'pdf' && in_array((string) $file->getMimeType(), ['application/pdf', 'application/x-pdf'], true);
         if (!$isPdf) {
@@ -297,6 +328,92 @@ class DocumentController extends Controller
         }
 
         return $parent;
+    }
+
+    /**
+     * Checks a standalone textbook upload (no curriculum document required yet) and normalizes any supplied target.
+     *
+     * @return array<string,mixed>|\Illuminate\Http\JsonResponse|null
+     */
+    private function checkStandaloneTextbookUpload(Request $request, array $ctx, $file)
+    {
+        $refuse = fn (string $message, int $status = 422, array $data = []) => response()->json(
+            ['status' => 0, 'message' => $message] + ($data ? ['data' => $data, 'duplicate' => $status === 409] : []),
+            $status
+        );
+        $pdfService = app(CurriculumPdfPipelineService::class);
+        if (!$pdfService->hasPipelineColumns()) {
+            return $refuse('Textbook extraction is not available yet: the database update for it has not been applied.', 503);
+        }
+
+        $name = (string) $file->getClientOriginalName();
+        $isPdf = strtolower(pathinfo($name, PATHINFO_EXTENSION)) === 'pdf'
+            && in_array((string) $file->getMimeType(), ['application/pdf', 'application/x-pdf'], true);
+        if (!$isPdf) {
+            return $refuse('A textbook must be a PDF file.');
+        }
+
+        $sha = hash_file('sha256', $file->getRealPath());
+        $isCurriculumFile = DocumentMaster::where('sub_institute_id', $ctx['sub_institute_id'])->curriculumOnly()
+            ->where('checksum_sha256', $sha)->exists();
+        if ($isCurriculumFile) {
+            return $refuse('This file is a curriculum PDF, not a textbook. Choose the textbook PDF.');
+        }
+
+        $same = DB::table('document_pdf_extractions as e')
+            ->join('document_master as d', 'd.id', '=', 'e.document_id')
+            ->where('e.pipeline', 'textbook')->whereNull('e.parent_document_id')
+            ->where('d.sub_institute_id', $ctx['sub_institute_id'])
+            ->where('d.checksum_sha256', $sha)->whereNull('d.deleted_at')->orderBy('d.id')->first(['d.id', 'd.title']);
+        if ($same) {
+            return $refuse('This textbook is already in your library as "' . $same->title . '".', 409, ['duplicate_of' => (int) $same->id]);
+        }
+
+        $tenant = (int) $ctx['sub_institute_id'];
+        $target = [];
+        if ($request->filled('standard_id')) {
+            $std = DB::table('standard')->where('sub_institute_id', $tenant)->where('id', (int) $request->input('standard_id'))->first(['id', 'name']);
+            if (!$std) {
+                return $refuse('The chosen standard does not belong to this school.');
+            }
+            $target['standard_id'] = (int) $std->id;
+            $target['standard_name'] = trim((string) $std->name);
+        }
+        if ($request->filled('subject_id')) {
+            if (empty($target['standard_id'])) {
+                return $refuse('Choose a standard before selecting a subject.');
+            }
+            $sub = DB::table('sub_std_map as m')
+                ->join('subject as s', 's.id', '=', 'm.subject_id')
+                ->where('m.standard_id', (int) $target['standard_id'])
+                ->where('m.status', 1)->whereNull('m.deleted_at')
+                ->where('s.sub_institute_id', $tenant)->where('s.id', (int) $request->input('subject_id'))
+                ->first(['s.id', 's.subject_name', 'm.display_name']);
+            if (!$sub) {
+                return $refuse('The chosen subject is not mapped to this standard.');
+            }
+            $target['subject_id'] = (int) $sub->id;
+            $target['subject_name'] = trim((string) ($sub->display_name ?: $sub->subject_name));
+        }
+        if ($request->filled('single_chapter_id')) {
+            if (empty($target['standard_id']) || empty($target['subject_id'])) {
+                return $refuse('Choose a standard and subject before selecting an existing chapter.');
+            }
+            $chapterExists = DB::table('chapter_master')
+                ->where('id', (int) $request->input('single_chapter_id'))
+                ->where('sub_institute_id', $tenant)
+                ->where('standard_id', (int) $target['standard_id'])
+                ->where('subject_id', (int) $target['subject_id'])
+                ->exists();
+            if (!$chapterExists) {
+                return $refuse('The chosen chapter does not belong to this standard and subject.');
+            }
+        }
+        if ($request->filled('syear')) {
+            $target['syear'] = (int) $request->input('syear');
+        }
+
+        return $target !== [] ? $target : null;
     }
 
     /**
@@ -365,16 +482,23 @@ class DocumentController extends Controller
                 $document->recomputeViewPrincipals();
             }
 
-            if ($request->input('declared_type') === 'curriculum' && $pdfService->shouldUsePdfEngine($document) && !$pdfService->isAlreadyCompleted($document)) {
-                $hasActive = $pdfService->hasExtractionsTable() && DocumentPdfExtraction::where('document_id', $document->id)
-                    ->where('version_number', max(1, (int) ($document->current_version ?: 1)))
-                    ->where('active_lock', 1)
-                    ->exists();
-                if (!$hasActive) {
-                    $document->processing_status = 'pending';
-                    $document->processing_error = null;
-                    $pdfService->ensureQueuedRecord($document, (int) $ctx['user']->id, 'manual_override');
-                    $shouldQueueCurriculumExtraction = true;
+            if (in_array($request->input('declared_type'), ['curriculum', 'textbook'], true) && $pdfService->shouldUsePdfEngine($document)) {
+                $alreadyDoneTextbook = $request->input('declared_type') === 'textbook'
+                    && DocumentPdfExtraction::where('document_id', $document->id)->where('pipeline', 'textbook')->exists();
+                if (!$alreadyDoneTextbook && ($request->input('declared_type') === 'textbook' || !$pdfService->isAlreadyCompleted($document))) {
+                    $hasActive = $pdfService->hasExtractionsTable() && DocumentPdfExtraction::where('document_id', $document->id)
+                        ->where('version_number', max(1, (int) ($document->current_version ?: 1)))
+                        ->where('active_lock', 1)
+                        ->exists();
+                    if (!$hasActive) {
+                        $document->processing_status = 'pending';
+                        $document->processing_error = null;
+                        $extra = $request->input('declared_type') === 'textbook'
+                            ? ['pipeline' => 'textbook', 'parent_document_id' => null]
+                            : [];
+                        $pdfService->ensureQueuedRecord($document, (int) $ctx['user']->id, 'manual_override', $extra);
+                        $shouldQueueCurriculumExtraction = true;
+                    }
                 }
             }
 
@@ -557,8 +681,18 @@ class DocumentController extends Controller
             $document->save();
 
             $pdfService = app(CurriculumPdfPipelineService::class);
+            $prevExtraction = \App\Models\Documents\DocumentPdfExtraction::where('document_id', $document->id)->orderByDesc('id')->first();
+            $versionExtra = [];
+            if ($pdfService->isTextbookDocument($document)) {
+                $versionExtra['pipeline'] = 'textbook';
+                $versionExtra['parent_document_id'] = $prevExtraction?->parent_document_id;
+                $versionExtra['single_chapter_id'] = $prevExtraction?->single_chapter_id;
+                if (is_array($prevExtraction?->textbook_summary['target'] ?? null)) {
+                    $versionExtra['textbook_summary'] = ['target' => $prevExtraction->textbook_summary['target']];
+                }
+            }
             $extraction = $pdfService->shouldUsePdfEngine($document)
-                ? $pdfService->ensureQueuedRecord($document, (int) $ctx['user']->id, 'explicit')
+                ? $pdfService->ensureQueuedRecord($document, (int) $ctx['user']->id, 'explicit', $versionExtra)
                 : null;
 
             DocumentAuditService::logVersion(
@@ -998,7 +1132,7 @@ class DocumentController extends Controller
         if (!$pdfService->shouldUsePdfEngine($document)) {
             return response()->json([
                 'status' => 0,
-                'message' => 'Only curriculum PDF documents support PDF engine extraction retry.',
+                'message' => 'Only curriculum or textbook PDF documents support PDF engine extraction retry.',
             ], 422);
         }
 
