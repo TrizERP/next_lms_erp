@@ -123,20 +123,20 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
             // shows the moment a module is picked. Registered before `/configuration/{id}`
             // routes so the word is never read as an id.
             Route::get('/configuration/compatibility', [AiConfigurationController::class, 'compatibility']);
-            Route::post('/configuration/reorder', [AiConfigurationController::class, 'reorder'])->middleware('admin.only');
+            Route::post('/configuration/reorder', [AiConfigurationController::class, 'reorder']);
             Route::get('/configuration', [AiConfigurationController::class, 'index']);
-            Route::post('/configuration', [AiConfigurationController::class, 'store'])->middleware('admin.only');
+            Route::post('/configuration', [AiConfigurationController::class, 'store']);
             Route::post('/configuration/{id}/verify', [AiConfigurationController::class, 'verify'])
-                ->where('id', '[0-9]+')->middleware('admin.only');
+                ->where('id', '[0-9]+');
             Route::put('/configuration/{id}', [AiConfigurationController::class, 'update'])
-                ->where('id', '[0-9]+')->middleware('admin.only');
+                ->where('id', '[0-9]+');
             Route::delete('/configuration/{id}', [AiConfigurationController::class, 'destroy'])
-                ->where('id', '[0-9]+')->middleware('admin.only');
+                ->where('id', '[0-9]+');
 
             Route::get('/configuration-models', [AiConfigurationController::class, 'models']);
-            Route::post('/configuration-models', [AiConfigurationController::class, 'storeModel'])->middleware('admin.only');
+            Route::post('/configuration-models', [AiConfigurationController::class, 'storeModel']);
             Route::put('/configuration-models/{id}', [AiConfigurationController::class, 'updateModel'])
-                ->where('id', '[0-9]+')->middleware('admin.only');
+                ->where('id', '[0-9]+');
 
             /*
             | Template Management — module-wise AI templates, managed centrally.
@@ -581,6 +581,8 @@ Route::prefix(config('ai.route_prefix', 'api/ai'))
                         // The chapter queue: runs on the server (worker / scheduler), so it carries on with no page open.
                         Route::get('queue', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'queueState'])->defaults('module', $pipelineModule);
                         Route::post('queue/start', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'queueStart'])->defaults('module', $pipelineModule);
+                        Route::post('queue/backfill', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'queueBackfill'])->defaults('module', $pipelineModule);
+                        Route::post('queue/priority', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'queuePrioritize'])->defaults('module', $pipelineModule);
                         Route::post('queue/stop', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'queueStop'])->defaults('module', $pipelineModule);
                         Route::post('queue/approve', [\App\Http\Controllers\AI\ModuleAgentPipelineController::class, 'queueApprove'])->defaults('module', $pipelineModule);
                     }

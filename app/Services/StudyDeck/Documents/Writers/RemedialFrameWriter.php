@@ -26,14 +26,14 @@ class RemedialFrameWriter extends DocumentWriter
 
     public const CHECK_IT_WORDS = [5, 24];
 
-    public const LOOK_FOR_WORDS = [6, 24];
+    public const LOOK_FOR_WORDS = [6, 30];
 
     public const TRY_THIS_WORDS = [8, 34];
 
     public const STUCK_WORDS = [6, 26];
 
     /** A teacher's "look for" speaks of what MAY be seen: one of these words says so. */
-    public const HEDGES = ['may', 'might', 'could', 'sometimes', 'if', 'some learners', 'often'];
+    public const HEDGES = ['may', 'might', 'could', 'sometimes', 'if', 'some learners', 'often', 'सकता', 'सकती', 'सकते', 'शायद', 'संभव', 'संभवतः', 'यदि', 'अगर', 'कभी-कभी', 'अक्सर', 'कुछ विद्यार्थी', 'कुछ छात्र', 'कुछ शिक्षार्थी'];
 
     private const SYSTEM = 'You are a patient remedial teacher preparing a reteaching class for learners who found a textbook chapter hard. '
         . 'You reply with a single JSON object and nothing else. You never add facts that are not in the chapter text, '
@@ -199,7 +199,7 @@ class RemedialFrameWriter extends DocumentWriter
     public static function hedged(string $text): bool
     {
         foreach (self::HEDGES as $h) {
-            if (preg_match('/\b' . preg_quote($h, '/') . '\b/i', $text)) {
+            if (preg_match('/(?<![\p{L}\p{N}\p{M}])' . preg_quote($h, '/') . '(?![\p{L}\p{N}\p{M}])/iu', $text)) {
                 return true;
             }
         }

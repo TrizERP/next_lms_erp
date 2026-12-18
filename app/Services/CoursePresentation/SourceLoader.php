@@ -31,12 +31,15 @@ class SourceLoader
      *
      * @return array<int,string>
      */
-    public function conceptNames(int $chapterId): array
+    public function conceptNames(int $chapterId, ?int $tenantId = null): array
     {
         $out = [];
-        foreach (DB::table('lms_concept')->where('chapter_id', $chapterId)
-            ->where(fn ($q) => $q->whereNull('concept_show_hide')->orWhere('concept_show_hide', '<>', 0))
-            ->orderBy('id')->get(['id', 'name']) as $row) {
+        $q = DB::table('lms_concept')->where('chapter_id', $chapterId)
+            ->where(fn ($q) => $q->whereNull('concept_show_hide')->orWhere('concept_show_hide', '<>', 0));
+        if ($tenantId !== null) {
+            $q->where(fn ($w) => $w->where('sub_institute_id', $tenantId)->orWhereNull('sub_institute_id'));
+        }
+        foreach ($q->orderBy('id')->get(['id', 'name']) as $row) {
             $out[(int) $row->id] = (string) $row->name;
         }
 
@@ -83,12 +86,17 @@ class SourceLoader
             ->map(fn ($r) => (array) $r)->all();
 
         // The concept records and topics the deck generator reads (visible ones, in its order).
-        $concepts = DB::table('lms_concept')->where('chapter_id', $chapterId)
-            ->where(fn ($q) => $q->whereNull('concept_show_hide')->orWhere('concept_show_hide', '<>', 0))
-            ->orderBy('id')->get(['id', 'name', 'description', 'definition', 'topic_id'])->map(fn ($r) => (array) $r)->all();
-        $topics = DB::table('topic_master')->where('chapter_id', $chapterId)
-            ->where(fn ($q) => $q->whereNull('topic_show_hide')->orWhere('topic_show_hide', '<>', 0))
-            ->orderBy('topic_sort_order')->orderBy('id')->get(['id', 'name', 'description'])->map(fn ($r) => (array) $r)->all();
+        $tenantId = !empty($chapter['sub_institute_id']) ? (int) $chapter['sub_institute_id'] : null;
+        $conceptsQ = DB::table('lms_concept')->where('chapter_id', $chapterId)
+            ->where(fn ($q) => $q->whereNull('concept_show_hide')->orWhere('concept_show_hide', '<>', 0));
+        $topicsQ = DB::table('topic_master')->where('chapter_id', $chapterId)
+            ->where(fn ($q) => $q->whereNull('topic_show_hide')->orWhere('topic_show_hide', '<>', 0));
+        if ($tenantId !== null) {
+            $conceptsQ->where(fn ($w) => $w->where('sub_institute_id', $tenantId)->orWhereNull('sub_institute_id'));
+            $topicsQ->where(fn ($w) => $w->where('sub_institute_id', $tenantId)->orWhereNull('sub_institute_id'));
+        }
+        $concepts = $conceptsQ->orderBy('id')->get(['id', 'name', 'description', 'definition', 'topic_id'])->map(fn ($r) => (array) $r)->all();
+        $topics = $topicsQ->orderBy('topic_sort_order')->orderBy('id')->get(['id', 'name', 'description'])->map(fn ($r) => (array) $r)->all();
 
         $projectionRows = (int) DB::table('lms_concept_intelligence_index')->where('chapter_id', $chapterId)->count();
 

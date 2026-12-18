@@ -897,7 +897,7 @@ Rules
 - "teacher_steps": EXACTLY 3 steps in order, each {"minutes": whole minutes, "text": "what the teacher does or says, at most {$step} words"}. The minutes add up to about the planned minutes.
 - "student_steps": EXACTLY 3 steps written to the student ("You ..."), in order, at most {$step} words each.
 - "expected_outcomes": 1 or 2 things the teacher should see or hear when it goes well, at most {$out} words each, consistent with the chapter text.
-- "misconception": the one misconception to surface on purpose, ONLY from the listed misconceptions of the concepts it covers: {"wrong_idea": "at most {$misW} words", "correction": "at most {$corW} words"}; null if none are listed.
+- "misconception": REQUIRED whenever ANY covered concept has a listed misconception in `concepts[].misconceptions` — pick one listed misconception and paraphrase it briefly in the chapter's language: {"wrong_idea": "at most {$misW} words", "correction": "at most {$corW} words"}. Use null ONLY when no covered concept has any listed misconception.
 - "assessment": EXACTLY 2 criteria a teacher can observe, each {"criterion": "at most {$crit} words", "evidence": "what a student says or does that shows it, at most {$evid} words"}.
 - "reflection": EXACTLY 1 prompt for the students to answer at the end, at most {$refl} words.
 - "bloom" is one of remember, understand, apply, analyze, evaluate, create: the thinking level the activity asks of students. Across the whole set use at least three different levels, so vary them. "dok" is 1 to 4.

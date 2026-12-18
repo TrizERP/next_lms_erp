@@ -200,7 +200,8 @@ Rules
 - Realistic and school-appropriate. No emoji. No violence.
 - The learner is a student in a small team with a real-world mission. Give the story ONE central question to investigate ("investigation": a concrete, answerable question that the chapter's ideas help settle, for example why two things that look alike behave differently), which every act moves forward: what the team finds in one act is what they work from in the next.
 - 1 to 4 recurring characters, each with a short first name and a role (for example a student, a teacher, a family member). They have goals and opinions, and sometimes disagree.
-- "act_hooks" says, for EVERY act key ({$keys}), in one sentence how the same story continues in that act and why the chapter's ideas for that topic are needed there.{$methodRule}
+- "act_hooks" says, for EVERY act key ({$keys}), in one sentence how the same story continues in that act and why the chapter's ideas for that topic are needed there.
+- LANGUAGE: write title, setting, premise, investigation, character names and roles, and act_hooks in the language and script of the CHAPTER TEXT below (for a Hindi chapter, write in Hindi Devanagari script). Only JSON keys stay in English.{$methodRule}
 
 Reply with this JSON and nothing else:
 {
@@ -264,7 +265,8 @@ Rules
 - Facts and figures come ONLY from the chapter text: write no number, count, measurement or quantity in "covers", "asks" or "intent" that the chapter text does not contain (say "a measurement of mass", not "25 kg"). No invented experimental results.
 - PICTURES: for every scene and ending where a picture helps (the place, the apparatus, the thing being observed, the evidence, a comparison), give "image_queries": one or two search phrases of 2 to 5 words naming a concrete thing that can be photographed (for example "bicycle tyre tread", "measuring cylinder", "weather station"). No verbs, no ideas, no numbers. Use the chapter's own vocabulary. Different scenes need different things. Optionally a node may carry ONE "visual" (a diagram drawn from the chapter's own words, at most {$iHi} pictures in the act in all): {"layout":"flow|hub|compare","title":"...", "nodes":[...] / "center":"..." / "left":{"heading","items"},"right":{...}}, every label a word or phrase from the chapter text.
 - SCIENTIFIC PROCESS: when a scene is a step of how science finds something out (a character observes, investigates, gathers evidence, or reaches a conclusion), give it "process_step": observation | investigation | evidence | conclusion. The scene then shows the four-step sequence Observation, Investigation, Evidence, Conclusion with that step highlighted, so across the act the learner sees the sequence move on. Use it only where the scene really is that step, at most once for each step in an act, and do not also give that node a "visual".
-- Scene purposes: {$sceneP}. Decision purposes: {$decP}. Ending outcomes: {$out}.{$methodRule}
+- Scene purposes: {$sceneP}. Decision purposes: {$decP}. Ending outcomes: {$out}.
+- LANGUAGE: write title, premise, covers, asks, and choice intents in the language and script of the CHAPTER TEXT below (for a Hindi chapter, write in Hindi Devanagari script); keep "image_queries" as short English search phrases so photo search works; keep JSON keys and enum values in English.{$methodRule}
 
 Reply with this JSON and nothing else:
 {

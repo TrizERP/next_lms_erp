@@ -66,12 +66,14 @@ class ConceptContextBuilder
 
         $topics = DB::table('topic_master')
             ->where('chapter_id', $chapterId)
+            ->where(fn ($q) => $q->where('sub_institute_id', $tenantId)->orWhereNull('sub_institute_id'))
             ->where(fn ($q) => $q->whereNull('topic_show_hide')->orWhere('topic_show_hide', '<>', 0))
             ->orderBy('topic_sort_order')->orderBy('id')
             ->get(['id', 'name', 'description', 'estimated_minutes'])->map(fn ($r) => (array) $r)->all();
 
         $concepts = DB::table('lms_concept')
             ->where('chapter_id', $chapterId)
+            ->where(fn ($q) => $q->where('sub_institute_id', $tenantId)->orWhereNull('sub_institute_id'))
             ->where(fn ($q) => $q->whereNull('concept_show_hide')->orWhere('concept_show_hide', '<>', 0))
             ->orderBy('id')
             ->get(['id', 'name', 'description', 'definition', 'topic_id', 'estimated_mastery_minutes'])
@@ -85,6 +87,7 @@ class ConceptContextBuilder
 
         $baseline = DB::table('content_master')
             ->where('chapter_id', $chapterId)
+            ->where(fn ($q) => $q->where('sub_institute_id', $tenantId)->orWhereNull('sub_institute_id'))
             ->where('source', config('claude.source_label', 'Claude AI'))
             ->whereIn('content_category', self::BASELINE_CATEGORIES)
             ->whereNotNull('description')
@@ -97,6 +100,7 @@ class ConceptContextBuilder
             // The extraction sidecar carries the form the question-bank API reports; the deck must agree with it.
             ->leftJoin('lms_question_extraction as e', 'e.question_id', '=', 'q.id')
             ->where('q.chapter_id', $chapterId)->whereIn('q.concept_id', $ids)
+            ->where(fn ($q) => $q->where('q.sub_institute_id', $tenantId)->orWhereNull('q.sub_institute_id'))
             ->whereNull('q.deleted_at')->where('q.status', 1)
             ->get(['q.id', 'q.concept_id', 'q.question_title', 'q.points', 'q.answer', 'q.g_bloom', 'q.g_difficulty', 'q.g_dok', 'q.question_format_code', 'q.g_qtype_code', 'e.question_type_code as sidecar_code', 't.question_type'])
             ->map(fn ($r) => (array) $r)->all() : [];

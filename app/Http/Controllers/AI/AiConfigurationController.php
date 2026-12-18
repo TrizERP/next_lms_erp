@@ -10,6 +10,7 @@ use App\Domain\AI\Configuration\ProviderCatalog;
 use App\Domain\AI\Configuration\ProviderCompatibility;
 use App\Domain\AI\Configuration\ProviderModelDiscovery;
 use App\Domain\AI\Support\AiAuditLogger;
+use App\Services\Mcp\AdministratorCheck;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -23,6 +24,8 @@ use Throwable;
  * deliberately separate: one is a read-only view over every capability, this is the
  * small number of endpoints allowed to write credentials, and keeping the writes in
  * their own controller keeps the surface that can touch `ai_api_keys` easy to find.
+ * Writes use `AdministratorCheck` here rather than `admin.only`: the latter trusts
+ * `tbluser.is_admin`, which is empty for real administrators on this estate.
  *
  * A CREDENTIAL IS NEVER RETURNED
  *
@@ -49,6 +52,7 @@ class AiConfigurationController extends AiController
         private readonly ProviderCompatibility $compatibility,
         private readonly CredentialInspector $credentials,
         private readonly ProviderModelDiscovery $discovery,
+        private readonly AdministratorCheck $administrators,
     ) {
     }
 
@@ -135,6 +139,11 @@ class AiConfigurationController extends AiController
     {
         try {
             $scope = $this->scope($request);
+
+            if (! $this->administrators->isAdministrator($scope)) {
+                return $this->failure('You are not authorized to access this resource.', 403);
+            }
+
             $institute = $scope->selectedInstituteId;
 
             $data = $request->validate([
@@ -192,7 +201,13 @@ class AiConfigurationController extends AiController
     public function verify(Request $request, int $id)
     {
         try {
-            $institute = $this->scope($request)->selectedInstituteId;
+            $scope = $this->scope($request);
+
+            if (! $this->administrators->isAdministrator($scope)) {
+                return $this->failure('You are not authorized to access this resource.', 403);
+            }
+
+            $institute = $scope->selectedInstituteId;
 
             // Visible rows, not only owned ones: a school may check the shared key it is using.
             $row = DB::table('ai_api_keys')
@@ -218,10 +233,16 @@ class AiConfigurationController extends AiController
 
             $key = \App\Support\KeyVault::reveal(trim((string) ($row->api_key ?? '')));
             $verdict = $key === '' ? null : $this->discovery->verify($provider, $key, fresh: true);
+            $credential = $key === '' ? $this->credentials->inspect($provider, null) : $this->credentials->describe($verdict);
+            $credential = $this->credentials->withRuntimeState(
+                $credential,
+                $this->governor()->circuitStatus($provider, $row->id),
+                (int) $row->status,
+            );
 
             return $this->success('Credential checked.', [
                 'id' => $id,
-                'credential' => $key === '' ? $this->credentials->inspect($provider, null) : $this->credentials->describe($verdict),
+                'credential' => $credential,
             ]);
         } catch (Throwable $exception) {
             return $this->handle($exception);
@@ -261,7 +282,12 @@ class AiConfigurationController extends AiController
 
             if (! array_key_exists($cacheKey, $apiKeys)) {
                 $stored = $keyId === null ? null : \App\Support\KeyVault::reveal(DB::table('ai_api_keys')->where('id', $keyId)->value('api_key'));
-                $apiKeys[$cacheKey] = $this->credentials->inspect($row['provider'], $stored, $live);
+                $inspected = $this->credentials->inspect($row['provider'], $stored, $live);
+                $apiKeys[$cacheKey] = $this->credentials->withRuntimeState(
+                    $inspected,
+                    $keyId === null ? null : $this->governor()->circuitStatus($row['provider'], $keyId),
+                    1,
+                );
             }
 
             $rows[$i]['credential'] = $apiKeys[$cacheKey];
@@ -278,7 +304,12 @@ class AiConfigurationController extends AiController
 
                 if (! array_key_exists($legCache, $apiKeys)) {
                     $stored = $legKey === null ? null : \App\Support\KeyVault::reveal(DB::table('ai_api_keys')->where('id', $legKey)->value('api_key'));
-                    $apiKeys[$legCache] = $this->credentials->inspect($leg['provider'], $stored, $live);
+                    $inspectedLeg = $this->credentials->inspect($leg['provider'], $stored, $live);
+                    $apiKeys[$legCache] = $this->credentials->withRuntimeState(
+                        $inspectedLeg,
+                        $legKey === null ? null : $this->governor()->circuitStatus($leg['provider'], $legKey),
+                        1,
+                    );
                 }
 
                 $rows[$i]['chain'][$c]['credential'] = $apiKeys[$legCache];
@@ -293,65 +324,45 @@ class AiConfigurationController extends AiController
     {
         try {
             $scope = $this->scope($request);
+
+            if (! $this->administrators->isAdministrator($scope)) {
+                return $this->failure('You are not authorized to access this resource.', 403);
+            }
+
             $institute = $scope->selectedInstituteId;
 
             $data = $this->validated($request, $institute, requireKey: true);
 
-            // One row per (module, provider, institute). Saving the same pairing twice
-            // is an edit, not a second row — two active rows for one module would make
-            // resolution depend on insertion order, which is the coin flip this whole
-            // change exists to remove.
-            $existing = DB::table('ai_api_keys')
-                ->where('ai_module', $data['ai_module'])
-                ->where('api_type', $data['api_type'])
-                ->where('sub_institute_id', $institute)
-                ->first();
-
-            if ($existing !== null) {
-                return $this->failure(
-                    'A configuration for this module and provider already exists. Edit it instead.',
-                    409,
-                    ['id' => $existing->id]
-                );
-            }
-
-            // The provider is asked whether it accepts the key AND has access to the model BEFORE anything is written
+            // The provider is asked whether it accepts the key AND has access to the model BEFORE anything is written.
             $credential = $this->checkCredential($data['provider'], $data['api_key'], $data['model']);
 
             if ($data['model'] !== null) {
                 $this->models->ensure($data['provider'], $data['model'], $institute);
             }
 
-            $insert = [
-                'ai_module' => $data['ai_module'],
-                'api_type' => $data['api_type'],
-                'model' => $data['model'],
-                'api_key' => \App\Support\KeyVault::seal($data['api_key']),
-                'account_email' => $data['account_email'],
-                'api_limit' => $data['api_limit'],
-                'status' => $data['status'],
-                'sub_institute_id' => $institute,
-                'created_at' => now(),
-                'updated_at' => now(),
-            ];
+            // If this exact key is already stored for this (module, provider, school), update it in place
+            // rather than creating a duplicate or blocking with 409; a new distinct key is added cleanly
+            // alongside existing ones so multiple keys form a prioritised fallback chain.
+            $sameKeyRow = $this->findRowByKey($data['ai_module'], $data['api_type'], $institute, $data['api_key']);
+            if ($sameKeyRow !== null) {
+                $id = (int) $sameKeyRow->id;
+                $this->saveConfigurationRow($id, $data, $institute, isCreate: false);
+                $this->resetRuntimeState($data['provider'], $id, $data['api_key'], $institute);
+                $this->recordChange('updated', $id, $data, $scope, $request);
 
-            if ($this->resolver->supportsPriority()) {
-                // A new provider goes to the back of the module's order unless one was named.
-                $insert['priority'] = $data['priority'] ?? ((int) DB::table('ai_api_keys')
-                    ->where('ai_module', $data['ai_module'])
-                    ->where('sub_institute_id', $institute)
-                    ->where('status', 1)
-                    ->max('priority') + 1);
+                return $this->success('AI configuration updated.', [
+                    'configuration' => $this->configuration($id, $institute),
+                    'credential' => $credential,
+                    'resolved' => $this->resolvedWithCredentials($institute, false),
+                ]);
             }
 
-            $id = DB::table('ai_api_keys')->insertGetId($insert);
-
-            $this->resolver->flush($institute !== null ? (string) $institute : null);
-
+            $id = $this->saveConfigurationRow(null, $data, $institute, isCreate: true);
+            $this->resetRuntimeState($data['provider'], $id, $data['api_key'], $institute);
             $this->recordChange('created', $id, $data, $scope, $request);
 
             return $this->success('AI configuration saved.', [
-                'configuration' => $this->configuration((int) $id, $institute),
+                'configuration' => $this->configuration($id, $institute),
                 'credential' => $credential,
                 // The table the form refreshes: what each module calls, straight after the write,
                 // from the same resolver the runtime uses — not from what the form was sent.
@@ -373,6 +384,11 @@ class AiConfigurationController extends AiController
     {
         try {
             $scope = $this->scope($request);
+
+            if (! $this->administrators->isAdministrator($scope)) {
+                return $this->failure('You are not authorized to access this resource.', 403);
+            }
+
             $institute = $scope->selectedInstituteId;
 
             $row = $this->ownedRow($id, $institute);
@@ -400,28 +416,8 @@ class AiConfigurationController extends AiController
                 $this->models->ensure($data['provider'], $data['model'], $institute);
             }
 
-            $update = [
-                'ai_module' => $data['ai_module'],
-                'api_type' => $data['api_type'],
-                'model' => $data['model'],
-                'account_email' => $data['account_email'],
-                'api_limit' => $data['api_limit'],
-                'status' => $data['status'],
-                'updated_at' => now(),
-            ];
-
-            if ($data['priority'] !== null && $this->resolver->supportsPriority()) {
-                $update['priority'] = $data['priority'];
-            }
-
-            if ($data['api_key'] !== null) {
-                $update['api_key'] = \App\Support\KeyVault::seal($data['api_key']);
-            }
-
-            DB::table('ai_api_keys')->where('id', $id)->update($update);
-
-            $this->resolver->flush($institute !== null ? (string) $institute : null);
-
+            $this->saveConfigurationRow($id, $data, $institute, isCreate: false);
+            $this->resetRuntimeState($data['provider'], $id, $keyToCheck, $institute);
             $this->recordChange('updated', $id, $data, $scope, $request);
 
             return $this->success('AI configuration updated.', [
@@ -446,6 +442,11 @@ class AiConfigurationController extends AiController
     {
         try {
             $scope = $this->scope($request);
+
+            if (! $this->administrators->isAdministrator($scope)) {
+                return $this->failure('You are not authorized to access this resource.', 403);
+            }
+
             $institute = $scope->selectedInstituteId;
 
             if ($this->ownedRow($id, $institute) === null) {
@@ -494,6 +495,11 @@ class AiConfigurationController extends AiController
     {
         try {
             $scope = $this->scope($request);
+
+            if (! $this->administrators->isAdministrator($scope)) {
+                return $this->failure('You are not authorized to access this resource.', 403);
+            }
+
             $institute = $scope->selectedInstituteId;
 
             if (! Schema::hasTable('ai_models')) {
@@ -544,6 +550,11 @@ class AiConfigurationController extends AiController
     {
         try {
             $scope = $this->scope($request);
+
+            if (! $this->administrators->isAdministrator($scope)) {
+                return $this->failure('You are not authorized to access this resource.', 403);
+            }
+
             $institute = $scope->selectedInstituteId;
 
             if (! Schema::hasTable('ai_models')) {
@@ -682,10 +693,10 @@ class AiConfigurationController extends AiController
             }
         } else {
             $verdict = $this->discovery->verify($provider, $apiKey, fresh: true);
-            if (($verdict['status'] ?? null) === 'invalid') {
+            if (in_array($verdict['status'] ?? null, ['invalid', 'expired', 'exhausted'], true)) {
                 throw \Illuminate\Validation\ValidationException::withMessages([
-                    'api_key' => [sprintf(
-                        '%s rejected this API key. Check that it is a %s key and that it has not been revoked.',
+                    'api_key' => [$verdict['message'] ?? sprintf(
+                        '%s rejected this API key. Check that it is a valid %s key and has not expired or run out of quota.',
                         $this->providers->label($provider),
                         $this->providers->label($provider)
                     )],
@@ -782,6 +793,11 @@ class AiConfigurationController extends AiController
         // Cached verdict only: a list of rows must not make one provider call per row. Saving and the
         // Verify button are what put a verdict in the cache.
         $credential = $this->credentials->inspect($provider, (string) \App\Support\KeyVault::reveal((string) ($row->api_key ?? '')), live: false);
+        $credential = $this->credentials->withRuntimeState(
+            $credential,
+            $this->governor()->circuitStatus($provider, $row->id),
+            (int) $row->status,
+        );
         $isPlatform = ($row->sub_institute_id ?? null) === null;
 
         return [
@@ -846,6 +862,119 @@ class AiConfigurationController extends AiController
         }
 
         return mb_substr($key, 0, 4) . str_repeat('•', 8) . mb_substr($key, -4);
+    }
+
+    private function findRowByKey(string $aiModule, string $apiType, int|string|null $institute, string $plainKey): ?object
+    {
+        $rows = DB::table('ai_api_keys')
+            ->where('ai_module', $aiModule)
+            ->where('api_type', $apiType)
+            ->where('sub_institute_id', $institute)
+            ->orderByDesc('id')
+            ->get();
+
+        foreach ($rows as $row) {
+            $revealed = trim((string) \App\Support\KeyVault::reveal((string) ($row->api_key ?? '')));
+            if ($revealed !== '' && hash_equals($revealed, $plainKey)) {
+                return $row;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Insert or update an `ai_api_keys` row storing the exact API key directly (no `enc:v1:` wrapping)
+     * and keeping active priorities ordered cleanly without duplicates blocking Priority 1 selection.
+     */
+    private function saveConfigurationRow(?int $id, array $data, int|string|null $institute, bool $isCreate): int
+    {
+        $supportsPriority = $this->resolver->supportsPriority();
+
+        return DB::transaction(function () use ($id, $data, $institute, $isCreate, $supportsPriority): int {
+            $targetPriority = $data['priority'];
+            if ($isCreate && $supportsPriority && $targetPriority === null) {
+                $targetPriority = (int) DB::table('ai_api_keys')
+                    ->where('ai_module', $data['ai_module'])
+                    ->where('sub_institute_id', $institute)
+                    ->where('status', 1)
+                    ->max('priority') + 1;
+            }
+
+            // If this row is active at an explicit priority (e.g. 1st) that collides with another
+            // active row for the same module and school, shift existing active rows down by 1.
+            if ($supportsPriority && $targetPriority !== null && (int) $data['status'] === 1) {
+                $collision = DB::table('ai_api_keys')
+                    ->where('ai_module', $data['ai_module'])
+                    ->where('sub_institute_id', $institute)
+                    ->where('status', 1)
+                    ->where('priority', $targetPriority)
+                    ->when($id !== null, fn ($q) => $q->where('id', '!=', $id))
+                    ->exists();
+
+                if ($collision) {
+                    DB::table('ai_api_keys')
+                        ->where('ai_module', $data['ai_module'])
+                        ->where('sub_institute_id', $institute)
+                        ->where('status', 1)
+                        ->where('priority', '>=', $targetPriority)
+                        ->when($id !== null, fn ($q) => $q->where('id', '!=', $id))
+                        ->increment('priority', 1, ['updated_at' => now()]);
+                }
+            }
+
+            $fields = [
+                'ai_module' => $data['ai_module'],
+                'api_type' => $data['api_type'],
+                'model' => $data['model'],
+                'account_email' => $data['account_email'],
+                'api_limit' => $data['api_limit'],
+                'status' => $data['status'],
+                'updated_at' => now(),
+            ];
+
+            if ($supportsPriority && $targetPriority !== null) {
+                $fields['priority'] = $targetPriority;
+            }
+
+            if ($data['api_key'] !== null) {
+                $fields['api_key'] = $data['api_key'];
+            }
+
+            if ($isCreate) {
+                $fields['sub_institute_id'] = $institute;
+                $fields['created_at'] = now();
+
+                return (int) DB::table('ai_api_keys')->insertGetId($fields);
+            }
+
+            DB::table('ai_api_keys')->where('id', $id)->update($fields);
+
+            return (int) $id;
+        });
+    }
+
+    /** Flush resolver cache, discovery verdict cache, and any open AI Governor circuit for the saved key. */
+    private function resetRuntimeState(string $provider, int $id, ?string $apiKey, int|string|null $institute): void
+    {
+        $this->resolver->flush($institute !== null ? (string) $institute : null);
+
+        if ($apiKey !== null && $apiKey !== '') {
+            $this->discovery->forget($provider, $apiKey);
+        }
+
+        try {
+            $this->governor()
+                ->store()
+                ->forget('ai-gov:circuit:' . $provider . '#' . $id);
+        } catch (Throwable) {
+            // Cache trouble must not fail saving the configuration.
+        }
+    }
+
+    private function governor(): \App\Domain\AI\Governor\ProviderGovernor
+    {
+        return app(\App\Domain\AI\Governor\ProviderGovernor::class);
     }
 
     private function recordChange(string $verb, int|string $id, array $data, $scope, Request $request): void

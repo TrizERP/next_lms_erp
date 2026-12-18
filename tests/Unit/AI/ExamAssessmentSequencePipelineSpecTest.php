@@ -93,6 +93,51 @@ class ExamAssessmentSequencePipelineSpecTest extends TestCase
         $this->assertSame(0, $pick['quota']['hard']);
     }
 
+    public function test_homework_assignment_project_and_worksheet_get_distinct_ten_question_sets(): void
+    {
+        $config = require dirname(__DIR__, 3) . DIRECTORY_SEPARATOR . 'config' . DIRECTORY_SEPARATOR . 'exam_paper_types.php';
+        $types = $config['types'];
+        foreach (['homework', 'assignment', 'project', 'worksheet'] as $requiredType) {
+            $this->assertContains($requiredType, $types);
+        }
+
+        $pool = [];
+        for ($id = 1; $id <= 100; $id++) {
+            $pool[] = [
+                'id' => $id,
+                'concept_id' => (int) ceil($id / 10),
+                'format_code' => 'mcq',
+                'difficulty' => ['Easy', 'Medium', 'Hard'][$id % 3],
+                'marks' => 1,
+                'question' => "Question {$id}",
+            ];
+        }
+
+        $sets = P::selectDistinctQuestionSets($pool, $types, 10, 30, 20);
+        $questionIds = [];
+        foreach ($sets as $ids) {
+            $this->assertCount(10, $ids);
+            $questionIds = array_merge($questionIds, $ids);
+        }
+
+        $this->assertCount(count($types) * 10, $questionIds);
+        $this->assertCount(count($questionIds), array_unique($questionIds));
+    }
+
+    public function test_missing_paper_backfill_only_targets_completed_chapters(): void
+    {
+        $chapters = [
+            ['id' => 11, 'state' => 'done'],
+            ['id' => 12, 'state' => 'running'],
+            ['id' => 13, 'state' => 'pending'],
+            ['id' => 14, 'state' => 'failed'],
+            ['id' => 15, 'state' => 'skipped'],
+            ['id' => 0, 'state' => 'done'],
+        ];
+
+        $this->assertSame([11], array_column(P::completedQueueChapters($chapters), 'id'));
+    }
+
     public function test_queue_progress_counts_standards_and_chapters_across_completed_processing_and_pending(): void
     {
         $chapters = [
@@ -127,6 +172,93 @@ class ExamAssessmentSequencePipelineSpecTest extends TestCase
         $this->assertSame('completed', $progress['standards_list'][0]['status']);
         $this->assertSame('processing', $progress['standards_list'][1]['status']);
         $this->assertSame('pending', $progress['standards_list'][2]['status']);
+    }
+
+    public function test_a_priority_chapter_runs_in_isolation_and_restores_the_original_queue(): void
+    {
+        $original = [
+            'status' => 'running',
+            'index' => 1,
+            'run_id' => 'original-run',
+            'chapters' => [
+                ['id' => 11, 'state' => 'done', 'papers' => 8],
+                ['id' => 12, 'state' => 'pending', 'papers' => 0],
+                ['id' => 13, 'state' => 'pending', 'papers' => 0],
+            ],
+            'agent_statuses' => [['order' => 1, 'status' => 'completed']],
+            'options' => ['easy_pct' => 30, 'hard_pct' => 20],
+            'ctx' => ['user' => 7],
+        ];
+
+        $isolated = P::suspendQueueForPriority(
+            $original,
+            ['id' => 99, 'name' => 'Priority', 'state' => 'pending', 'papers' => 0],
+            ['chapter_id' => 99, 'chapter_name' => 'Priority', 'state' => 'running'],
+        );
+
+        $this->assertSame('running', $isolated['status']);
+        $this->assertSame(0, $isolated['index']);
+        $this->assertSame([99], array_column($isolated['chapters'], 'id'));
+        $this->assertSame('paused', $isolated['paused_loop']['status']);
+        $this->assertSame([11, 12, 13], array_column($isolated['paused_loop']['chapters'], 'id'));
+        $this->assertSame(1, $isolated['paused_loop']['index']);
+        $this->assertSame('original-run', $isolated['paused_loop']['run_id']);
+
+        $isolated['priority'] = array_merge($isolated['priority'], [
+            'state' => 'completed',
+            'run_id' => 'priority-run',
+            'papers_saved' => 4,
+        ]);
+        $restored = P::restorePausedQueueAfterPriority($isolated);
+
+        $this->assertSame('running', $restored['status']);
+        $this->assertSame(1, $restored['index']);
+        $this->assertSame('original-run', $restored['run_id']);
+        $this->assertSame([11, 12, 13], array_column($restored['chapters'], 'id'));
+        $this->assertSame(['user' => 7], $restored['ctx']);
+        $this->assertSame('completed', $restored['priority']['state']);
+        $this->assertSame('priority-run', $restored['priority']['run_id']);
+        $this->assertSame(4, $restored['priority']['papers_saved']);
+    }
+
+    public function test_a_completed_original_queue_remains_completed_after_priority_run(): void
+    {
+        $isolated = P::suspendQueueForPriority([
+            'status' => 'completed',
+            'index' => 2,
+            'chapters' => [['id' => 11, 'state' => 'done'], ['id' => 12, 'state' => 'done']],
+        ], ['id' => 99, 'name' => 'Priority'], [
+            'chapter_id' => 99,
+            'chapter_name' => 'Priority',
+            'state' => 'failed',
+        ]);
+        $isolated['priority']['state'] = 'failed';
+
+        $restored = P::restorePausedQueueAfterPriority($isolated);
+
+        $this->assertSame('completed', $restored['status']);
+        $this->assertSame(2, $restored['index']);
+        $this->assertSame([11, 12], array_column($restored['chapters'], 'id'));
+        $this->assertSame('failed', $restored['priority']['state']);
+    }
+
+    public function test_a_running_agent_is_reset_when_the_paused_queue_resumes(): void
+    {
+        $isolated = P::suspendQueueForPriority([
+            'status' => 'running',
+            'index' => 0,
+            'chapters' => [['id' => 11, 'state' => 'pending']],
+            'agent_statuses' => [['order' => 1, 'status' => 'running']],
+        ], ['id' => 99, 'name' => 'Priority'], [
+            'chapter_id' => 99,
+            'chapter_name' => 'Priority',
+            'state' => 'skipped',
+        ]);
+        $isolated['priority']['state'] = 'skipped';
+
+        $restored = P::restorePausedQueueAfterPriority($isolated);
+
+        $this->assertSame('pending', $restored['agent_statuses'][0]['status']);
     }
 
     public function test_auto_approve_option_is_supported_by_pipeline(): void

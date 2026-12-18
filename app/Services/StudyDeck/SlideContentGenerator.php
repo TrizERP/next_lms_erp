@@ -272,7 +272,7 @@ class SlideContentGenerator
     public static function overlap(string $example, string $other): float
     {
         $words = fn (string $s) => array_values(array_unique(array_filter(
-            preg_split('/[^\p{L}\p{N}]+/u', mb_strtolower($s)) ?: [],
+            preg_split('/[^\p{L}\p{M}\p{N}]+/u', mb_strtolower($s)) ?: [],
             fn ($w) => mb_strlen($w) >= 4 && !in_array($w, ['this', 'that', 'with', 'from', 'have', 'been', 'such', 'when', 'then', 'than', 'they', 'them', 'also', 'into', 'each'], true)
         )));
         $e = $words($example);

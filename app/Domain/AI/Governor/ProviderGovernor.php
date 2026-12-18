@@ -309,6 +309,38 @@ final class ProviderGovernor
         return $out;
     }
 
+    /**
+     * Read-only runtime health for one provider key circuit, with no lock taken.
+     *
+     * @return array{state:string, kind:?string, last_failure_kind:?string, last_failure_http:?int, last_failure_reason:?string, active_failure:bool}|null
+     */
+    public function circuitStatus(string $provider, int|string|null $keyId): ?array
+    {
+        if (! $this->enabled()) {
+            return null;
+        }
+
+        $rec = $this->readCircuit($provider . '#' . ($keyId ?? 'env'));
+
+        if ($rec['state'] === 'closed' && $rec['last_failure_at'] === null) {
+            return null;
+        }
+
+        $now = $this->now();
+        $state = $rec['state'] === 'open' && $now >= (int) $rec['open_until'] ? 'half_open' : (string) $rec['state'];
+        $activeCredentialFailure = $rec['last_failure_kind'] === 'credential'
+            && ($rec['last_success_at'] === null || (int) $rec['last_failure_at'] >= (int) $rec['last_success_at']);
+
+        return [
+            'state' => $state,
+            'kind' => $rec['kind'],
+            'last_failure_kind' => $rec['last_failure_kind'],
+            'last_failure_http' => $rec['last_failure_http'],
+            'last_failure_reason' => $rec['last_failure_reason'],
+            'active_failure' => $activeCredentialFailure,
+        ];
+    }
+
     // ---------------------------------------------------------------------
     // Error classification
     // ---------------------------------------------------------------------
@@ -344,6 +376,7 @@ final class ProviderGovernor
         if ($http !== null) {
             $kind = match (true) {
                 in_array($http, [401, 402, 403], true) => 'credential',
+                $http === 400 && preg_match('/API_KEY_INVALID|API_KEY_EXPIRED|api key expired/i', $message) === 1 => 'credential',
                 $http === 429 => 'rate_limit',
                 $http >= 500 || $http === 408 => 'server',
                 default => 'ignore',

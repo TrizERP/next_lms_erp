@@ -43,6 +43,7 @@ abstract class DocumentWriter
 - Every fact, definition, number, name, formula and example comes from the CHAPTER TEXT at the end. If the concept data and the chapter text disagree, the chapter text wins. You add nothing from outside it.
 - Use the chapter text's own wording for definitions and for anything a learner must reproduce exactly.
 - Plain sentence-case language. Address the learner as "you". No emoji, no exclamation marks, no Markdown, no HTML.
+- Write all prose, titles, summaries, explanations, examples, and student-facing text in the language and script of the CHAPTER TEXT (for a Hindi chapter, write in Hindi Devanagari script). Keep only JSON keys, enum values, and any explicitly required prefix like "I can" or "Students will" in English where the schema asks for them.
 RULES;
 
     /**
@@ -411,7 +412,7 @@ RULES;
      */
     public static function traces(string $text, array $listed): bool
     {
-        $norm = fn (string $s) => mb_strtolower(trim((string) preg_replace('/[^\p{L}\p{N}]+/u', ' ', $s)));
+        $norm = fn (string $s) => mb_strtolower(trim((string) preg_replace('/[^\p{L}\p{M}\p{N}]+/u', ' ', $s)));
         $t = $norm($text);
         if ($t === '') {
             return false;
