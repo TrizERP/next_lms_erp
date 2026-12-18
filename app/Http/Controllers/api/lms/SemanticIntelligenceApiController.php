@@ -7,6 +7,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Throwable;
 
 class SemanticIntelligenceApiController extends Controller
@@ -149,30 +150,119 @@ class SemanticIntelligenceApiController extends Controller
     public function show(int $extractionId): JsonResponse
     {
         try {
-            $row = DB::table('semantic_intelligence as s')
-                ->leftJoin('document_extractions as d', 's.extraction_id', '=', 'd.id')
-                ->select('s.*', 'd.md_content')
-                ->where(function ($query) use ($extractionId) {
-                    $query->where('s.extraction_id', $extractionId)
-                        ->orWhere('s.chapter_id', $extractionId);
-                })
-                ->first();
+            // Deployed schemas are not fully uniform: some have only the
+            // misspelled legacy blob column, while newer installations may
+            // also have full_intelligence_json. Never mention a column in SQL
+            // unless this database actually has it.
+            $columns = Schema::getColumnListing('semantic_intelligence');
+            $blobColumns = array_values(array_intersect(
+                ['full_intelegance_json', 'full_intelligence_json'],
+                $columns
+            ));
+            $hasUpdatedAt = in_array('updated_at', $columns, true);
+            $hasId = in_array('id', $columns, true);
 
-            if (!$row) {
+            $orderedQuery = static function (string $foreignKey, int $id) use ($blobColumns, $hasUpdatedAt, $hasId) {
+                $query = DB::table('semantic_intelligence as s')
+                    ->leftJoin('document_extractions as d', 's.extraction_id', '=', 'd.id')
+                    ->select('s.*', 'd.md_content')
+                    ->where('s.' . $foreignKey, $id);
+
+                if ($blobColumns !== []) {
+                    $expressions = array_map(static fn ($column) => 'NULLIF(s.' . $column . ", '')", $blobColumns);
+                    $query->orderByRaw('CASE WHEN COALESCE(' . implode(', ', $expressions) . ') IS NOT NULL THEN 0 ELSE 1 END');
+                }
+                if ($hasUpdatedAt) {
+                    $query->orderByDesc('s.updated_at');
+                }
+                if ($hasId) {
+                    $query->orderByDesc('s.id');
+                }
+
+                return $query;
+            };
+
+            // Course Master requests this endpoint with a chapter id. Prefer the
+            // chapter-owned row and its newest populated blob; an extraction id
+            // may numerically collide with another chapter id. Keep the historic
+            // extraction-id lookup as a fallback for the document review screen.
+            $rows = in_array('chapter_id', $columns, true)
+                ? $orderedQuery('chapter_id', $extractionId)->get()
+                : null;
+
+            if ((!$rows || $rows->isEmpty()) && in_array('extraction_id', $columns, true)) {
+                $rows = $orderedQuery('extraction_id', $extractionId)->get();
+            }
+
+            if (!$rows || $rows->isEmpty()) {
                 return response()->json([
                     'status' => false,
                     'message' => 'Semantic data not found',
                 ], 404);
             }
 
+            $row = $rows->first();
             $data = (array) $row;
-            foreach (['full_intelegance_json', 'full_intelligence_json'] as $key) {
+            foreach ($blobColumns as $key) {
                 if (array_key_exists($key, $data) && is_string($data[$key])) {
                     $decoded = json_decode($data[$key], true);
                     if (json_last_error() === JSON_ERROR_NONE) {
                         $data[$key] = $decoded;
                     }
                 }
+            }
+
+            // Older textbook imports and AI generation can leave separate rows
+            // for the same chapter. Return their concept entries together so a
+            // valid extracted entry is not hidden by whichever row happened to
+            // be selected first. Existing non-empty AI fields remain preferred;
+            // missing fields are filled from the other row without a DB write.
+            foreach ($blobColumns as $blobColumn) {
+                if (!is_array($data[$blobColumn] ?? null)) {
+                    continue;
+                }
+                $mergedBlob = $data[$blobColumn];
+                $mergedEntries = array_values(array_filter((array) ($mergedBlob['concepts'] ?? []), 'is_array'));
+                foreach ($rows->skip(1) as $otherRow) {
+                    $otherData = (array) $otherRow;
+                    $otherBlob = $otherData[$blobColumn] ?? null;
+                    if (is_string($otherBlob)) {
+                        $otherBlob = json_decode($otherBlob, true);
+                    }
+                    if (!is_array($otherBlob)) {
+                        continue;
+                    }
+                    foreach ((array) ($otherBlob['concepts'] ?? []) as $otherEntry) {
+                        if (!is_array($otherEntry)) {
+                            continue;
+                        }
+                        $otherConcept = (array) ($otherEntry['concept'] ?? []);
+                        $otherId = (string) ($otherConcept['concept_id'] ?? '');
+                        $otherName = mb_strtolower(trim((string) ($otherConcept['concept_name'] ?? '')));
+                        $matchIndex = null;
+                        foreach ($mergedEntries as $index => $mergedEntry) {
+                            $mergedConcept = (array) ($mergedEntry['concept'] ?? []);
+                            $sameId = $otherId !== '' && (string) ($mergedConcept['concept_id'] ?? '') === $otherId;
+                            $sameName = $otherName !== '' && mb_strtolower(trim((string) ($mergedConcept['concept_name'] ?? ''))) === $otherName;
+                            if ($sameId || $sameName) {
+                                $matchIndex = $index;
+                                break;
+                            }
+                        }
+                        if ($matchIndex === null) {
+                            $mergedEntries[] = $otherEntry;
+                        } else {
+                            $mergedEntries[$matchIndex] = $this->mergeMissingValues($mergedEntries[$matchIndex], $otherEntry);
+                        }
+                    }
+                    foreach ($otherBlob as $key => $value) {
+                        if ($key !== 'concepts' && (!isset($mergedBlob[$key]) || $mergedBlob[$key] === '' || $mergedBlob[$key] === [])) {
+                            $mergedBlob[$key] = $value;
+                        }
+                    }
+                }
+                $mergedBlob['concepts'] = $mergedEntries;
+                $data[$blobColumn] = $mergedBlob;
             }
 
             return response()->json([
@@ -191,6 +281,22 @@ class SemanticIntelligenceApiController extends Controller
                 'message' => 'Fetch failed: ' . $e->getMessage(),
             ], 500);
         }
+    }
+
+    /** Recursively fill absent or empty values while preserving existing content. */
+    private function mergeMissingValues(array $existing, array $incoming): array
+    {
+        foreach ($incoming as $key => $value) {
+            if (!array_key_exists($key, $existing) || $existing[$key] === null || $existing[$key] === '' || $existing[$key] === []) {
+                $existing[$key] = $value;
+                continue;
+            }
+            if (is_array($existing[$key]) && is_array($value) && !array_is_list($existing[$key]) && !array_is_list($value)) {
+                $existing[$key] = $this->mergeMissingValues($existing[$key], $value);
+            }
+        }
+
+        return $existing;
     }
 }
 

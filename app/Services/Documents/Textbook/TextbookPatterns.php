@@ -15,11 +15,14 @@ final class TextbookPatterns
     public const TOC_HEADING = '/^(?:table\s+of\s+contents|contents?|index\s+of\s+chapters|विषय\s*[- ]?\s*सूची|अनुक्रमणिका|विषय-सूची|અનુક્રમણિકા|વિષય\s*સૂચિ|વિષયસૂચિ)\s*$/iu';
 
     /** Heading text that switches the section mode instead of opening a topic. */
-    public const SECTION_SUMMARY = '/^(?:chapter\s+)?(?:summary|key\s+points?|key\s+takeaways?|what\s+you\s+have\s+(?:learnt|learned)|what\s+we\s+have\s+learnt|let\s+us\s+recap|let\'s\s+recap|recap|points\s+to\s+remember|remember|in\s+a\s+nutshell|सारांश|मुख्य\s+बिंदु|मुख्य\s+बिन्दु|याद\s+रखें|સારાંશ|યાદ\s+રાખો|મુખ્ય\s+મુદ્દાઓ|મુદ્દાઓ)\s*[:.]?$/iu';
+    public const SECTION_SUMMARY = '/^(?:chapter\s+)?(?:summary|review|key\s+points?|key\s+takeaways?|what\s+you\s+have\s+(?:learnt|learned)|what\s+we\s+have\s+learnt|let[\'’`]?s\s+(?:recap|revise|summari[sz]e)|let\s+us\s+recap|recap|points\s+to\s+remember|remember|in\s+a\s+nutshell|before\s+we\s+move\s+on|सारांश|मुख्य\s+बिंदु|मुख्य\s+बिन्दु|याद\s+रखें|સારાંશ|યાદ\s+રાખો|મુખ્ય\s+મુદ્દાઓ|મુદ્દાઓ)\s*(?:\.\.\.|…|[:.])?$/iu';
     public const SECTION_TERMS = '/^(?:key\s+terms?|keywords?|key\s+words?|glossary|vocabulary|important\s+terms|new\s+words|technical\s+terms|शब्दावली|मुख्य\s+शब्द|शब्दार्थ|શબ્દાર્થ|શબ્દભંડોળ|મુખ્ય\s+શબ્દો)\s*[:.]?$/iu';
-    public const SECTION_SKIP = '/^(?:exercises?|questions?|review\s+questions?|assignments?|practice(?:\s+questions?)?|let\s+us\s+test|test\s+yourself|multiple\s+choice(?:\s+questions?)?|fill\s+in\s+the\s+blanks|answers?|worksheet|learning\s+objectives?|objectives?|learning\s+outcomes?|in\s+this\s+chapter|you\s+will\s+learn|अभ्यास|प्रश्न|सीखने\s+के\s+उद्देश्य|સ્વાધ્યાય|પ્રશ્નો|અભ્યાસ|શીખવાના\s+ઉદ્દેશ્યો)\s*[:.]?$/iu';
-    /** Reader prompts and sidebars of modern textbooks ("Let's recall", "Think about it"): not subject topics, so not topic boundaries. */
-    public const SECTION_BOX = '/^(?:let[\'’`]?s\s+(?:recall|explore|analy[sz]e|map|discuss|reflect|revise|think|connect|summari[sz]e|practi[sz]e|do|debate|investigate)|think\s*(?:about\s+it|,?\s*discuss(?:\s*(?:and|,)\s*act)?|\s+and\s+reflect)|don[\'’`]?t\s+miss\s+out|do\s+you\s+know|before\s+we\s+move\s+on|questions?\s+and\s+activities|the\s+big\s+questions?|notes?|intext\s+questions?|did\s+you\s+know|in\s+a\s+nutshell|quick\s+check|check\s+your\s+understanding)\s*[:.?!]?$/iu';
+    public const SECTION_SKIP = '/^(?:review\s+questions?|assignments?|practice(?:\s+(?:set|questions?|problems?))?|let\s+us\s+test|test\s+yourself|multiple\s+choice(?:\s+questions?)?|fill\s+in\s+the\s+blanks|answers?|worksheet|learning\s+objectives?|objectives?|learning\s+outcomes?|in\s+this\s+chapter|you\s+will\s+learn|अभ्यास|प्रश्नावली|प्रश्न|सीखने\s+के\s+उद्देश्य|સ્વાધ્યાય|પ્રશ્નો|અભ્યાસ|શીખવાના\s+ઉદ્દેશ્યો)\s*[:.]?$/iu';
+    public const SECTION_NUMBERED_EXERCISE = '/^(?:(?:exercise|question|problem|practice)\s+set|set\s+of\s+exercises?|review\s+exercises?|exercises?|questions?|problems?|assignments?|practice(?:\s+questions?)?|प्रश्नावली|अभ्यास|સ્વાધ્યાય)(?:\s+(?:set\s*)?\d+(?:\.\d+)*(?:\s*[a-z])?)?\s*[:.]?$/iu';
+    /** Informational sidebars and explanatory boxes ("Discussion", "A Note", "Don't miss out", "Do you know"): heading is skipped, explanatory prose stays available for concept context. */
+    public const SECTION_INFO_BOX = '/^(?:don[\'’`]?t\s+miss\s+out|do\s+you\s+know|did\s+you\s+know|discussion|(?:important\s+|editorial\s+|explanatory\s+)?notes?|remarks?|key\s+observations?)\s*[:.?!]?$/iu';
+    /** Reader prompts and activity boxes of modern textbooks ("Let's recall", "Think and Reflect", "Hint"): bounded prompt boxes, not sticky chapter-wide skips. */
+    public const SECTION_BOX = '/^(?:let[\'’`]?(?:s|\s+us)\s+(?:recall|explore|analy[sz]e|map|discuss|reflect|think|connect|practi[sz]e|do|debate|investigate|observe)|think\s*(?:about\s+it|,?\s*discuss(?:\s*(?:and|,)\s*act)?|\s*(?:&|and)\s*reflect)|hints?|questions?\s+and\s+activities|the\s+big\s+questions?|intext\s+questions?|quick\s+check|check\s+your\s+understanding|brain\s*teasers?|food\s+for\s+thought)\s*[:.?!]?$/iu';
     public const END_MATTER = '/^(?:(?:subject\s+)?index|appendix|appendices|bibliography|answers?\s+to\s+(?:the\s+)?exercises?|answer\s+key|acknowledg(?:e)?ments?|(?:image|photo(?:graph)?|picture|illustration)s?\s+credits?|credits|परिशिष्ट|પરિશિષ્ટ)\s*$/iu';
 
     public const LABEL_EXAMPLE = '/^(?:solved\s+)?(?:example|illustration|उदाहरण|दृष्टांत|દાખલો|ઉદાહરણ)\b/iu';
@@ -301,10 +304,78 @@ final class TextbookPatterns
     }
 
     /**
-     * "X is a/the ...", "X is anything that ...", "A X consists of / has ..." at the start of a sentence.
-     * The term is taken from the sentence (article removed, casing kept). Only a definition-shaped
-     * sentence qualifies; "X is made up of" and "A X has ..." are weaker explanations.
+     * Inline term definitions used in narrative prose across textbooks (em-dash apposition, parenthetical gloss,
+     * past/present naming & category definitions). Complements definition() without altering existing pattern semantics.
      *
+     * @return array{term:string,conf:float,pattern:string,uncertain:bool}|null
+     */
+    public static function inlineDefinition(string $s): ?array
+    {
+        $len = mb_strlen($s);
+        if ($len < 18 || $len > 450 || str_ends_with($s, '?')) {
+            return null;
+        }
+        // Em-dash apposition: "Swarājya—the idea of an independent, self-governing territory..." or "Bhakti—a tradition of..." (including page-break continuations).
+        if (($m = self::m('/^(?:(?:in|under|for|over|during)\s+[^,—]{2,40},\s+)?(?:the\s+(?:spirit|concept|idea|principle|system|policy|tradition)\s+of\s+)?(?<t>[\p{Lu}\p{Lo}][\p{L}\p{M}\'’\-]+(?:\s+[\p{L}\p{M}\'’\-]+){0,3})—(?:meaning\s+[‘\'"]?[^—]{4,120}|(?:the|a|an)\s+(?:idea|tradition|process|practice|system|study|art|science|method|principle|force|policy|ability|branch|form|type|phenomenon|network|concept|theory|state|order|seat|instrument|mechanism|measure|rate|ratio)\b[^—]{3,180})(?:—|[.,;]|$)/u', $s))) {
+            $r = self::term($m['t'], 0.8, 'em_dash_apposition');
+            if ($r !== null && preg_match('/^(?:this|that|these|those|however|moreover|meanwhile|for|on|in)\b/iu', $r['term']) !== 1) {
+                return $r;
+            }
+        }
+        // "captured in the term 'X'", "concept of 'X'":
+        if (($m = self::m('/\b(?:captured\s+in\s+the\s+term|described\s+as\s+the\s+term)\s+[‘\'“"](?<t>[^’\'"”]{2,50})[’\'"”]/iu', $s))) {
+            return self::term($m['t'], 0.82, 'term_label');
+        }
+        // "... armed groups known as misals", "... money-changers known as sarrāfs", "... written orders called hundis"
+        if (($m = self::m('/\b(?:orders?|groups?|class|communities|instruments?|systems?|process(?:es)?|methods?|phenomena|polic(?:y|ies)|tax(?:es)?|forces?|devices?|units?|vessels?|boats?|merchants?|agents?|officials?|traders?|bankers?|brokers?|rulers?|singing|gathering)\s*,?\s*(?:known\s+as|called|termed|or)\s+(?:the\s+)?[‘\'“"]?(?<t>[\p{L}\p{M}][\p{L}\p{M}\'’\-]{2,30}(?:\s+[\p{L}\p{M}\'’\-]{2,24}){0,2})[’\'"”]?(?=\s*[,.;(]|\s+(?:in|to|of|by|for|with|and|which|who|where|that|built)\b|$)/iu', $s))) {
+            $r = self::term($m['t'], 0.78, 'category_known_as');
+            if ($r !== null) {
+                return $r;
+            }
+        }
+        // Named institution/monument followed by category apposition: "established the Akāl Takht, a seat of temporal authority"
+        if (($m = self::m('/\b(?:established|founded|built|introduced|created|formed)\s+(?:the\s+)?(?<t>[\p{Lu}][\p{L}\p{M}\'’\-]+(?:\s+[\p{Lu}\p{L}\p{M}\'’\-]+){0,2})\s*,\s*(?:a|an|the)\s+(?:seat|system|order|instrument|network|policy|council|centre|mechanism|institution|tradition)\s+of\b/u', $s))) {
+            $r = self::term($m['t'], 0.8, 'founded_apposition');
+            if ($r !== null) {
+                return $r;
+            }
+        }
+        // "the concept of X", "the philosophy of X", "the iqta system, under which..."
+        if (($m = self::m('/\bthe\s+(?:concept|philosophy|doctrine|policy|system|practice)\s+of\s+(?:the\s+)?(?<t>[\p{L}\p{M}][\p{L}\p{M}\'’\-]{2,28}(?:\s+[\p{L}\p{M}\'’\-]{2,20}){0,2})\s+(?:became|was|is|represented|meant|means|refers|enabled|served|adopted)/iu', $s))) {
+            $r = self::term($m['t'], 0.76, 'concept_of');
+            if ($r !== null) {
+                return $r;
+            }
+        }
+        if (($m = self::m('/\bthe\s+(?<t>[\p{L}\p{M}][\p{L}\p{M}\'’\-]{2,24}\s+(?:system|principle|theorem|process|cycle|effect|policy|network))\s*(?:,\s*(?:under\s+which|whereby|in\s+which|which)\b|\((?:about\s+which|which)\b)/iu', $s))) {
+            return self::term($m['t'], 0.78, 'named_system');
+        }
+        // Historical / narrative past-tense category definition: "During this era hunḍī was widely used as a financial instrument", "Sufism was a mystical dimension..."
+        if (($m = self::m('/^(?:(?:during\s+this\s+\w+|in\s+this\s+\w+|later|initially|traditionally)\s*,?\s+)?(?:the\s+)?(?<t>[\p{L}\p{M}][\p{L}\p{M}\'’\-]{2,26}(?:\s+[\p{L}\p{M}\'’\-]{2,18})?)\s+(?:was|were|functioned|served)\s+(?:widely\s+used\s+|generally\s+|primarily\s+)?(?:as\s+)?(?:a|an)\s+(?<c>[\p{L}\p{M}\-\s]{3,45})\b/iu', $s))) {
+            if (preg_match('/\b(?:financial\s+instrument|bill\s+of\s+exchange|mystical\s+dimension|military[- ]administrative|defensive|spiritual|cultural|economic|religious|political|social|educational|scientific|mathematical)\b|\b(?:tradition|dimension|instrument|system|order|practice|institution|policy|method|network|doctrine|philosophy|tax|currency|unit|mechanism|technique)\b/iu', $m['c']) === 1
+                && preg_match('/^(?:it|this|that|these|those|they|he|she|there|here|india|which|many|some|several)\b/iu', trim($m['t'])) !== 1) {
+                $r = self::term($m['t'], 0.78, 'past_category_def');
+                if ($r !== null) {
+                    return $r;
+                }
+            }
+        }
+        // Lexical parenthetical gloss: "khanqahs (hospices)", "dubhaśhīs (interpreters and translators)" (never map legends/dates).
+        if (preg_match('/^(?:legend|major\s+centres|fig\.?|\*)/iu', $s) !== 1
+            && ($m = self::m('/\b(?<t>[\p{L}\p{M}][\p{L}\p{M}\'’\-]{2,26}(?:\s+[\p{L}\p{M}\'’\-]{2,18})?)\s+\((?<g>[\p{Ll}][\p{Ll}\s,;:\'’\-]{3,55})\)/u', $s))) {
+            $g = trim($m['g']);
+            if (self::words($g) <= 7 && preg_match('/\b(?:with\s+dates?|dates?|present|century|modern|later|earlier|page|see|fig|table|chapter|part|e\.g\.|i\.e\.)\b/iu', $g) !== 1) {
+                $r = self::term($m['t'], 0.75, 'parenthetical_gloss');
+                if ($r !== null && mb_strlen($r['term']) >= 4 && preg_match('/^(?:this|that|both|some|many|several|such|other|its|their|his|her|one|two|spiritual\s+authority)\b/iu', $r['term']) !== 1) {
+                    return $r;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * @return array{term:string,kind:string,conf:float,flags:list<string>}|null
      */
     public static function subjectIs(string $s): ?array
@@ -322,6 +393,8 @@ final class TextbookPatterns
             return null;
         }
         if (self::words($t) > 4 || preg_match(self::PRONOUN_START, $t) === 1
+            || preg_match('/^\p{Lu}\p{Ll}+ing\s+(?:a|an|the|this|that|any|some|suitable)\b/u', $t) === 1
+            || preg_match('/\b(?:if|unless|whether|although|though|since|while|because|until|before|after|suppose|assume|assuming|given|let|consider|observe|notice|wait|find|show|prove|check|write|draw|compare|recall)\b/iu', $t) === 1
             || preg_match('/\b(?:at|which|that|when|where|who|how|why|for|in|on|by|with|to|and|or|not|can|may|will|also|very)\b/iu', $t) === 1) {
             return null;
         }

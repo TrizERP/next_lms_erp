@@ -108,6 +108,64 @@ class TextbookStructureBuilderTest extends TestCase
         $this->assertEvidenceInvariant($e, $r);
     }
 
+    public function test_reader_prompts_and_exercise_sets_are_not_extracted_as_topics(): void
+    {
+        $engine = $this->engine([$this->page(1, [
+            ['heading', 'Chapter 9 - Propositions and their Converses'],
+            ['heading', 'Propositions and Implications'],
+            ['paragraph', 'A proposition is a declarative sentence that is either true or false, but not both.'],
+            ['heading', 'Discussion'],
+            ['paragraph', 'Discuss the statement with a partner and compare your answers.'],
+            ['heading', 'A Note'],
+            ['paragraph', 'Remember this note while solving the questions below.'],
+            ['heading', 'Exercise Set 9.1'],
+            ['paragraph', 'Solve the following problems and show all working.'],
+            ['heading', 'Converse of a Proposition'],
+            ['paragraph', 'The converse of an if-then proposition is formed by interchanging its hypothesis and conclusion.'],
+        ])]);
+
+        $result = (new TextbookStructureBuilder())->build($engine);
+        $topicNames = array_column($result['chapters'][0]['topics'], 'name');
+
+        $this->assertContains('Propositions and Implications', $topicNames);
+        $this->assertContains('Converse of a Proposition', $topicNames);
+        foreach (['Discussion', 'A Note', 'Exercise Set 9.1'] as $nonTopic) {
+            $this->assertNotContains($nonTopic, $topicNames);
+        }
+        $this->assertEvidenceInvariant($engine, $result);
+    }
+
+    public function test_selected_chapter_mode_keeps_one_scoped_chapter_and_preserves_grounded_concepts(): void
+    {
+        $engine = $this->engine([
+            $this->page(1, [
+                ['heading', 'Chapter 8 - Managing Personal Finances'],
+                ['heading', 'Pillars of Personal Finance'],
+                ['paragraph', 'Financial planning compares income, expenses and savings so households can make informed decisions about their money.'],
+                ['heading', 'Risk and Return'],
+                ['paragraph', 'Risk measures uncertainty in an investment while return measures the gain or loss over time.'],
+                ['heading', 'Taxes'],
+                ['paragraph', 'Taxes are compulsory payments that fund public services and are calculated according to taxable income.'],
+            ]),
+            $this->page(2, [
+                ['heading', 'Chapter 9 - Public Policy'],
+                ['heading', 'Government Spending'],
+                ['paragraph', 'Government spending provides schools, roads and health services for the public.'],
+            ]),
+        ]);
+        $result = (new TextbookStructureBuilder())->build($engine, ['single_chapter_id' => 47443, 'single_chapter_name' => 'Managing Your Personal Finances']);
+
+        $this->assertCount(1, $result['chapters']);
+        $this->assertSame(47443, $result['chapters'][0]['selected_chapter_id']);
+        $this->assertSame('Managing Your Personal Finances', $result['chapters'][0]['name']);
+        $this->assertNotEmpty($result['chapters'][0]['topics']);
+        $names = array_column($result['chapters'][0]['topics'], 'name');
+        $this->assertContains('Pillars of Personal Finance', $names);
+        $this->assertContains('Risk and Return', $names);
+        $this->assertNotContains('Government Spending', $names);
+        $this->assertEvidenceInvariant($engine, $result);
+    }
+
     public function test_chapters_are_found_from_chapter_headings_with_a_separate_title_block(): void
     {
         $r = $this->mined($this->fixture('maths_headings'));
@@ -765,5 +823,87 @@ class TextbookStructureBuilderTest extends TestCase
         $this->assertContains('heading_looks_like_a_sentence', $byName['Two Questions? Really?']['flags'], 'two sentences are running text');
         $this->assertArrayNotHasKey('Group Heading', $byName, 'a heading with no text that only introduces the next heading is not a concept');
         $this->assertArrayHasKey('First Stage', $byName);
+    }
+
+    public function test_lettered_subheadings_on_next_page_close_open_callout_boxes(): void
+    {
+        $h = fn (string $t, float $s) => ['heading', $t, $s];
+        $p = fn (string $t) => ['paragraph', $t . ' This section explains the financial concept clearly with concrete details for learners.', 11.0];
+        $book = [
+            $this->sizedPage(1, [$h('Chapter 1', 24.0), $h('Personal Finances', 28.0), ['paragraph', $this->body('Intro'), 11.0]]),
+            $this->sizedPage(2, [
+                $h('Investing', 15.0), $p('Investing puts savings into productive assets.'),
+                $h("LET'S EXPLORE", 12.0), $p('Talk to elders about local deposit rates.'),
+            ]),
+            $this->sizedPage(3, [
+                $h('a) Fixed Deposits (FDs)', 12.0), $p('Fixed deposits pay assured interest over a fixed tenure.'),
+                $h('b) Bonds', 12.0), $p('Bonds represent fixed-period loans to governments or firms.'),
+            ]),
+        ];
+        $r = (new TextbookStructureBuilder())->build($this->engine($book), ['hierarchy' => 'headings']);
+        $concepts = array_column($r['chapters'][0]['topics'][0]['concepts'], 'name');
+        $this->assertSame(['a) Fixed Deposits (FDs)', 'b) Bonds'], $concepts);
+    }
+
+    public function test_single_chapter_pdf_ignores_book_codes_and_extracts_topics_and_concepts(): void
+    {
+        $h = fn (string $t, float $s) => ['heading', $t, $s];
+        $p = fn (string $t) => ['paragraph', $t, 11.0];
+        $book = [
+            $this->sizedPage(1, [
+                $h('0962CH01', 10.0),
+                $h('1', 26.0),
+                $h('Number Systems', 24.0),
+                $h('1.1 Introduction', 14.0),
+                $p('Natural numbers, whole numbers and integers can be represented cleanly on a number line. A number is called a rational number if it can be written in the form p/q where p and q are integers and q != 0.'),
+            ]),
+            $this->sizedPage(2, [
+                $h('1.2 Irrational Numbers', 14.0),
+                $h('Pythagorean Discovery of Irrationals', 12.0),
+                $p('A number s is called an irrational number if it cannot be written in the form p/q, where p and q are integers and q != 0. Examples include sqrt(2) and pi.'),
+            ]),
+        ];
+        $r = (new TextbookStructureBuilder())->build($this->engine($book));
+        $this->assertCount(1, $r['chapters']);
+        $this->assertSame('Number Systems', $r['chapters'][0]['name']);
+        $topicNames = array_column($r['chapters'][0]['topics'], 'name');
+        $this->assertNotContains('Number Systems', $topicNames);
+        $this->assertNotContains('0962CH01', $topicNames);
+        $this->assertContains('Introduction', $topicNames);
+        $this->assertContains('Irrational Numbers', $topicNames);
+
+        $firstConcept = $r['chapters'][0]['topics'][1]['concepts'][0] ?? null;
+        $this->assertNotNull($firstConcept);
+        $intel = (new \App\Services\Documents\Textbook\TextbookConceptIntelligence())->build($firstConcept, [
+            'chapter' => 'Number Systems',
+            'topic' => '1.2 Irrational Numbers',
+        ]);
+        $this->assertCount(18, $intel['sections']);
+    }
+
+    public function test_single_chapter_pdf_combines_split_display_opener_and_strips_book_codes(): void
+    {
+        $engine = [
+            'schema' => ['name' => 'scholar.pdf-extraction', 'version' => '1.2.0'],
+            'source' => ['fileName' => 'iemh201.pdf'],
+            'pages' => [[
+                'pageNumber' => 1,
+                'blocks' => [
+                    ['id' => 'p1-b1', 'type' => 'paragraph', 'text' => 'Propositions and', 'fontSize' => 16.0, 'bbox' => [50, 60, 300, 78], 'page' => 1],
+                    ['id' => 'p1-b2', 'type' => 'paragraph', 'text' => '9 their Converses_{0905CH09}', 'fontSize' => 23.6, 'bbox' => [50, 90, 400, 120], 'page' => 1],
+                    ['id' => 'p1-b3', 'type' => 'paragraph', 'text' => 'A statement that is either true or false is called a proposition. Consider two related mathematical statements carefully.', 'bbox' => [50, 140, 500, 180], 'page' => 1],
+                    ['id' => 'p1-b4', 'type' => 'heading', 'text' => 'Discussion', 'fontSize' => 14.0, 'bbox' => [50, 200, 250, 220], 'page' => 1],
+                    ['id' => 'p1-b5', 'type' => 'paragraph', 'text' => 'If a proposition is true, its converse is formed by swapping the condition and the conclusion cleanly.', 'bbox' => [50, 230, 500, 270], 'page' => 1],
+                ],
+                'tables' => [],
+            ]],
+        ];
+
+        $r = (new TextbookStructureBuilder())->build($engine);
+        $this->assertCount(1, $r['chapters']);
+        $this->assertSame('Propositions and their Converses', $r['chapters'][0]['name']);
+        $topicNames = array_column($r['chapters'][0]['topics'], 'name');
+        $this->assertNotContains('Propositions and', $topicNames);
+        $this->assertNotContains('Discussion', $topicNames);
     }
 }

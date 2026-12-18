@@ -294,6 +294,8 @@ class TextbookPersistenceIsolatedTest extends TestCase
         $this->assertSame($once, $this->counts());
         $this->assertSame(0, $again['chapters'][0]['created']['concepts']);
         $this->assertSame(2, $again['chapters'][0]['matched']['concepts']);
+        $this->assertSame('stored', $again['chapters'][0]['intelligence']['status']);
+        $this->assertGreaterThan(0, $again['chapters'][0]['intelligence']['sections']);
     }
 
     public function test_an_existing_curriculum_topic_is_merged_not_duplicated_and_left_untouched(): void

@@ -189,6 +189,11 @@ final class TextbookPersistenceService
                 continue;
             }
             $chapterId = (int) (($chapter['mapping']['chapter_id'] ?? null) ?? ($chapter['own_chapter_id'] ?? 0));
+            $extScope = DocumentPdfExtraction::where('document_id', $documentId)->where('pipeline', 'textbook')->orderByDesc('id')->first(['parent_document_id', 'single_chapter_id']);
+            $singleChapterId = (int) ($extScope?->single_chapter_id ?? 0);
+            if ($singleChapterId > 0 && (int) ($extScope?->parent_document_id ?? 0) > 0 && $chapterId !== $singleChapterId) {
+                throw new TextbookStoreException('This upload is scoped to a different curriculum chapter.', [(string) $chapter['key'] => ['Choose only the chapter selected when this PDF was uploaded.']], 409);
+            }
             $chapterKey = (string) $chapter['key'];
             $oldTopics = DB::table('topic_master')->where('sub_institute_id', $tenant)
                 ->where('textbook_document_id', $documentId)->where('textbook_chapter_key', $chapterKey)
@@ -198,6 +203,17 @@ final class TextbookPersistenceService
                 ->where('textbook_document_id', $documentId)->where('textbook_chapter_key', $chapterKey)
                 ->get(['id', 'chapter_id', 'name', 'description', 'definition', 'topic_id', 'concept_show_hide', 'textbook_item_key', 'textbook_parent_key', 'textbook_order'])
                 ->keyBy('textbook_item_key');
+
+            // Reuse only exact textbook-owned rows already linked to this same curriculum chapter. Curriculum and
+            // AI rows are never adopted by name; a reused row keeps its original source document untouched.
+            $crossTopics = DB::table('topic_master')->where('sub_institute_id', $tenant)->where('chapter_id', $chapterId)
+                ->where('textbook_document_id', '<>', $documentId)->where(fn ($q) => $q->whereNull('topic_show_hide')->orWhere('topic_show_hide', '<>', 0))
+                ->get(['id', 'chapter_id', 'name', 'main_topic_id', 'topic_show_hide', 'topic_sort_order', 'textbook_document_id', 'textbook_chapter_key', 'textbook_item_key', 'textbook_parent_key', 'textbook_order'])
+                ->groupBy(fn ($row) => mb_strtolower(trim((string) $row->name)));
+            $crossConcepts = DB::table('lms_concept')->where('sub_institute_id', $tenant)->where('chapter_id', $chapterId)
+                ->where('textbook_document_id', '<>', $documentId)->where(fn ($q) => $q->whereNull('concept_show_hide')->orWhere('concept_show_hide', '<>', 0))
+                ->get(['id', 'chapter_id', 'name', 'description', 'definition', 'topic_id', 'concept_show_hide', 'textbook_document_id', 'textbook_chapter_key', 'textbook_item_key', 'textbook_parent_key', 'textbook_order'])
+                ->groupBy(fn ($row) => mb_strtolower(trim((string) $row->name)));
 
             $baseOrder = $chapterId > 0
                 ? (int) DB::table('topic_master')->where('chapter_id', $chapterId)
@@ -256,7 +272,8 @@ final class TextbookPersistenceService
             }
 
             $adoptions = $this->legacyAdoptions($tenant, $documentId, $chapterKey, $topicDesired, $conceptDesired, $storedSummary);
-            $plan['adoptions'][$chapterKey] = $adoptions;
+            $sharedTopics = [];
+            $sharedConcepts = [];
             foreach ($adoptions['topics'] as $key => $id) {
                 if (!isset($oldTopics[$key])) {
                     $legacy = DB::table('topic_master')->where('id', $id)->first();
@@ -277,6 +294,20 @@ final class TextbookPersistenceService
             $topicIds = [];
             foreach ($topicDesired as $item) {
                 $old = $oldTopics[$item['key']] ?? null;
+                if ($old === null) {
+                    $matches = $crossTopics[mb_strtolower(trim($item['name']))] ?? collect();
+                    if ($item['parent_key'] !== null) {
+                        $parentKey = $item['parent_key'];
+                        $parentId = $topicIds[$parentKey] ?? (int) ($oldTopics[$parentKey]->id ?? 0);
+                        $matches = $matches->where('main_topic_id', $parentId);
+                    } else {
+                        $matches = $matches->where('main_topic_id', 0);
+                    }
+                    if ($matches->count() === 1) {
+                        $old = $matches->first();
+                        $sharedTopics[$item['key']] = (int) $old->id;
+                    }
+                }
                 $parentId = $item['parent_key'] === null ? 0 : (int) ($topicIds[$item['parent_key']] ?? ($oldTopics[$item['parent_key']]->id ?? 0));
                 $same = $old !== null
                     && (int) $old->chapter_id === $chapterId
@@ -286,7 +317,7 @@ final class TextbookPersistenceService
                     && (string) ($old->textbook_parent_key ?? '') === (string) ($item['parent_key'] ?? '')
                     && (int) $old->textbook_order === $item['order']
                     && (int) $old->topic_show_hide !== 0;
-                $adopted = isset($adoptions['topics'][$item['key']]);
+                $adopted = isset($adoptions['topics'][$item['key']]) || ($old !== null && (int) ($old->textbook_document_id ?? $documentId) !== $documentId);
                 $action = $adopted ? 'adopt' : ($old === null ? 'add' : ($same ? 'unchanged' : 'update'));
                 $id = $old !== null ? (int) $old->id : null;
                 if ($id !== null) {
@@ -296,7 +327,7 @@ final class TextbookPersistenceService
                 $plan['chapters'][$chapterKey]['topics'][] = $item + ['id' => $id, 'action' => $action];
             }
             foreach ($oldTopics as $key => $old) {
-                if (!isset($topicIds[(string) $key])) {
+                if (!isset($topicIds[(string) $key]) && (int) ($old->textbook_document_id ?? $documentId) === $documentId) {
                     $plan['summary']['hide_topics']++;
                     $plan['chapters'][$chapterKey]['topics'][] = [
                         'id' => (int) $old->id, 'key' => (string) $key, 'name' => (string) $old->name,
@@ -308,23 +339,30 @@ final class TextbookPersistenceService
             foreach ($conceptDesired as $item) {
                 $old = $oldConcepts[$item['key']] ?? null;
                 $parentId = (int) ($topicIds[$item['parent_key']] ?? ($oldTopics[$item['parent_key']]->id ?? 0));
+                if ($old === null) {
+                    $matches = ($crossConcepts[mb_strtolower(trim($item['name']))] ?? collect())->where('topic_id', $parentId);
+                    if ($matches->count() === 1) {
+                        $old = $matches->first();
+                        $sharedConcepts[$item['key']] = (int) $old->id;
+                    }
+                }
                 $same = $old !== null
                     && (int) $old->chapter_id === $chapterId
                     && (string) $old->name === $item['name']
                     && (string) ($old->description ?? '') === (string) ($item['description'] ?? '')
                     && (string) ($old->definition ?? '') === (string) ($item['definition'] ?? '')
                     && (int) $old->topic_id === $parentId
-                    && (string) $old->textbook_parent_key === $item['parent_key']
-                    && (int) $old->textbook_order === $item['order']
-                    && (int) $old->concept_show_hide !== 0;
-                $adopted = isset($adoptions['concepts'][$item['key']]);
+                    && (string) ($old->textbook_parent_key ?? '') === $item['parent_key']
+                    && (int) ($old->textbook_order ?? 0) === $item['order']
+                    && (int) ($old->concept_show_hide ?? 1) !== 0;
+                $adopted = isset($adoptions['concepts'][$item['key']]) || ($old !== null && (int) ($old->textbook_document_id ?? $documentId) !== $documentId);
                 $action = $adopted ? 'adopt' : ($old === null ? 'add' : ($same ? 'unchanged' : 'update'));
                 $id = $old !== null ? (int) $old->id : null;
                 $plan['summary'][($adopted ? 'adopt' : $action) . '_concepts']++;
                 $plan['chapters'][$chapterKey]['concepts'][] = $item + ['id' => $id, 'action' => $action];
             }
             foreach ($oldConcepts as $key => $old) {
-                if (!in_array((string) $key, array_column($conceptDesired, 'key'), true)) {
+                if (!in_array((string) $key, array_column($conceptDesired, 'key'), true) && (int) ($old->textbook_document_id ?? $documentId) === $documentId) {
                     $plan['summary']['hide_concepts']++;
                     $plan['chapters'][$chapterKey]['concepts'][] = [
                         'id' => (int) $old->id, 'key' => (string) $key, 'name' => (string) $old->name,
@@ -352,6 +390,9 @@ final class TextbookPersistenceService
                     ];
                 }
             }
+            $adoptions['shared_topics'] = $sharedTopics;
+            $adoptions['shared_concepts'] = $sharedConcepts;
+            $plan['adoptions'][$chapterKey] = $adoptions;
             $plan['chapters'][$chapterKey] += ['key' => $chapterKey, 'name' => (string) ($chapter['name'] ?? ''), 'chapter_id' => $chapterId];
         }
         $plan['chapters'] = array_values($plan['chapters']);
@@ -434,7 +475,10 @@ final class TextbookPersistenceService
             // Outcomes belong to curriculum chapters; an unmapped chapter has none to link until it is mapped.
             $res['outcome_links'] = $unmapped ? 0 : $this->linkOutcomes($target, $chapterId, $extractionId, $res['concept_rows'], (string) ($ch['name'] ?? ''), $summary['outcome_suggestions']);
             $summary['outcome_links'] += $res['outcome_links'];
-            $res['intelligence'] = $this->intelligence->store($tenant, $target, $ch, $chapterId, $extractionId, $res['concept_rows'], (int) $doc->id);
+            // Keep intelligence ownership with the source PDF when this upload reused existing textbook concepts.
+            $sourceIds = array_values(array_unique(array_filter(array_map(static fn ($row) => (int) ($row['document_id'] ?? 0), $res['concept_rows']))));
+            $intelDocumentId = count($sourceIds) === 1 ? $sourceIds[0] : (int) $doc->id;
+            $res['intelligence'] = $this->intelligence->store($tenant, $target, $ch, $chapterId, $extractionId, $res['concept_rows'], $intelDocumentId);
             $summary['intelligence'][$ch['key']] = $res['intelligence'];
             foreach (['topics', 'subtopics', 'concepts'] as $k) {
                 $summary['created'][$k] += $res['created'][$k];
@@ -534,21 +578,33 @@ final class TextbookPersistenceService
             })->max('topic_sort_order');
         $topicOrigin = DB::table('topic_master')->where('sub_institute_id', $tenant)
             ->where('textbook_document_id', $documentId)->where('textbook_chapter_key', $chapterKey)
-            ->get(['id', 'textbook_item_key'])->keyBy('textbook_item_key');
+            // The store/read-back rows below need ownership, parent and order
+            // metadata when an already stored textbook is approved again.
+            ->get(['id', 'textbook_item_key', 'textbook_document_id', 'textbook_parent_key', 'textbook_order', 'textbook_chapter_key'])
+            ->keyBy('textbook_item_key');
         $conceptOrigin = DB::table('lms_concept')->where('sub_institute_id', $tenant)
             ->where('textbook_document_id', $documentId)->where('textbook_chapter_key', $chapterKey)
-            ->get(['id', 'textbook_item_key'])->keyBy('textbook_item_key');
+            ->get(['id', 'textbook_item_key', 'textbook_document_id', 'textbook_parent_key', 'textbook_order', 'textbook_chapter_key'])
+            ->keyBy('textbook_item_key');
         foreach ((array) ($adoptions['topics'] ?? []) as $key => $id) {
             $row = DB::table('topic_master')->where('id', $id)->where('sub_institute_id', $tenant)->first();
             if ($row) {
                 $topicOrigin->put((string) $key, $row);
             }
         }
+        foreach ((array) ($adoptions['shared_topics'] ?? []) as $key => $id) {
+            $row = DB::table('topic_master')->where('id', $id)->where('sub_institute_id', $tenant)->first();
+            if ($row) $topicOrigin->put((string) $key, $row);
+        }
         foreach ((array) ($adoptions['concepts'] ?? []) as $key => $id) {
             $row = DB::table('lms_concept')->where('id', $id)->where('sub_institute_id', $tenant)->first();
             if ($row) {
                 $conceptOrigin->put((string) $key, $row);
             }
+        }
+        foreach ((array) ($adoptions['shared_concepts'] ?? []) as $key => $id) {
+            $row = DB::table('lms_concept')->where('id', $id)->where('sub_institute_id', $tenant)->first();
+            if ($row) $conceptOrigin->put((string) $key, $row);
         }
 
         $created = ['topics' => 0, 'subtopics' => 0, 'concepts' => 0];
@@ -563,6 +619,7 @@ final class TextbookPersistenceService
             $key = (string) $t['key'];
             $order = $topicOrder++;
             $old = $topicOrigin[$key] ?? null;
+            $shared = $old !== null && (int) ($old->textbook_document_id ?? 0) !== $documentId;
             $values = [
                 'sub_institute_id' => $tenant,
                 'chapter_id' => $chapterId,
@@ -582,7 +639,11 @@ final class TextbookPersistenceService
                 'textbook_order' => $order,
                 'updated_at' => now(),
             ];
-            if ($old !== null) {
+            if ($shared) {
+                $id = (int) $old->id;
+                $matched[$main === 0 ? 'topics' : 'subtopics']++;
+                $isNew = false;
+            } elseif ($old !== null) {
                 $id = (int) $old->id;
                 DB::table('topic_master')->where('id', $id)->update($values);
                 $matched[$main === 0 ? 'topics' : 'subtopics']++;
@@ -597,8 +658,12 @@ final class TextbookPersistenceService
             $usedTopics[$key] = $id;
             $topicRows[$id] = [
                 'id' => $id, 'main' => $main, 'page' => $t['page'], 'new' => $isNew,
-                'key' => $key, 'parent_key' => $parentKey, 'order' => $order, 'name' => (string) $t['name'],
-                'document_id' => $documentId, 'chapter_key' => $chapterKey,
+                'key' => $shared ? (string) ($old->textbook_item_key ?? $key) : $key,
+                'parent_key' => $shared ? ($old->textbook_parent_key ?? null) : $parentKey,
+                'order' => $shared ? (int) ($old->textbook_order ?? $order) : $order, 'name' => (string) $t['name'],
+                'document_id' => $shared ? (int) ($old->textbook_document_id ?? $documentId) : $documentId,
+                'chapter_key' => $shared ? (string) ($old->textbook_chapter_key ?? $chapterKey) : $chapterKey,
+                'item_key' => $shared ? (string) ($old->textbook_item_key ?? $key) : $key,
             ];
 
             return $id;
@@ -606,6 +671,7 @@ final class TextbookPersistenceService
         $storeConcept = function (array $c, int $topicId, string $topicKey, string $topicName, int $order) use ($conceptOrigin, &$usedConcepts, &$created, &$matched, &$conceptRows, $tenant, $target, $chapterId, $extractionId, $documentId, $chapterKey, $ch): void {
             $key = (string) $c['key'];
             $old = $conceptOrigin[$key] ?? null;
+            $shared = $old !== null && (int) ($old->textbook_document_id ?? 0) !== $documentId;
             $values = [
                 'name' => mb_substr(trim((string) $c['name']), 0, 191),
                 'description' => $c['description'],
@@ -627,7 +693,11 @@ final class TextbookPersistenceService
                 'textbook_order' => $order,
                 'updated_at' => now(),
             ];
-            if ($old !== null) {
+            if ($shared) {
+                $id = (int) $old->id;
+                $matched['concepts']++;
+                $isNew = false;
+            } elseif ($old !== null) {
                 $id = (int) $old->id;
                 DB::table('lms_concept')->where('id', $id)->update($values);
                 $matched['concepts']++;
@@ -645,8 +715,12 @@ final class TextbookPersistenceService
                 'id' => $id, 'topic' => $topicId, 'page' => $c['page'], 'pages' => $c['pages'], 'new' => $isNew,
                 'text' => $this->conceptText($c), 'intel' => $c['intelligence'] ?? null, 'printed_pages' => $c['printed_pages'] ?? null,
                 'edits_hash' => !empty($c['intelligence_edits']) ? sha1(json_encode($c['intelligence_edits'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)) : null,
-                'name' => (string) $c['name'], 'ctx' => $topicName . ' ' . ($ch['name'] ?? ''), 'key' => $key,
-                'topic_key' => $topicKey, 'order' => $order, 'document_id' => $documentId, 'chapter_key' => $chapterKey,
+                'name' => (string) $c['name'], 'ctx' => $topicName . ' ' . ($ch['name'] ?? ''), 'topic_name' => $topicName, 'key' => $key,
+                'topic_key' => $shared ? (string) ($old->textbook_parent_key ?? $topicKey) : $topicKey,
+                'order' => $shared ? (int) ($old->textbook_order ?? $order) : $order,
+                'document_id' => $shared ? (int) ($old->textbook_document_id ?? $documentId) : $documentId,
+                'chapter_key' => $shared ? (string) ($old->textbook_chapter_key ?? $chapterKey) : $chapterKey,
+                'item_key' => $shared ? (string) ($old->textbook_item_key ?? $key) : $key,
             ];
         };
 
@@ -794,7 +868,7 @@ final class TextbookPersistenceService
                     || (string) $row->name !== (string) $expectedTopic['name']
                     || (int) $row->textbook_document_id !== (int) ($expectedTopic['document_id'] ?? 0)
                     || (string) $row->textbook_chapter_key !== (string) ($expectedTopic['chapter_key'] ?? '')
-                    || (string) $row->textbook_item_key !== (string) ($expectedTopic['key'] ?? '')
+                    || (string) $row->textbook_item_key !== (string) ($expectedTopic['item_key'] ?? $expectedTopic['key'] ?? '')
                     || (string) ($row->textbook_parent_key ?? '') !== (string) ($expectedTopic['parent_key'] ?? '')
                     || (int) $row->textbook_order !== (int) $expectedTopic['order']) {
                     throw new TextbookStoreException('A saved textbook topic did not retain its approved hierarchy or order.', [$key => ['The saved topic tree differs from the reviewed proposal.']], 500);
@@ -808,7 +882,7 @@ final class TextbookPersistenceService
                     || (string) $row->name !== (string) $expectedConcept['name']
                     || (int) $row->textbook_document_id !== (int) ($expectedConcept['document_id'] ?? 0)
                     || (string) $row->textbook_chapter_key !== (string) ($expectedConcept['chapter_key'] ?? '')
-                    || (string) $row->textbook_item_key !== (string) ($expectedConcept['key'] ?? '')
+                    || (string) $row->textbook_item_key !== (string) ($expectedConcept['item_key'] ?? $expectedConcept['key'] ?? '')
                     || (string) ($row->textbook_parent_key ?? '') !== (string) ($expectedConcept['topic_key'] ?? '')
                     || (int) $row->textbook_order !== (int) $expectedConcept['order']) {
                     throw new TextbookStoreException('A saved textbook concept did not retain its approved hierarchy or order.', [$key => ['The saved concept tree differs from the reviewed proposal.']], 500);

@@ -137,6 +137,7 @@ final class TextbookIntelligenceService
                 'existing' => ($chapterCtx['existing'] ?? [])[P::key($name)] ?? null,
                 'book_concepts' => $chapterCtx['book_concepts'] ?? [], 'chapter_curriculum' => $chapterCtx['chapter_curriculum'] ?? null, 'df' => $chapterCtx['df'] ?? [],
             ]);
+            $this->validateSections($c);
             if (!empty($c['intelligence_edits'])) {
                 $c['intelligence'] = $this->rules->applyDecisions($c['intelligence'], $c['intelligence_edits']);
             }
@@ -147,6 +148,28 @@ final class TextbookIntelligenceService
         }
 
         return $out;
+    }
+
+    /** @param array<string,mixed> $concept */
+    private function validateSections(array $concept): void
+    {
+        $sections = (array) ($concept['intelligence']['sections'] ?? []);
+        foreach (TextbookConceptIntelligence::SECTIONS as $key => $_label) {
+            $section = $sections[$key] ?? null;
+            $itemCount = is_array($section['items'] ?? null) ? count($section['items']) : 0;
+            if (!is_array($section) || !array_key_exists('status', $section) || !is_array($section['items'] ?? null)
+                || !array_key_exists('count', $section) || (int) $section['count'] !== $itemCount) {
+                throw new TextbookStoreException('Concept Intelligence validation failed.', [(string) $concept['key'] => ['Section "' . $key . '" is missing or its count is invalid.']], 422);
+            }
+            if ((int) $section['count'] === 0 && trim((string) ($section['reason'] ?? '')) === '') {
+                throw new TextbookStoreException('Concept Intelligence validation failed.', [(string) $concept['key'] => ['Section "' . $key . '" is empty without an explanation.']], 422);
+            }
+            foreach ($section['items'] as $item) {
+                if (!is_array($item) || count(array_filter($item, static fn ($value) => is_string($value) ? trim($value) !== '' : $value !== null && $value !== [])) === 0) {
+                    throw new TextbookStoreException('Concept Intelligence validation failed.', [(string) $concept['key'] => ['Section "' . $key . '" contains empty content.']], 422);
+                }
+            }
+        }
     }
 
     /**
@@ -319,7 +342,15 @@ final class TextbookIntelligenceService
             }
             $entry = $at !== null ? $entries[$at] : [];
             // Keep what the generator may have stored on the concept (type, difficulty, ...).
-            $entry['concept'] = array_merge((array) ($entry['concept'] ?? []), ['concept_id' => $id, 'concept_name' => (string) $r['name']]);
+            $topicId = (int) ($r['topic'] ?? 0);
+            $topicName = trim((string) ($r['topic_name'] ?? ''));
+            $conceptMeta = [
+                'concept_id' => $id,
+                'concept_name' => (string) $r['name'],
+                ...($topicId > 0 ? ['topic_id' => $topicId] : []),
+                ...($topicName !== '' ? ['topic_name' => $topicName] : []),
+            ];
+            $entry['concept'] = array_merge((array) ($entry['concept'] ?? []), $conceptMeta);
             $prevKeys = (array) ($entry['textbook_source']['keys'] ?? []);
             $keys = [];
             $clearedKeys = [];
@@ -329,19 +360,20 @@ final class TextbookIntelligenceService
                 if ($blobKey === null || ($s['status'] ?? '') === 'existing_system') {
                     continue;
                 }
-                if ($s['count'] < 1 || !empty($s['needs_review'])) {
+                if (($s['count'] ?? 0) < 1) {
                     if (in_array($blobKey, $prevKeys, true) && $k !== 'overview') {
                         unset($entry[$blobKey]);
                         $clearedKeys[] = $blobKey;
                     }
                     continue;
                 }
-                // An item a teacher still has to confirm, or rejected, is not stored; internal flags never reach the stored blob.
+                // Persist every populated section visible in the approved concept coverage (including derived/to-confirm items);
+                // drop only explicitly rejected items and strip internal UI review flags before writing to the table.
                 $s['items'] = array_values(array_map(static function ($i) {
                     unset($i['review'], $i['rejected'], $i['decision'], $i['ref'], $i['edited']);
 
                     return $i;
-                }, array_filter($s['items'], static fn ($i) => empty($i['review']) && empty($i['rejected']))));
+                }, array_filter((array) ($s['items'] ?? []), static fn ($i) => empty($i['rejected']))));
                 if ($s['items'] === []) {
                     if (in_array($blobKey, $prevKeys, true) && $k !== 'overview') {
                         unset($entry[$blobKey]);
@@ -404,15 +436,47 @@ final class TextbookIntelligenceService
             $written++;
         }
 
+        // Remove stale entries belonging to this same textbook whose concepts were hidden/superseded in lms_concept;
+        // curriculum-generated and AI-generated entries are never touched.
+        $activeOwnConceptIds = DB::table('lms_concept')
+            ->where('chapter_id', $chapterId)
+            ->where('textbook_document_id', $documentId)
+            ->where(fn ($q) => $q->whereNull('concept_show_hide')->orWhere('concept_show_hide', '<>', 0))
+            ->pluck('id')
+            ->map(fn ($cid) => (int) $cid)
+            ->flip()
+            ->all();
+        if ($activeOwnConceptIds !== []) {
+            $entries = array_values(array_filter($entries, static function ($e) use ($documentId, $activeOwnConceptIds) {
+                $ownerDoc = (int) ($e['textbook_source']['document_id'] ?? 0);
+                $cid = (int) ($e['concept']['concept_id'] ?? 0);
+                if ($ownerDoc === $documentId && $cid > 0 && !isset($activeOwnConceptIds[$cid])) {
+                    return false;
+                }
+
+                return true;
+            }));
+        }
+
         $blob['concepts'] = array_values($entries);
         $blob['textbook_extraction'] = ['document_id' => $documentId, 'method' => 'textbook-intelligence-v2'];
         $json = json_encode($blob, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $columns = array_flip(Schema::getColumnListing('semantic_intelligence'));
+        $colPayloads = $this->buildColumnPayloads($entries, $row);
         $createdRow = false;
         if ($row) {
-            DB::table('semantic_intelligence')->where('id', $row->id)->update(['full_intelegance_json' => $json, 'total_concepts' => max((int) $row->total_concepts, count($entries), $this->visibleConceptCount($chapterId)), 'updated_at' => now()]);
+            $updateData = array_intersect_key(
+                $colPayloads + [
+                    'full_intelegance_json' => $json,
+                    'total_concepts' => max((int) $row->total_concepts, count($entries), $this->visibleConceptCount($chapterId)),
+                    'updated_at' => now(),
+                ],
+                $columns
+            );
+            DB::table('semantic_intelligence')->where('id', $row->id)->update($updateData);
             $rowId = (int) $row->id;
         } else {
-            $data = [
+            $data = $colPayloads + [
                 'extraction_id' => $extractionId, 'standard_id' => $target['standard_id'], 'subject_id' => $target['subject_id'], 'chapter_id' => $chapterId,
                 'subject_name' => $target['subject_name'] ?? null,
                 'standard' => preg_match('/\d{1,2}/', (string) ($target['standard_name'] ?? ''), $m) ? (int) $m[0] : null,
@@ -421,20 +485,41 @@ final class TextbookIntelligenceService
                 'total_concepts' => max(count($entries), $this->visibleConceptCount($chapterId)), 'full_intelegance_json' => $json, 'qulity_flag' => 'textbook_rules',
                 'sub_institute_id' => $tenant, 'created_at' => now(), 'updated_at' => now(),
             ];
-            $rowId = (int) DB::table('semantic_intelligence')->insertGetId(array_intersect_key($data, array_flip(Schema::getColumnListing('semantic_intelligence'))));
+            $rowId = (int) DB::table('semantic_intelligence')->insertGetId(array_intersect_key($data, $columns));
             $createdRow = true;
         }
 
         // Read back what the Teach/Learn screen will read: every written concept is there once, under its own id.
-        $check = json_decode((string) DB::table('semantic_intelligence')->where('id', $rowId)->value('full_intelegance_json'), true)['concepts'] ?? [];
+        $readBack = json_decode((string) DB::table('semantic_intelligence')->where('id', $rowId)->value('full_intelegance_json'), true);
+        $check = is_array($readBack) && is_array($readBack['concepts'] ?? null) ? $readBack['concepts'] : [];
         $count = [];
+        $entryById = [];
         foreach ($check as $e) {
             $cid = (int) ($e['concept']['concept_id'] ?? 0);
             $count[$cid] = ($count[$cid] ?? 0) + 1;
+            if ($cid > 0) {
+                $entryById[$cid] = $e;
+            }
         }
         foreach ($with as $r) {
-            if (($count[(int) $r['id']] ?? 0) > 1) {
-                throw new TextbookStoreException('Concept Intelligence was written twice for one concept; nothing was saved.', [(string) $r['name'] => ['Duplicate entry.']]);
+            $conceptId = (int) $r['id'];
+            if (($count[$conceptId] ?? 0) !== 1) {
+                throw new TextbookStoreException('Concept Intelligence was not stored exactly once for this concept.', [(string) $r['name'] => ['The stored concept mapping is missing or duplicated.']]);
+            }
+            $storedEntry = $entryById[$conceptId] ?? [];
+            if ((string) ($storedEntry['concept']['concept_name'] ?? '') !== (string) $r['name']) {
+                throw new TextbookStoreException('Concept Intelligence is linked to the wrong stored concept.', [(string) $r['name'] => ['The concept id and stored name do not match.']]);
+            }
+            $storedKeys = array_flip((array) ($storedEntry['textbook_source']['keys'] ?? []));
+            foreach ($r['intel']['sections'] as $sectionKey => $section) {
+                $blobKey = TextbookConceptIntelligence::BLOB_KEY[$sectionKey] ?? null;
+                $nonRejected = array_filter((array) ($section['items'] ?? []), static fn ($i) => empty($i['rejected']));
+                if ($blobKey === null || ($section['status'] ?? '') === 'existing_system' || (int) ($section['count'] ?? 0) < 1 || $nonRejected === []) {
+                    continue;
+                }
+                if (!isset($storedKeys[$blobKey]) && empty($storedEntry[$blobKey]) && !($sectionKey === 'overview' && !empty($storedEntry['concept']['definition']))) {
+                    throw new TextbookStoreException('Concept Intelligence read-back validation failed.', [(string) $r['name'] => ['Approved section "' . $sectionKey . '" is missing from the stored concept.']]);
+                }
             }
         }
 
@@ -468,6 +553,7 @@ final class TextbookIntelligenceService
             return;
         }
         $removeSet = array_flip(array_map('intval', $conceptIds));
+        $removeNames = [];
         $kept = [];
         $changed = false;
         foreach ($blob['concepts'] as $entry) {
@@ -478,6 +564,10 @@ final class TextbookIntelligenceService
             $ownerDoc = (int) ($entry['textbook_source']['document_id'] ?? 0);
             if ($cid > 0 && isset($removeSet[$cid]) && ($ownerDoc === 0 || $ownerDoc === $documentId)) {
                 $changed = true;
+                $cname = P::key((string) ($entry['concept']['concept_name'] ?? ''));
+                if ($cname !== '') {
+                    $removeNames[$cname] = true;
+                }
                 continue;
             }
             $kept[] = $entry;
@@ -487,10 +577,159 @@ final class TextbookIntelligenceService
         }
         $blob['concepts'] = array_values($kept);
         $json = json_encode($blob, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
-        DB::table('semantic_intelligence')->where('id', $row->id)->update([
-            'full_intelegance_json' => $json,
-            'total_concepts' => max(count($kept), $this->visibleConceptCount($chapterId)),
-            'updated_at' => now(),
-        ]);
+        $columns = array_flip(Schema::getColumnListing('semantic_intelligence'));
+        $colPayloads = $this->buildColumnPayloads($blob['concepts'], $row, $removeSet, $removeNames);
+        DB::table('semantic_intelligence')->where('id', $row->id)->update(array_intersect_key(
+            $colPayloads + [
+                'full_intelegance_json' => $json,
+                'total_concepts' => max(count($kept), $this->visibleConceptCount($chapterId)),
+                'updated_at' => now(),
+            ],
+            $columns
+        ));
+    }
+
+    /**
+     * Projects textbook-managed concept intelligence sections into each dedicated `semantic_intelligence` table
+     * column (`knowledge`, `ability`, `skill`, ..., `assessment_rubrics`, `learning_objective`) while preserving
+     * any curriculum-generated or AI-generated items already present in those columns.
+     *
+     * @param list<array<string,mixed>> $entries
+     * @param array<int,mixed> $extraRemoveIds
+     * @param array<string,bool> $extraRemoveNames
+     * @return array<string,string|null>
+     */
+    private function buildColumnPayloads(array $entries, ?object $existingRow, array $extraRemoveIds = [], array $extraRemoveNames = []): array
+    {
+        $columnMap = [
+            'knowledge' => 'knowledge_items',
+            'ability' => 'abilities',
+            'skill' => 'skills',
+            'competency' => 'competencies',
+            'blooms_level' => 'blooms',
+            'dok' => 'dok',
+            'prerequisites' => 'prerequisites',
+            'misconceptions' => 'misconceptions',
+            'real_world_applications' => 'real_world_applications',
+            'pedagogy' => 'pedagogy_recommendations',
+            'learning_objectives' => 'learning_objectives',
+            'learning_outcomes' => 'learning_outcomes',
+            'assessment_blueprint' => 'assessment_blueprint',
+            'assessment_rubrics' => 'assessment_rubrics',
+        ];
+
+        $out = [];
+        $mergedObjectives = [];
+        foreach ($columnMap as $col => $blobKey) {
+            $colManagedIds = $extraRemoveIds;
+            $colManagedNames = $extraRemoveNames;
+            $colEntries = [];
+            foreach ($entries as $entry) {
+                if (!is_array($entry) || empty($entry['textbook_source'])) {
+                    continue;
+                }
+                $entryKeys = (array) ($entry['textbook_source']['keys'] ?? []);
+                if (!in_array($blobKey, $entryKeys, true)) {
+                    continue;
+                }
+                $cid = (int) ($entry['concept']['concept_id'] ?? 0);
+                $cname = trim((string) ($entry['concept']['concept_name'] ?? ''));
+                if ($cid > 0) {
+                    $colManagedIds[$cid] = true;
+                }
+                if ($cname !== '') {
+                    $colManagedNames[P::key($cname)] = true;
+                }
+                $colEntries[] = $entry;
+            }
+
+            $kept = [];
+            if ($existingRow && is_string($existingRow->$col ?? null) && $existingRow->$col !== '') {
+                $decoded = json_decode($existingRow->$col, true);
+                if (is_array($decoded)) {
+                    foreach ($decoded as $item) {
+                        if (!is_array($item)) {
+                            continue;
+                        }
+                        $itemCid = (int) ($item['concept_id'] ?? 0);
+                        $itemOwnerName = $col === 'prerequisites'
+                            ? P::key((string) ($item['_parent_concept'] ?? ''))
+                            : P::key((string) ($item['concept_name'] ?? ''));
+                        if (($itemCid > 0 && isset($colManagedIds[$itemCid])) || ($itemOwnerName !== '' && isset($colManagedNames[$itemOwnerName]))) {
+                            continue;
+                        }
+                        $kept[] = $item;
+                    }
+                }
+            }
+
+            $added = [];
+            foreach ($colEntries as $entry) {
+                $val = $entry[$blobKey] ?? null;
+                if (empty($val) || !is_array($val)) {
+                    continue;
+                }
+                $cMeta = (array) ($entry['concept'] ?? []);
+                $cid = (int) ($cMeta['concept_id'] ?? 0);
+                $cname = trim((string) ($cMeta['concept_name'] ?? ''));
+                $tid = isset($cMeta['topic_id']) ? (int) $cMeta['topic_id'] : null;
+                $tname = isset($cMeta['topic_name']) ? trim((string) $cMeta['topic_name']) : '';
+                $base = array_filter([
+                    'concept_id' => $cid > 0 ? $cid : null,
+                    'concept_name' => $cname !== '' ? $cname : null,
+                    'topic_id' => ($tid !== null && $tid > 0) ? $tid : null,
+                    'topic_name' => $tname !== '' ? $tname : null,
+                ], static fn ($v) => $v !== null);
+
+                if ($col === 'assessment_rubrics') {
+                    $rubricItems = array_values(array_filter((array) ($val['items'] ?? []), 'is_array'));
+                    if ($rubricItems !== []) {
+                        $added[] = $base + ['items' => $rubricItems];
+                    }
+                    continue;
+                }
+
+                foreach ($val as $item) {
+                    if (!is_array($item)) {
+                        continue;
+                    }
+                    if ($col === 'prerequisites') {
+                        $prereqMeta = array_filter([
+                            'concept_id' => $cid > 0 ? $cid : null,
+                            '_parent_concept' => $cname !== '' ? $cname : null,
+                            'topic_id' => ($tid !== null && $tid > 0) ? $tid : null,
+                            'topic_name' => $tname !== '' ? $tname : null,
+                        ], static fn ($v) => $v !== null);
+                        $added[] = $item + $prereqMeta;
+                    } else {
+                        $added[] = $item + $base;
+                    }
+                }
+            }
+
+            $merged = array_merge($kept, $added);
+            if ($col === 'learning_objectives') {
+                $mergedObjectives = $merged;
+            }
+            $out[$col] = $merged !== []
+                ? json_encode($merged, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)
+                : null;
+        }
+
+        $objectiveLines = [];
+        foreach ($mergedObjectives as $objItem) {
+            $txt = trim((string) ($objItem['objective'] ?? ''));
+            if ($txt !== '' && !in_array($txt, $objectiveLines, true)) {
+                $objectiveLines[] = $txt;
+            }
+        }
+        if ($objectiveLines === [] && $existingRow && is_string($existingRow->learning_objective ?? null) && trim($existingRow->learning_objective) !== '') {
+            // Preserve non-textbook single-line objective when merged learning_objectives had no replacements.
+            $out['learning_objective'] = trim((string) $existingRow->learning_objective);
+        } else {
+            $out['learning_objective'] = $objectiveLines !== [] ? implode("\n", $objectiveLines) : null;
+        }
+
+        return $out;
     }
 }
