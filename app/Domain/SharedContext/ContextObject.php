@@ -85,7 +85,22 @@ final class ContextObject
         public readonly string $assemblyTimestamp,
         public readonly string $accessControlResult,
         public readonly int $contextSchemaVersion = self::SCHEMA_VERSION,
+        public readonly int $ttlSeconds = 300,
+        public readonly bool $isDurable = false,
+        public readonly ?string $expiresAt = null,
     ) {
+    }
+
+    public function isExpired(?\DateTimeImmutable $now = null): bool
+    {
+        if ($this->isDurable || $this->expiresAt === null) {
+            return false;
+        }
+
+        $current = $now ?? new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+        $expiry = new \DateTimeImmutable($this->expiresAt);
+
+        return $current >= $expiry;
     }
 
     /**
@@ -123,6 +138,9 @@ final class ContextObject
             'trace_id' => $this->traceId,
             'assembly_timestamp' => $this->assemblyTimestamp,
             'access_control_result' => $this->accessControlResult,
+            'ttl_seconds' => $this->ttlSeconds,
+            'is_durable' => $this->isDurable,
+            'expires_at' => $this->expiresAt,
         ];
     }
 }

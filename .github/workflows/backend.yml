@@ -1,0 +1,129 @@
+name: Backend CI
+
+# This repo's phpunit.xml has NO sqlite override (see tests/Feature/GraphRag's
+# own test docblocks and docs/shared-graph-rag/TEST_RESULTS.md) -- every test
+# runs against a real MySQL-protocol database. In local dev that's a shared
+# server (see .env); in CI it has to be a throwaway service container instead
+# -- never the shared dev server, which a CI runner must not be able to reach
+# or mutate. DB_DATABASE below is named `vivek_erp` to mirror that real
+# connection's database name (see .env.example's DB_* defaults and this
+# workflow's own env step), even though the schema it holds here is freshly
+# migrated and empty, not a copy of the shared dev database's data.
+#
+# Disclosed, not hidden: this product's real dev/production database is
+# MariaDB, not MySQL (see app/Services/PAL/ContentModel/ContentEmbeddingService
+# ::cosineSimilarity()'s own docblock: "No DB vector extension (MariaDB here
+# has none either)"). The `mysql:8.0` service image below is what this task
+# was specified to use (a `services: mysql:` block) and is a close
+# approximation, not a guaranteed match for every MariaDB-specific SQL
+# dialect difference.
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  phpunit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: vivek_erp
+          MYSQL_USER: vivek_user
+          MYSQL_PASSWORD: vivek_password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      DB_CONNECTION: mysql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_DATABASE: vivek_erp
+      DB_USERNAME: vivek_user
+      DB_PASSWORD: vivek_password
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.2"
+          extensions: mbstring, bcmath, pdo_mysql, curl, gd, zip, exif, pcntl, intl, xml
+          coverage: none
+
+      - name: Get composer cache directory
+        id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache composer dependencies
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: ${{ runner.os }}-composer-${{ hashFiles('**/composer.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-composer-
+
+      - name: Install composer dependencies
+        run: composer install --no-interaction --no-progress --prefer-dist
+
+      - name: Prepare .env for CI
+        run: |
+          cp .env.example .env
+          php artisan key:generate --force
+          # Point at this job's own throwaway MySQL service container, never
+          # the shared dev server .env.example otherwise defaults toward.
+          php -r '
+            $env = file_get_contents(".env");
+            $env = preg_replace("/^DB_CONNECTION=.*/m", "DB_CONNECTION=mysql", $env);
+            $env = preg_replace("/^DB_HOST=.*/m", "DB_HOST=127.0.0.1", $env);
+            $env = preg_replace("/^DB_PORT=.*/m", "DB_PORT=3306", $env);
+            $env = preg_replace("/^DB_DATABASE=.*/m", "DB_DATABASE=vivek_erp", $env);
+            $env = preg_replace("/^DB_USERNAME=.*/m", "DB_USERNAME=vivek_user", $env);
+            $env = preg_replace("/^DB_PASSWORD=.*/m", "DB_PASSWORD=vivek_password", $env);
+            file_put_contents(".env", $env);
+          '
+
+      - name: Wait for MySQL service to accept connections
+        run: |
+          for i in $(seq 1 30); do
+            if mysqladmin ping -h 127.0.0.1 -P 3306 -u vivek_user -pvivek_password --silent; then
+              echo "MySQL is up."
+              exit 0
+            fi
+            echo "Waiting for MySQL... ($i/30)"
+            sleep 2
+          done
+          echo "MySQL did not become ready in time." >&2
+          exit 1
+
+      - name: Run database migrations
+        run: php artisan migrate --force
+
+      - name: Run the full PHPUnit suite
+        # NOT `php artisan test`: this repo has an unrelated, pre-existing
+        # `app/Console/Commands/TestFunction.php` registering its OWN
+        # `test` artisan command ($signature = 'test'), which silently
+        # shadows Laravel's built-in TestCommand and does not accept
+        # `--filter` or run PHPUnit at all. Confirmed while building this
+        # workflow (`php artisan test --filter=GraphRag` fails with
+        # "The --filter option does not exist", even though
+        # docs/shared-graph-rag/TEST_RESULTS.md documents that exact
+        # command). Calling `vendor/bin/phpunit` directly sidesteps that
+        # collision entirely; it is not touched by this change.
+        run: vendor/bin/phpunit
+
+      - name: Run the critical-security group (fails the build on failure)
+        run: vendor/bin/phpunit --group critical-security

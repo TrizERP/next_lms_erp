@@ -10,6 +10,7 @@ use App\Services\PAL\Coherence\GraphRagRetriever;
 use App\Services\PAL\ContentModel\ContentEmbeddingService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
+use PHPUnit\Framework\Attributes\Group;
 use Tests\TestCase;
 
 /**
@@ -195,6 +196,7 @@ class EvidenceOrchestratorTest extends TestCase
         $this->assertStringContainsString('denominator', $misconception->evidenceContent);
     }
 
+    #[Group('critical-security')]
     public function test_a_student_cannot_retrieve_coherence_evidence_for_another_student(): void
     {
         $this->fakeContent([]);
@@ -236,6 +238,7 @@ class EvidenceOrchestratorTest extends TestCase
         $this->assertCount(1, $result->items);
     }
 
+    #[Group('critical-security')]
     public function test_staff_is_restricted_to_their_own_allowed_student_ids(): void
     {
         $this->fakeContent([]);
@@ -266,6 +269,7 @@ class EvidenceOrchestratorTest extends TestCase
         $this->assertCount(1, $allowed->items);
     }
 
+    #[Group('critical-security')]
     public function test_an_empty_restricted_student_ids_list_means_reaches_nobody(): void
     {
         $this->fakeContent([]);
@@ -287,6 +291,7 @@ class EvidenceOrchestratorTest extends TestCase
         $this->assertSame([], $result->items, 'an empty restrictedStudentIds array must deny, not be treated as unrestricted');
     }
 
+    #[Group('critical-security')]
     public function test_with_no_context_at_all_coherence_evidence_is_never_retrieved(): void
     {
         $this->fakeContent([]);
