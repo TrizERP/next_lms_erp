@@ -334,6 +334,27 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
         return ['ids' => $picked, 'quota' => $quota, 'wanted' => $wanted, 'supply' => $supply];
     }
 
+    /**
+     * Allocate disjoint question sets in paper-type order.
+     *
+     * @param list<array<string,mixed>> $pool
+     * @param list<string> $types
+     * @return array<string,list<int>>
+     */
+    public static function selectDistinctQuestionSets(array $pool, array $types, int $count, int $easyPct, int $hardPct): array
+    {
+        $remaining = $pool;
+        $sets = [];
+        foreach (array_values(array_unique($types)) as $type) {
+            $ids = self::selectQuestions($remaining, $count, $easyPct, $hardPct)['ids'];
+            $sets[$type] = $ids;
+            $selected = array_fill_keys($ids, true);
+            $remaining = array_values(array_filter($remaining, fn ($question) => ! isset($selected[(int) ($question['id'] ?? 0)])));
+        }
+
+        return $sets;
+    }
+
     /** @param list<array<string,mixed>> $rows @return list<array{value:string,count:int}> */
     private function spread(array $rows, string $key, string $empty = 'Not set'): array
     {
@@ -481,9 +502,9 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
     /**
      * What the chapter has, paper type by paper type, counted from the database now.
      *
-     * The paper types are the school's own (the values of the Paper Type dropdown: QuestionPaperAssemblyService::paperTypes). A type is done when
-     * the school already has a paper of that type made only of this chapter's questions. For the others, ten questions are set aside, in the
-     * dropdown's order, from the chapter's valid questions that no paper uses yet and that no earlier type has taken, mixed by difficulty and
+     * The paper types are the school's own (the values of the Paper Type dropdown: QuestionPaperAssemblyService::paperTypes). A type is done only
+     * when the school already has a paper of that type with ten distinct questions from this chapter. For the others, ten questions are set aside,
+     * in dropdown order, from the chapter's valid questions that no paper uses yet and that no earlier type has taken, mixed by difficulty and
      * concept (selectQuestions). What cannot be set aside is what must be generated.
      *
      * @param list<array<string,mixed>> $pool
@@ -505,9 +526,11 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
             if ($ids === [] || count(array_diff_key(array_flip($ids), $inChapter)) > 0) {
                 continue; // a paper that is not made only of this chapter's questions is not this chapter's paper
             }
-            $byType[(string) $p->exam_type] ??= $p;
             foreach ($ids as $i) {
                 $used[$i] = true;
+            }
+            if (count($ids) === self::PAPER_QUESTIONS && count(array_unique($ids)) === self::PAPER_QUESTIONS) {
+                $byType[(string) $p->exam_type] ??= $p;
             }
         }
 
@@ -515,6 +538,8 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
         $baseline = Cache::get($this->baselineKey($inst, $cid));
         $easy = isset($options['easy_pct']) ? (int) $options['easy_pct'] : 30;
         $hard = isset($options['hard_pct']) ? (int) $options['hard_pct'] : 20;
+        $newTypes = array_values(array_filter($types, fn ($type) => ! isset($byType[$type])));
+        $selectedByType = self::selectDistinctQuestionSets($free, $newTypes, self::PAPER_QUESTIONS, $easy, $hard);
 
         $rows = [];
         $missing = 0;
@@ -526,8 +551,7 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
                 $rows[] = ['type' => $t, 'paper_id' => (int) $p->id, 'paper_name' => (string) $p->paper_name, 'ids' => $this->ids($p->question_ids), 'have' => (int) $p->total_ques, 'new' => 0, 'missing' => 0];
                 continue;
             }
-            $pick = self::selectQuestions($free, self::PAPER_QUESTIONS, $easy, $hard)['ids'];
-            $free = array_values(array_filter($free, fn ($q) => ! in_array($q['id'], $pick, true)));
+            $pick = $selectedByType[$t] ?? [];
             foreach ($pick as $i) {
                 $taken[$i] = ($taken[$i] ?? 0) + 1;
             }
@@ -1110,6 +1134,79 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
         return "ea-queue:{$inst}";
     }
 
+    private function queuePriorityKey(int $inst): string
+    {
+        return "ea-queue:{$inst}:priority-request";
+    }
+
+    private function queueBackfillRequestKey(int $inst): string
+    {
+        return "ea-queue:{$inst}:missing-paper-backfill";
+    }
+
+    private function queuePriorityLockKey(int $inst): string
+    {
+        return "ea-queue:{$inst}:priority-lock";
+    }
+
+    /** Preserve the active loop, and temporarily replace it with a one-chapter priority run. */
+    public static function suspendQueueForPriority(array $queue, array $chapter, array $priority): array
+    {
+        $paused = $queue;
+        $paused['resume_status'] = $queue['status'] ?? 'running';
+        $paused['status'] = 'paused';
+        $paused['current_activity'] = 'Paused for a selected priority chapter.';
+
+        $chapter['state'] = 'pending';
+        $chapter['note'] = 'Priority chapter requested.';
+        $queue['paused_loop'] = $paused;
+        $queue['chapters'] = [$chapter];
+        $queue['index'] = 0;
+        $queue['status'] = 'running';
+        $queue['current_agent'] = null;
+        $queue['run_id'] = null;
+        $queue['waiting'] = null;
+        $queue['approvals'] = [];
+        $queue['batches'] = [];
+        $queue['priority'] = $priority;
+        $queue['consecutive_failures'] = 0;
+        unset($queue['papers_synced_at']);
+
+        return $queue;
+    }
+
+    /** Restore the prior loop after the isolated priority run reaches a terminal chapter state. */
+    public static function restorePausedQueueAfterPriority(array $queue): array
+    {
+        $paused = $queue['paused_loop'] ?? null;
+        if (! is_array($paused)) {
+            return $queue;
+        }
+
+        $priority = $queue['priority'] ?? null;
+        $resumeStatus = (string) ($paused['resume_status'] ?? 'running');
+        unset($paused['resume_status']);
+        $paused['status'] = $resumeStatus;
+        $paused['current_agent'] = null;
+        $paused['waiting'] = null;
+        $paused['approvals'] = [];
+        $paused['priority'] = $priority;
+        $priorityState = (string) ($priority['state'] ?? 'completed');
+        $priorityName = (string) ($priority['chapter_name'] ?? 'Selected chapter');
+        $paused['current_activity'] = "Priority chapter {$priorityName} {$priorityState}; original loop resumed.";
+
+        if (isset($paused['agent_statuses']) && is_array($paused['agent_statuses'])) {
+            foreach ($paused['agent_statuses'] as &$agent) {
+                if (($agent['status'] ?? '') === 'running') {
+                    $agent['status'] = 'pending';
+                }
+            }
+            unset($agent);
+        }
+
+        return $paused;
+    }
+
     /** @return array<string,mixed>|null */
     private function queueRaw(int $inst): ?array
     {
@@ -1340,12 +1437,67 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
             $this->queueSave($inst, $s);
         }
 
+        $priorityRequest = Cache::get($this->queuePriorityKey($inst));
+        if (is_array($priorityRequest['priority'] ?? null)) {
+            $s['priority'] = $priorityRequest['priority'];
+            if (! in_array($s['status'] ?? null, ['running', 'completed'], true)) {
+                $s['priority']['state'] = 'cancelled';
+                $s['priority']['note'] = 'The chapter loop ended before this priority request could run.';
+                $s['priority']['finished_at'] = Carbon::now()->toIso8601String();
+                Cache::forget($this->queuePriorityKey($inst));
+            }
+        }
+
         $progress = self::computeQueueProgress($s['chapters']);
         $idx = (int) ($s['index'] ?? 0);
         $curCh = $s['chapters'][$idx] ?? null;
         if (is_array($curCh)) {
             $curCh['index'] = $idx;
             $curCh['number'] = $idx + 1;
+        }
+
+        $pausedLoop = $s['paused_loop'] ?? null;
+        if (is_array($pausedLoop)) {
+            $pausedChapters = (array) ($pausedLoop['chapters'] ?? []);
+            $pausedProgress = self::computeQueueProgress($pausedChapters);
+            $pausedIndex = (int) ($pausedLoop['index'] ?? 0);
+            $pausedChapter = $pausedChapters[$pausedIndex] ?? null;
+            if (is_array($pausedChapter)) {
+                $pausedChapter['index'] = $pausedIndex;
+                $pausedChapter['number'] = $pausedIndex + 1;
+            }
+            $s['paused_loop'] = [
+                'status' => 'paused',
+                'index' => $pausedIndex,
+                'total' => count($pausedChapters),
+                'current_chapter' => $pausedChapter,
+                'progress' => $pausedProgress['chapters'],
+            ];
+        }
+
+        $backfill = $s['backfill'] ?? null;
+        $backfillRequest = Cache::get($this->queueBackfillRequestKey($inst));
+        if (is_array($backfillRequest) && ($backfill['status'] ?? null) !== 'running') {
+            $backfillChapters = array_map(static fn (array $chapter) => $chapter + [
+                'state' => 'pending',
+                'papers_saved' => 0,
+                'missing_types' => [],
+                'note' => null,
+            ], (array) ($backfillRequest['chapters'] ?? []));
+            $backfill = [
+                'status' => 'queued',
+                'chapters' => $backfillChapters,
+                'index' => 0,
+                'started_at' => $backfillRequest['requested_at'] ?? null,
+                'note' => 'Only missing paper types will be added; completed chapters and existing papers will not be restarted.',
+            ];
+        }
+        if (is_array($backfill)) {
+            $backfillChapters = (array) ($backfill['chapters'] ?? []);
+            $backfill['progress'] = self::computePaperBackfillProgress($backfillChapters);
+            $backfill['current_chapter'] = $backfillChapters[(int) ($backfill['index'] ?? 0)] ?? null;
+            unset($backfill['ctx']);
+            $s['backfill'] = $backfill;
         }
 
         unset($s['ctx']);
@@ -1362,6 +1514,41 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
     }
 
     /**
+     * Select only chapters already completed by the continuous queue.
+     *
+     * @param list<array<string,mixed>> $chapters
+     * @return list<array<string,mixed>>
+     */
+    public static function completedQueueChapters(array $chapters): array
+    {
+        return array_values(array_filter($chapters, static fn ($chapter) => is_array($chapter)
+            && ($chapter['state'] ?? null) === 'done'
+            && (int) ($chapter['id'] ?? 0) > 0));
+    }
+
+    /**
+     * @param list<array<string,mixed>> $chapters
+     * @return array{total:int,processed:int,completed:int,failed:int,skipped:int,pending:int,processing:int,papers_saved:int}
+     */
+    private static function computePaperBackfillProgress(array $chapters): array
+    {
+        $counts = ['completed' => 0, 'failed' => 0, 'skipped' => 0, 'pending' => 0, 'processing' => 0, 'papers_saved' => 0];
+        foreach ($chapters as $chapter) {
+            $state = (string) ($chapter['state'] ?? 'pending');
+            if (array_key_exists($state, $counts)) {
+                $counts[$state]++;
+            }
+            $counts['papers_saved'] += (int) ($chapter['papers_saved'] ?? 0);
+        }
+
+        return [
+            'total' => count($chapters),
+            'processed' => $counts['completed'] + $counts['failed'] + $counts['skipped'],
+            ...$counts,
+        ];
+    }
+
+    /**
      * @param list<int> $chapterIds in the order they are to be processed (empty = all chapters of the school)
      * @param array<string,mixed> $options easy_pct, hard_pct, auto_approve
      * @return array<string,mixed>
@@ -1369,7 +1556,9 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
     public function startQueue(int $inst, McpRequestContext $base, array $chapterIds, array $options): array
     {
         $cur = $this->queueRaw($inst);
-        if ($cur !== null && $cur['status'] === 'running') {
+        if (($cur !== null && $cur['status'] === 'running')
+            || Cache::has($this->queueBackfillRequestKey($inst))
+            || ($cur['backfill']['status'] ?? null) === 'running') {
             throw new \RuntimeException('A run is already in progress for this school. Stop it first, or wait for it to finish.');
         }
 
@@ -1422,34 +1611,224 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
         return $this->queueState($inst);
     }
 
+    /** Queue a paper-only pass over completed chapters without changing their sequence state. */
+    public function backfillMissingPapersForCompletedChapters(int $inst, McpRequestContext $base): array
+    {
+        $queue = $this->queueRaw($inst);
+        if ($queue === null) {
+            throw new \RuntimeException('There is no chapter sequence to check for completed chapters.');
+        }
+        if (in_array($queue['priority']['state'] ?? null, ['queued', 'running'], true)) {
+            throw new \RuntimeException('Wait for the selected chapter run to finish before adding missing papers.');
+        }
+        if (Cache::has($this->queueBackfillRequestKey($inst)) || ($queue['backfill']['status'] ?? null) === 'running') {
+            throw new \RuntimeException('A missing-paper pass is already queued or running.');
+        }
+
+        $completed = self::completedQueueChapters((array) ($queue['chapters'] ?? []));
+        if ($completed === []) {
+            throw new \RuntimeException('There are no completed chapters in this sequence to check.');
+        }
+
+        $request = [
+            'chapter_ids' => array_values(array_unique(array_map(static fn ($chapter) => (int) $chapter['id'], $completed))),
+            'chapters' => array_map(static fn (array $chapter) => array_intersect_key($chapter, array_flip(['id', 'name', 'standard', 'subject', 'standard_id', 'subject_id'])), $completed),
+            'ctx' => ['user' => $base->userId, 'role' => $base->role, 'profile' => $base->userProfileId, 'client' => $base->clientId, 'term' => $base->termId, 'admin' => $base->isAdmin],
+            'options' => (array) ($queue['options'] ?? ['easy_pct' => 30, 'hard_pct' => 20]),
+            'requested_at' => Carbon::now()->toIso8601String(),
+        ];
+        if (! Cache::add($this->queueBackfillRequestKey($inst), $request, 604800)) {
+            throw new \RuntimeException('A missing-paper pass was just queued. Refresh the queue to see its progress.');
+        }
+
+        $index = Cache::get(self::QUEUE_INDEX, []);
+        $index = is_array($index) ? $index : [];
+        Cache::forever(self::QUEUE_INDEX, array_values(array_unique(array_merge($index, [$inst]))));
+
+        return $this->queueState($inst) ?? throw new \RuntimeException('The chapter queue could not be read after queuing the missing-paper pass.');
+    }
+
+    /** Queue one school-owned chapter ahead of the active sequence, preserving the sequence to resume afterward. */
+    public function prioritizeQueue(int $inst, int $chapterId): array
+    {
+        $queue = $this->queueRaw($inst);
+        if ($queue === null || ! in_array($queue['status'] ?? null, ['running', 'waiting'], true)) {
+            throw new \RuntimeException('A chapter can only be prioritized while the chapter loop is running.');
+        }
+
+        $row = DB::table('chapter_master')
+            ->where('sub_institute_id', $inst)
+            ->where('id', $chapterId)
+            ->first(['id', 'chapter_name', 'standard_id', 'subject_id']);
+        if ($row === null) {
+            throw new \RuntimeException('The selected chapter does not belong to this school.');
+        }
+
+        $lk = $this->lk();
+        $chapter = [
+            'id' => (int) $row->id,
+            'name' => (string) $row->chapter_name,
+            'standard_id' => (int) $row->standard_id,
+            'standard' => $this->std($lk, $row->standard_id),
+            'subject_id' => (int) $row->subject_id,
+            'subject' => $this->sub($lk, $row->subject_id),
+            'state' => 'pending',
+            'papers' => 0,
+            'note' => 'Queued for the next safe worker checkpoint.',
+        ];
+        $state = $this->queueState($inst);
+        if ($state === null) {
+            throw new \RuntimeException('The chapter loop ended before the priority request could be queued.');
+        }
+
+        $lock = Cache::lock($this->queuePriorityLockKey($inst), 10);
+        if (! $lock->get()) {
+            throw new \RuntimeException('Another priority chapter request is being processed. Try again shortly.');
+        }
+
+        try {
+            $queue = $this->queueRaw($inst);
+            if ($queue === null || ! in_array($queue['status'] ?? null, ['running', 'waiting'], true)) {
+                throw new \RuntimeException('The chapter loop is no longer running. Start a new run instead.');
+            }
+
+            $pending = Cache::get($this->queuePriorityKey($inst));
+            $activePriority = (array) ($queue['priority'] ?? []);
+            if (is_array($pending) || in_array($activePriority['state'] ?? null, ['queued', 'running'], true)) {
+                throw new \RuntimeException('A priority chapter is already queued or running. Wait for it to finish first.');
+            }
+
+            $priority = [
+                'chapter_id' => $chapter['id'],
+                'chapter_name' => $chapter['name'],
+                'standard' => $chapter['standard'],
+                'subject' => $chapter['subject'],
+                'state' => 'queued',
+                'note' => 'Queued for the next safe worker checkpoint; the existing loop will resume afterward.',
+                'requested_at' => Carbon::now()->toIso8601String(),
+                'finished_at' => null,
+                'run_id' => null,
+                'papers_saved' => 0,
+                'agents' => [],
+                'batches' => [],
+            ];
+            Cache::put($this->queuePriorityKey($inst), ['priority' => $priority, 'chapter' => $chapter], 604800);
+        } finally {
+            optional($lock)->release();
+        }
+
+        $state['priority'] = $priority;
+
+        return $state;
+    }
+
     /** @return array<string,mixed>|null */
     public function stopQueue(int $inst): ?array
     {
         $s = $this->queueRaw($inst);
-        if ($s !== null && in_array($s['status'], ['running', 'waiting'], true)) {
-            $s['status'] = 'stopped';
-            $s['waiting'] = null;
-            $s['current_agent'] = null;
-            $s['current_activity'] = 'Stopped by user.';
-            $s['note'] = 'Stopped. Start it again to carry on: every chapter is read again from the database, so nothing is repeated.';
-            foreach ($s['chapters'] as &$c) {
-                if ($c['state'] === 'running' || $c['state'] === 'waiting') {
-                    $c['state'] = 'pending';
-                }
-            }
-            unset($c);
-            if (isset($s['agent_statuses']) && is_array($s['agent_statuses'])) {
-                foreach ($s['agent_statuses'] as &$a) {
-                    if (($a['status'] ?? '') === 'running') {
-                        $a['status'] = 'pending';
+        $backfillRequested = Cache::has($this->queueBackfillRequestKey($inst));
+        if ($s !== null && (in_array($s['status'], ['running', 'waiting'], true)
+            || ($s['backfill']['status'] ?? null) === 'running'
+            || $backfillRequested)) {
+            if (in_array($s['status'], ['running', 'waiting'], true)) {
+                $s['status'] = 'stopped';
+                $s['waiting'] = null;
+                $s['current_agent'] = null;
+                $s['current_activity'] = 'Stopped by user.';
+                $s['note'] = 'Stopped by user. Completed chapters remain completed.';
+                foreach ($s['chapters'] as &$c) {
+                    if ($c['state'] === 'running' || $c['state'] === 'waiting') {
+                        $c['state'] = 'pending';
                     }
                 }
-                unset($a);
+                unset($c);
+                if (isset($s['agent_statuses']) && is_array($s['agent_statuses'])) {
+                    foreach ($s['agent_statuses'] as &$a) {
+                        if (($a['status'] ?? '') === 'running') {
+                            $a['status'] = 'pending';
+                        }
+                    }
+                    unset($a);
+                }
             }
+            if (in_array($s['priority']['state'] ?? null, ['queued', 'running'], true)) {
+                $s['priority']['state'] = 'cancelled';
+                $s['priority']['note'] = 'Priority run cancelled because the chapter loop was stopped.';
+                $s['priority']['finished_at'] = Carbon::now()->toIso8601String();
+            }
+            if (($s['backfill']['status'] ?? null) === 'running' || $backfillRequested) {
+                $s['backfill']['status'] = 'stopped';
+                $s['backfill']['note'] = 'Stopped by user. Completed chapters and saved papers were left unchanged.';
+                $s['backfill']['finished_at'] = Carbon::now()->toIso8601String();
+                if (isset($s['backfill']['chapters']) && is_array($s['backfill']['chapters'])) {
+                    foreach ($s['backfill']['chapters'] as &$backfillChapter) {
+                        if (($backfillChapter['state'] ?? null) === 'running') {
+                            $backfillChapter['state'] = 'pending';
+                        }
+                    }
+                    unset($backfillChapter);
+                }
+            }
+            Cache::forget($this->queueBackfillRequestKey($inst));
             $this->queueSave($inst, $s);
+
+            $priorityLock = Cache::lock($this->queuePriorityLockKey($inst), 10);
+            if ($priorityLock->get()) {
+                Cache::forget($this->queuePriorityKey($inst));
+                $priorityLock->release();
+            }
         }
 
         return $this->queueState($inst);
+    }
+
+    /** Apply a queued priority chapter only at a safe boundary between chapter runs. */
+    private function applyQueuedPriority(int $inst, array $s): array
+    {
+        $lock = Cache::lock($this->queuePriorityLockKey($inst), 10);
+        if (! $lock->get()) {
+            return $s;
+        }
+
+        try {
+            $request = Cache::get($this->queuePriorityKey($inst));
+            if (! is_array($request) || ! is_array($request['chapter'] ?? null) || ! is_array($request['priority'] ?? null)) {
+                return $s;
+            }
+
+            $latest = $this->queueRaw($inst);
+            if ($latest === null || ! in_array($latest['status'] ?? null, ['running', 'completed'], true)) {
+                Cache::forget($this->queuePriorityKey($inst));
+                $latest ??= $s;
+                $latest['priority'] = array_merge($request['priority'], [
+                    'state' => 'cancelled',
+                    'note' => 'The chapter loop stopped before this priority request could run.',
+                    'finished_at' => Carbon::now()->toIso8601String(),
+                ]);
+                if ($this->queueRaw($inst) !== null) {
+                    $this->queueSave($inst, $latest);
+                }
+
+                return $latest;
+            }
+            if (! in_array($s['status'] ?? null, ['running', 'completed'], true)) {
+                return $s;
+            }
+
+            $s = self::suspendQueueForPriority($s, $request['chapter'], array_merge($request['priority'], [
+                'state' => 'queued',
+                'note' => 'Scheduled for the next safe checkpoint; the existing chapter loop will resume afterward.',
+            ]));
+            $s['agent_statuses'] = $this->buildAgentStatuses();
+            $s['started_at'] = $request['priority']['requested_at'];
+            $s['current_activity'] = 'Original chapter loop paused; running priority chapter ' . $request['priority']['chapter_name'] . '.';
+            $this->queueSave($inst, $s);
+            Cache::forget($this->queuePriorityKey($inst));
+
+            return $s;
+        } finally {
+            optional($lock)->release();
+        }
     }
 
     /** The person's approval for exactly what the run is waiting on. @return array<string,mixed>|null */
@@ -1467,6 +1846,167 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
         return $this->queueState($inst);
     }
 
+    private function initializePaperBackfillRequest(int $inst, array &$s): void
+    {
+        $request = Cache::pull($this->queueBackfillRequestKey($inst));
+        if (! is_array($request)) {
+            return;
+        }
+
+        $requestedIds = array_fill_keys(array_map('intval', (array) ($request['chapter_ids'] ?? [])), true);
+        $items = [];
+        foreach (self::completedQueueChapters((array) ($s['chapters'] ?? [])) as $chapter) {
+            $chapterId = (int) $chapter['id'];
+            if (! isset($requestedIds[$chapterId])) {
+                continue;
+            }
+            $items[] = array_intersect_key($chapter, array_flip(['id', 'name', 'standard', 'subject', 'standard_id', 'subject_id'])) + [
+                'state' => 'pending',
+                'papers_saved' => 0,
+                'missing_types' => [],
+                'note' => null,
+            ];
+        }
+
+        $s['backfill'] = [
+            'status' => $items === [] ? 'completed' : 'running',
+            'chapters' => $items,
+            'index' => 0,
+            'ctx' => (array) ($request['ctx'] ?? []),
+            'options' => (array) ($request['options'] ?? ['easy_pct' => 30, 'hard_pct' => 20]),
+            'started_at' => $request['requested_at'] ?? Carbon::now()->toIso8601String(),
+            'finished_at' => $items === [] ? Carbon::now()->toIso8601String() : null,
+            'note' => $items === [] ? 'No completed chapters remain in this sequence.' : 'Checking completed chapters and adding only missing paper types.',
+        ];
+        $this->queueSave($inst, $s);
+    }
+
+    private function advancePaperBackfill(int $inst, array $s): void
+    {
+        $backfill = (array) ($s['backfill'] ?? []);
+        $chapters = (array) ($backfill['chapters'] ?? []);
+        $index = (int) ($backfill['index'] ?? 0);
+        while ($index < count($chapters) && ($chapters[$index]['state'] ?? null) !== 'pending') {
+            $index++;
+        }
+        if ($index >= count($chapters)) {
+            $backfill['index'] = count($chapters);
+            $backfill['status'] = 'completed';
+            $backfill['finished_at'] = Carbon::now()->toIso8601String();
+            $backfill['note'] = 'Missing-paper check finished. Completed chapters were not restarted.';
+            $s['backfill'] = $backfill;
+            $this->queueSave($inst, $s);
+
+            return;
+        }
+
+        $backfill['index'] = $index;
+        $chapters[$index]['state'] = 'running';
+        $backfill['chapters'] = $chapters;
+        $backfill['current_chapter_id'] = (int) $chapters[$index]['id'];
+        $s['backfill'] = $backfill;
+        $this->queueSave($inst, $s);
+
+        $chapterId = (int) $chapters[$index]['id'];
+        $note = '';
+        $paperCount = 0;
+        $savedCount = 0;
+        $resultState = 'failed';
+        try {
+            $row = $this->chapterRow($inst, $chapterId);
+            if ($row === null) {
+                throw new \RuntimeException('The completed chapter no longer belongs to this school.');
+            }
+
+            $bank = app(ChapterQuestionBankFiller::class);
+            $pool = $bank->questionPool($inst, $chapterId);
+            $plan = $this->paperPlan($inst, $row, $pool, (array) ($backfill['options'] ?? []));
+            $todo = array_values(array_filter($plan['rows'], static fn ($paper) => $paper['paper_id'] === null));
+            $missingTypes = array_values(array_map(static fn ($paper) => (string) $paper['type'], $todo));
+            $short = array_filter($todo, static fn ($paper) => count($paper['ids']) !== self::PAPER_QUESTIONS);
+            $chapters[$index]['missing_types'] = $missingTypes;
+
+            if ($todo === []) {
+                $resultState = 'completed';
+                $note = 'Every configured paper type already has a complete paper; nothing was regenerated.';
+            } elseif ($bank->shortfall($inst, $chapterId)['needs'] || $short !== []) {
+                $resultState = 'skipped';
+                $note = 'Not enough unused, valid questions are available for every missing paper. No question-bank generation or existing-paper changes were made.';
+            } else {
+                $lk = $this->lk();
+                $chapter = [
+                    'id' => $chapterId,
+                    'name' => (string) $row->chapter_name,
+                    'standard_id' => (int) $row->standard_id,
+                    'standard' => $this->std($lk, $row->standard_id),
+                    'subject_id' => (int) $row->subject_id,
+                    'subject' => $this->sub($lk, $row->subject_id),
+                ];
+                $options = [
+                    'chapter_id' => $chapterId,
+                    'easy_pct' => (int) ($backfill['options']['easy_pct'] ?? 30),
+                    'hard_pct' => (int) ($backfill['options']['hard_pct'] ?? 20),
+                    'auto_approve' => true,
+                ];
+                $built = $this->agent3(['inst' => $inst, 'data' => ['chapter' => $chapter], 'options' => $options]);
+                $papers = (array) ($built['data']['papers'] ?? []);
+                if ($papers === []) {
+                    $resultState = 'failed';
+                    $note = 'The missing papers could not be assembled. Retry the missing-paper pass after checking the chapter question bank.';
+                } else {
+                    $ctxData = (array) ($backfill['ctx'] ?? []);
+                    $ctx = new McpRequestContext(
+                        (int) ($ctxData['user'] ?? 0),
+                        (string) ($ctxData['role'] ?? ''),
+                        $inst,
+                        [$inst],
+                        $ctxData['profile'] ?? null,
+                        $ctxData['client'] ?? null,
+                        null,
+                        $ctxData['term'] ?? null,
+                        (bool) ($ctxData['admin'] ?? false),
+                        false,
+                    );
+                    $published = $this->agent4([
+                        'inst' => $inst,
+                        'data' => ['chapter' => $chapter, 'papers' => $papers],
+                        'options' => $options,
+                    ], $ctx);
+                    $savedCount = (int) ($published['summary']['papers_saved'] ?? 0);
+                    $resultState = ! empty($published['gate_checks']['papers_saved'][0]) ? 'completed' : 'failed';
+                    $note = (string) ($published['final']['headline'] ?? $published['findings'][0] ?? 'Missing-paper pass finished.');
+                }
+            }
+
+            $paperCount = $this->countChapterSavedPapers($inst, $chapterId, (int) $row->standard_id, (int) $row->subject_id);
+            foreach ($s['chapters'] as &$queueChapter) {
+                if ((int) ($queueChapter['id'] ?? 0) === $chapterId) {
+                    $queueChapter['papers'] = $paperCount;
+                    if (($queueChapter['state'] ?? null) === 'done') {
+                        $queueChapter['note'] = "{$paperCount} question paper(s) saved in the Exam module for {$queueChapter['name']}, " . self::PAPER_QUESTIONS . ' questions each.';
+                    }
+                    break;
+                }
+            }
+            unset($queueChapter);
+        } catch (Throwable $e) {
+            Log::warning("Exam Assessment missing-paper backfill failed for school {$inst}, chapter {$chapterId}: " . $e->getMessage());
+            $note = 'The missing-paper check failed. Retry the missing-paper pass; existing papers were left in place.';
+        }
+
+        $backfill['chapters'][$index]['state'] = $resultState;
+        $backfill['chapters'][$index]['papers_saved'] = $savedCount;
+        $backfill['chapters'][$index]['note'] = $note;
+        $backfill['index'] = $index + 1;
+        if ($backfill['index'] >= count($backfill['chapters'])) {
+            $backfill['status'] = 'completed';
+            $backfill['finished_at'] = Carbon::now()->toIso8601String();
+            $backfill['note'] = 'Missing-paper check finished. Completed chapters were not restarted.';
+        }
+        $s['backfill'] = $backfill;
+        $this->queueSave($inst, $s);
+    }
+
     /** Processes the current chapter continuously across all 4 agents (and all batches) without pausing for manual approval. */
     public function advanceQueue(int $inst): void
     {
@@ -1481,6 +2021,25 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
                 return;
             }
             $s = $this->resumeWaitingIfNeeded($inst, $s);
+            $hasPriorityRequest = Cache::has($this->queuePriorityKey($inst));
+            $hasBackfillRequest = Cache::has($this->queueBackfillRequestKey($inst));
+            $backfillRunning = ($s['backfill']['status'] ?? null) === 'running';
+            if ($s['status'] !== 'running' && ! ($s['status'] === 'completed' && $hasPriorityRequest)
+                && ! $hasBackfillRequest && ! $backfillRunning) {
+                return;
+            }
+            $s = $this->applyQueuedPriority($inst, $s);
+            $priorityRunning = in_array($s['priority']['state'] ?? null, ['queued', 'running'], true);
+            if (! $priorityRunning && Cache::has($this->queueBackfillRequestKey($inst))) {
+                $this->initializePaperBackfillRequest($inst, $s);
+            }
+            if (! $priorityRunning && ($s['backfill']['status'] ?? null) === 'running') {
+                $this->advancePaperBackfill($inst, $s);
+                $s = $this->queueRaw($inst) ?? $s;
+                if ($s['status'] !== 'running') {
+                    return;
+                }
+            }
             if ($s['status'] !== 'running') {
                 return;
             }
@@ -1504,6 +2063,10 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
             $ctx = new McpRequestContext((int) $c['user'], (string) $c['role'], $inst, [$inst], $c['profile'] ?? null, $c['client'] ?? null, null, $c['term'] ?? null, (bool) ($c['admin'] ?? false), false);
             $ch = $s['chapters'][$i];
             $s['chapters'][$i]['state'] = 'running';
+            if (($s['priority']['chapter_id'] ?? null) === ($ch['id'] ?? null) && ($s['priority']['state'] ?? null) === 'queued') {
+                $s['priority']['state'] = 'running';
+                $s['priority']['note'] = 'The selected chapter is now running; the original chapter loop will resume afterward.';
+            }
             $s['agent_statuses'] = $this->buildAgentStatuses();
             $chapterDeadline = time() + 180;
 
@@ -1560,6 +2123,7 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
                             $s['agent_statuses'][$k]['status'] = 'skipped';
                         }
                         $this->handleChapterFailure($s, $i, $ch, $err);
+                        $s = $this->applyQueuedPriority($inst, $s);
                         $this->queueSave($inst, $s);
 
                         return;
@@ -1610,6 +2174,7 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
                         }
                         $s['consecutive_failures'] = 0;
                         $this->queueChapterDone($s, $i, 'skipped', $headline);
+                        $s = $this->applyQueuedPriority($inst, $s);
                     } elseif ($n === 2 && ! empty($sum['continue_generation'])) {
                         $s['approvals'] = ['approve_generation' => (int) $sum['continue_generation']];
                         $s['chapters'][$i]['note'] = $headline;
@@ -1632,6 +2197,7 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
                         }
                         $s['consecutive_failures'] = 0;
                         $this->queueChapterDone($s, $i, 'done', $headline);
+                        $s = $this->applyQueuedPriority($inst, $s);
                     }
                     break;
                 }
@@ -1656,6 +2222,7 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
                 $i = (int) $s['index'];
                 $ch = $s['chapters'][$i] ?? ['name' => 'Chapter'];
                 $this->handleChapterFailure($s, $i, $ch, $e->getMessage());
+                $s = $this->applyQueuedPriority($inst, $s);
                 $this->queueSave($inst, $s);
             }
         } finally {
@@ -1677,6 +2244,7 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
             $s['status'] = 'failed';
             $s['current_activity'] = 'Stopped after 5 consecutive chapter failures: ' . $error;
             $s['note'] = 'Stopped at ' . ($ch['name'] ?? 'Chapter') . ': ' . $error;
+            $this->finishPriorityChapter($s, $ch, 'failed', $error);
 
             return;
         }
@@ -1688,6 +2256,7 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
             $s['current_activity'] = 'All chapters processed.';
             $s['note'] = 'All chapters of this run are processed.';
         }
+        $this->finishPriorityChapter($s, $ch, 'failed', $error);
     }
 
     /** The chapter is finished (or skipped): the queue moves on, or completes. */
@@ -1705,15 +2274,37 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
             $next = $s['chapters'][$s['index']];
             $s['current_activity'] = 'Completed ' . $s['chapters'][$i]['name'] . '; moving to ' . $next['name'] . ' (' . ($next['standard'] ?? '') . ' · ' . ($next['subject'] ?? '') . ').';
         }
+        $this->finishPriorityChapter($s, $s['chapters'][$i], $state, $note);
     }
 
-    /** Whether any school currently has a running (or legacy waiting) chapter queue. */
+    private function finishPriorityChapter(array &$s, array $chapter, string $result, string $note): void
+    {
+        if (($s['priority']['state'] ?? null) !== 'running' || (int) ($s['priority']['chapter_id'] ?? 0) !== (int) ($chapter['id'] ?? 0)) {
+            return;
+        }
+
+        $priorityState = $result === 'failed' ? 'failed' : ($result === 'skipped' ? 'skipped' : 'completed');
+        $s['priority']['state'] = $priorityState;
+        $s['priority']['note'] = $note;
+        $s['priority']['finished_at'] = Carbon::now()->toIso8601String();
+        $s['priority']['run_id'] = $s['run_id'] ?? null;
+        $s['priority']['papers_saved'] = (int) ($chapter['papers'] ?? 0);
+        $s['priority']['agents'] = array_values((array) ($s['agent_statuses'] ?? []));
+        $s['priority']['batches'] = array_values((array) ($s['batches'] ?? []));
+        $s = self::restorePausedQueueAfterPriority($s);
+    }
+
+    /** Whether a queue is active or has a priority request waiting at a safe checkpoint. */
     public function hasRunningQueues(): bool
     {
         $index = Cache::get(self::QUEUE_INDEX, []);
         foreach (is_array($index) ? $index : [] as $inst) {
-            $s = $this->queueRaw((int) $inst);
-            if ($s !== null && in_array($s['status'] ?? '', ['running', 'waiting'], true)) {
+            $inst = (int) $inst;
+            $s = $this->queueRaw($inst);
+            $status = $s['status'] ?? '';
+            $priorityPending = Cache::has($this->queuePriorityKey($inst)) && in_array($status, ['running', 'waiting', 'completed'], true);
+            $backfillPending = Cache::has($this->queueBackfillRequestKey($inst)) || ($s['backfill']['status'] ?? null) === 'running';
+            if ($s !== null && (in_array($status, ['running', 'waiting'], true) || $priorityPending || $backfillPending)) {
                 return true;
             }
         }
@@ -1778,7 +2369,9 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
                 continue;
             }
             $s = $this->resumeWaitingIfNeeded((int) $inst, $s);
-            if ($s['status'] !== 'running') {
+            $hasPriorityRequest = Cache::has($this->queuePriorityKey((int) $inst));
+            $backfillPending = Cache::has($this->queueBackfillRequestKey((int) $inst)) || ($s['backfill']['status'] ?? null) === 'running';
+            if ($s['status'] !== 'running' && ! ($s['status'] === 'completed' && $hasPriorityRequest) && ! $backfillPending) {
                 continue;
             }
             $active++;

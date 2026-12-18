@@ -120,7 +120,7 @@ final class ProviderModelDiscovery
     {
         // 1. Verify general key acceptance
         $keyVerdict = $this->verify($provider, $apiKey, fresh: true);
-        if ($keyVerdict['status'] === 'invalid') {
+        if (in_array($keyVerdict['status'], ['invalid', 'expired', 'exhausted'], true)) {
             return [
                 'ok' => false,
                 'status' => 'invalid_key',
@@ -289,13 +289,29 @@ final class ProviderModelDiscovery
         $status = $response->status();
         $body = $response->body();
 
-        // Google answers an unknown key 400 API_KEY_INVALID rather than 401.
-        if (in_array($status, [401, 403], true) || ($status === 400 && str_contains($body, 'API_KEY_INVALID'))) {
-            return ['status' => 'invalid', 'message' => 'The provider rejected this API key.'];
+        if ($status === 402) {
+            return ['status' => 'exhausted', 'message' => 'Credits or billing balance for this API key have ended.'];
+        }
+
+        // Google answers an unknown/expired key 400 API_KEY_INVALID rather than 401.
+        if (in_array($status, [401, 403], true) || ($status === 400 && preg_match('/API_KEY_INVALID|API_KEY_EXPIRED|api key expired/i', $body) === 1)) {
+            if ($status === 403 && preg_match('/insufficient_balance|insufficient balance|credit balance|quota exceeded|exceeded your current quota|billing/i', $body) === 1) {
+                return ['status' => 'exhausted', 'message' => 'The credits or quota for this API key have ended.'];
+            }
+
+            if (preg_match('/API_KEY_EXPIRED|api key expired|\bexpired\b/i', $body) === 1) {
+                return ['status' => 'expired', 'message' => 'This API key has expired. Please renew or replace it.'];
+            }
+
+            return ['status' => 'invalid', 'message' => 'The provider rejected this API key (expired, revoked, or stopped).'];
         }
 
         if ($status === 429) {
-            // Rate-limited means the key was recognised.
+            if (preg_match('/insufficient_quota|exceeded your current quota|quota exceeded|RESOURCE_EXHAUSTED|insufficient_balance|credit balance|PerDay|limit:\s*0/i', $body) === 1) {
+                return ['status' => 'exhausted', 'message' => 'Usage quota or credits for this API key have ended.'];
+            }
+
+            // Per-minute rate-limit means the key was recognised.
             return ['status' => 'valid', 'message' => 'The key is accepted; the provider is rate-limiting it right now.'];
         }
 
@@ -339,7 +355,7 @@ final class ProviderModelDiscovery
                 $verdict = $this->verdict($response);
 
                 return [
-                    'status' => $verdict['status'] === 'invalid' ? 'invalid' : 'unreachable',
+                    'status' => in_array($verdict['status'], ['invalid', 'expired', 'exhausted'], true) ? 'invalid' : 'unreachable',
                     'models' => [],
                     'message' => $verdict['message'],
                 ];
@@ -433,7 +449,7 @@ final class ProviderModelDiscovery
             $verdict = $this->verdict($response);
 
             return [
-                'status' => $verdict['status'] === 'invalid' ? 'invalid' : 'unreachable',
+                'status' => in_array($verdict['status'], ['invalid', 'expired', 'exhausted'], true) ? 'invalid' : 'unreachable',
                 'models' => [],
                 'message' => $verdict['message'],
             ];
@@ -482,7 +498,7 @@ final class ProviderModelDiscovery
             $verdict = $this->verdict($response);
 
             return [
-                'status' => $verdict['status'] === 'invalid' ? 'invalid' : 'unreachable',
+                'status' => in_array($verdict['status'], ['invalid', 'expired', 'exhausted'], true) ? 'invalid' : 'unreachable',
                 'models' => [],
                 'message' => $verdict['message'],
             ];

@@ -217,7 +217,7 @@ class StoryWriter
         $everything = fn ($n) => [$n['title'], $n['body'], $n['prompt'], $n['explain']['body'] ?? '', implode(' ', array_column((array) ($n['variants'] ?? []), 'body'))];
         $text = mb_strtolower(implode(' ', array_merge(...array_map($everything, $interaction['nodes']))));
         $names = array_map(fn ($c) => mb_strtolower($c['name']), $bible['characters']);
-        $hit = array_filter($names, fn ($n) => preg_match('/\b' . preg_quote($n, '/') . '\b/u', $text));
+        $hit = array_filter($names, fn ($n) => preg_match('/(?<![\p{L}\p{N}\p{M}])' . preg_quote($n, '/') . '(?![\p{L}\p{N}\p{M}])/u', $text));
         if ($names !== [] && $hit === []) {
             $errors[] = 'None of the story\'s characters (' . implode(', ', array_column($bible['characters'], 'name')) . ') appears in this act; the same characters must carry the story through every act.';
         }
@@ -548,7 +548,7 @@ PROMPT;
                 $entry['process_step'] = $step;
             }
             $caption = $this->s($e['picture_caption'] ?? '');
-            if ($caption !== '' && str_word_count($caption) <= 30 && StoryFigures::errors('c', $caption, $allowed) === []) {
+            if ($caption !== '' && count(preg_split('/\s+/u', trim($caption), -1, PREG_SPLIT_NO_EMPTY) ?: []) <= 30 && StoryFigures::errors('c', $caption, $allowed) === []) {
                 $entry['picture_caption'] = $caption;
             }
             if (!isset($entry['process_step']) && is_array($e['visual'] ?? null) && DiagramRenderer::problems($e['visual']) === []) {
@@ -593,7 +593,7 @@ PROMPT;
                 $entry['show'] = $show;
             }
             $caption = $this->s($e['picture_caption'] ?? '');
-            if ($caption !== '' && str_word_count($caption) <= 30 && StoryFigures::errors('c', $caption, $allowed) === []) {
+            if ($caption !== '' && count(preg_split('/\s+/u', trim($caption), -1, PREG_SPLIT_NO_EMPTY) ?: []) <= 30 && StoryFigures::errors('c', $caption, $allowed) === []) {
                 $entry['picture_caption'] = $caption;
             }
             $step = strtolower($this->s($e['process_step'] ?? ''));
@@ -806,7 +806,8 @@ Rules
 - Every fact, term, formula and number comes from the CHAPTER TEXT or the concept definitions. Invent no science, no measurements and no experimental results. Do not name real people or places the chapter does not mention.
 - No emoji. Titles are short, sentence case and say what the scene is about (never "Scene 1" or "Part 2").
 - Facts come ONLY from the chapter text. Write no number, count, measurement, year or quantity that the chapter text does not contain: do not compute or estimate figures in the story. Say it in words ("many", "a few", "about the same") instead.
-- Also write "mission": {"title", "body"}: the mission of this act in one or two sentences ("Your mission is to ..."), and "conclusion": one sentence naming what the team now knows after this act.{$methodLine}
+- Also write "mission": {"title", "body"}: the mission of this act in one or two sentences ("Your mission is to ..."), and "conclusion": one sentence naming what the team now knows after this act.
+- LANGUAGE: write every student-facing text (titles, mission, conclusion, scenes, explain, variants, prompts, choices, outcomes, why, picture captions) in the language and script of the CHAPTER TEXT below (for a Hindi chapter, write in Hindi Devanagari script). Only JSON keys stay in English.{$methodLine}
 
 Reply with this JSON and nothing else:
 {

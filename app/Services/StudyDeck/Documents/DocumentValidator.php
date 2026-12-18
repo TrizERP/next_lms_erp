@@ -402,7 +402,7 @@ class DocumentValidator
     private function revisionOverview(array $d, array &$errors): void
     {
         $overview = $d['sections'][0]['content'] ?? [];
-        if (str_word_count((string) ($overview['summary'] ?? '')) < 12) {
+        if (Writers\DocumentWriter::words((string) ($overview['summary'] ?? '')) < 12) {
             $errors[] = 'The chapter summary is missing or too short to say what the chapter is about.';
         }
         foreach ($d['outline'] as $t) {

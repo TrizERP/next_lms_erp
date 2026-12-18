@@ -438,14 +438,26 @@ final class ModelsProvidersInMemoryTest extends TestCase
         $this->assertSame(\App\Domain\AI\Support\OpenAiCompatibleClient::class, $c->driver('deepseek'));
     }
 
-    public function test_every_route_that_writes_a_provider_key_or_a_module_binding_requires_an_admin(): void
+    public function test_provider_configuration_writes_use_controller_authorization_and_module_binding_writes_keep_the_route_gate(): void
     {
         $routes = file_get_contents(dirname(__DIR__, 3) . '/routes/ai.php');
-        $writes = [
+        $controller = file_get_contents(dirname(__DIR__, 3) . '/app/Http/Controllers/AI/AiConfigurationController.php');
+        $providerWrites = [
             "'/configuration'", "'/configuration/reorder'", "'/configuration/{id}/verify'", "'/configuration/{id}'", "'/configuration-models'", "'/configuration-models/{id}'",
+        ];
+        $moduleWrites = [
             "'/modules/{module}/models'", "'/modules/{module}/models/credentials'", "'/modules/{module}/models/credentials/{credential}'",
         ];
-        foreach ($writes as $path) {
+        foreach ($providerWrites as $path) {
+            preg_match_all('~Route::(post|put|delete)\(' . preg_quote($path, '~') . '.*?;~s', $routes, $m);
+            $this->assertNotEmpty($m[0], "no write route found for $path");
+            foreach ($m[0] as $declaration) {
+                $this->assertStringNotContainsString("middleware('admin.only')", $declaration, "$path still uses the incomplete admin.only role flag");
+            }
+        }
+        $this->assertSame(7, substr_count($controller, '$this->administrators->isAdministrator($scope)'), 'every provider/model write action performs the ERP administrator check');
+
+        foreach ($moduleWrites as $path) {
             preg_match_all('~Route::(post|put|delete)\(' . preg_quote($path, '~') . '.*?;~s', $routes, $m);
             $this->assertNotEmpty($m[0], "no write route found for $path");
             foreach ($m[0] as $declaration) {

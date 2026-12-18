@@ -253,7 +253,7 @@ class ModuleAgentPipelineController extends AiController
         try {
             [$pipeline, $scope] = $this->examAssessmentQueue($request, $module);
             $queue = $pipeline->queueState($scope->selectedInstituteId);
-            if ($queue !== null && $queue['status'] === 'running') {
+            if ($queue !== null && ($queue['status'] === 'running' || ($queue['backfill']['status'] ?? null) === 'running' || ($queue['backfill']['status'] ?? null) === 'queued')) {
                 \App\Services\AI\Pipeline\BackgroundTick::ensureWorker();
             }
 
@@ -272,6 +272,33 @@ class ModuleAgentPipelineController extends AiController
             \App\Services\AI\Pipeline\BackgroundTick::ensureWorker();
 
             return $this->success('Chapter queue started.', ['queue' => $queue]);
+        } catch (Throwable $e) {
+            return $this->handle($e);
+        }
+    }
+
+    public function queueBackfill(Request $request, string $module): JsonResponse
+    {
+        try {
+            [$pipeline, $scope] = $this->examAssessmentQueue($request, $module);
+            $queue = $pipeline->backfillMissingPapersForCompletedChapters($scope->selectedInstituteId, $scope);
+            \App\Services\AI\Pipeline\BackgroundTick::ensureWorker();
+
+            return $this->success('Missing paper types queued for completed chapters only.', ['queue' => $queue]);
+        } catch (Throwable $e) {
+            return $this->handle($e);
+        }
+    }
+
+    public function queuePrioritize(Request $request, string $module): JsonResponse
+    {
+        try {
+            [$pipeline, $scope] = $this->examAssessmentQueue($request, $module);
+            $chapterId = (int) $request->validate(['chapter_id' => 'required|integer|min:1'])['chapter_id'];
+            $queue = $pipeline->prioritizeQueue($scope->selectedInstituteId, $chapterId);
+            \App\Services\AI\Pipeline\BackgroundTick::ensureWorker();
+
+            return $this->success('Selected chapter queued for the next safe worker checkpoint.', ['queue' => $queue]);
         } catch (Throwable $e) {
             return $this->handle($e);
         }

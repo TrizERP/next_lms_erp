@@ -145,20 +145,76 @@ class CapabilityController extends AiController
 
     private function providers(int|string $institute, int $limit): array
     {
+        $resolver = app(\App\Domain\AI\Configuration\AiConfigurationResolver::class);
+        $inspector = app(\App\Domain\AI\Configuration\CredentialInspector::class);
+        $governor = app(\App\Domain\AI\Governor\ProviderGovernor::class);
+
+        $columns = array_filter(
+            ['api_type' => 'Provider', 'account_email' => 'Account', 'api_limit' => 'Limit', 'status' => 'Status', 'updated_at' => 'Updated'],
+            fn (string $label, string $column) => $this->schema->hasColumn('ai_api_keys', $column),
+            ARRAY_FILTER_USE_BOTH
+        );
+
+        $selectCols = array_values(array_unique(array_merge(['id'], array_keys($columns))));
+        if ($this->schema->hasColumn('ai_api_keys', 'api_key')) {
+            $selectCols[] = 'api_key';
+        }
+
+        $rawRows = $this->scoped('ai_api_keys', $institute)
+            ->select($selectCols)
+            ->orderByDesc('id')
+            ->limit($limit)
+            ->get();
+
+        $formattedRows = $rawRows->map(function ($row) use ($columns, $resolver, $inspector, $governor) {
+            $item = [];
+            $provider = $resolver->providerFromRow($row) ?? strtolower((string) ($row->api_type ?? ''));
+            $plainKey = property_exists($row, 'api_key')
+                ? \App\Support\KeyVault::reveal((string) ($row->api_key ?? ''))
+                : null;
+            $rowStatus = isset($row->status) ? (int) $row->status : 1;
+
+            $cred = $provider !== '' && $plainKey !== null
+                ? $inspector->inspect($provider, $plainKey, live: false)
+                : ['status' => 'present', 'label' => 'Active', 'detail' => null];
+
+            $effective = $inspector->withRuntimeState(
+                $cred,
+                $provider !== '' ? $governor->circuitStatus($provider, $row->id ?? null) : null,
+                $rowStatus,
+            );
+
+            foreach (array_keys($columns) as $col) {
+                if ($col === 'status') {
+                    $item['status'] = match ($effective['status']) {
+                        'expired', 'invalid' => 'Expired',
+                        'exhausted' => 'Quota Ended',
+                        'ended' => 'Ended',
+                        default => $rowStatus === 1 ? 'Active' : 'Ended',
+                    };
+                } else {
+                    $val = $row->{$col} ?? null;
+                    $item[$col] = $val === null ? null : (string) $val;
+                }
+            }
+
+            return $item;
+        })->all();
+
         return [
             'metrics' => [
                 $this->metric('keys', 'Credentials', $this->count('ai_api_keys', $institute)),
                 $this->metric('active', 'Active', $this->count('ai_api_keys', $institute, ['status' => 1])),
                 $this->metric('platforms', 'Platforms listed', $this->count('ai_platforms', $institute)),
             ],
-            'table' => $this->rows(
-                'ai_api_keys',
-                $institute,
-                ['api_type' => 'Provider', 'account_email' => 'Account', 'api_limit' => 'Limit', 'status' => 'Status', 'updated_at' => 'Updated'],
-                $limit,
-                // The key itself is never selected. A console that can display a
-                // credential is a console that can leak one.
-            ),
+            'table' => [
+                'columns' => array_map(
+                    fn (string $column, string $label) => ['key' => $column, 'label' => $label],
+                    array_keys($columns),
+                    array_values($columns)
+                ),
+                'rows' => $formattedRows,
+            ],
         ];
     }
 

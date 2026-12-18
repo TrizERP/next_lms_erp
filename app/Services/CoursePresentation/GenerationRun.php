@@ -43,7 +43,7 @@ class GenerationRun
     {
         $this->artisan ??= fn (string $command, array $args, BufferedOutput $out): int => Artisan::call($command, $args, $out);
         $this->imageReadiness ??= new ImageReadiness();
-        $this->sourceConcepts ??= fn (int $chapterId): array => (new SourceLoader())->conceptNames($chapterId);
+        $this->sourceConcepts ??= fn (int $chapterId, ?int $tenantId = null): array => (new SourceLoader())->conceptNames($chapterId, $tenantId);
     }
 
     public static function validId(string $run): bool
@@ -420,7 +420,7 @@ class GenerationRun
 
         // The same presentation rules the source-driven preview is held to (repeated topic lists, empty or overfull slides,
         // unplayable interactions, unshowable pictures, concepts nobody teaches). Structural faults stop the draft; the rest are reported.
-        [$blocking, $advice, $coverage] = $code === 0 && is_array($report) && !empty($report['ok']) ? $this->quality($bundle, $chapterId) : [[], [], null];
+        [$blocking, $advice, $coverage] = $code === 0 && is_array($report) && !empty($report['ok']) ? $this->quality($bundle, $chapterId, $tenant) : [[], [], null];
         $status['coverage'] = $coverage;
 
         if ($blocking !== []) {
@@ -548,7 +548,7 @@ class GenerationRun
     /**
      * @return array{0:array<int,array{code:string,slide:int|null,message:string}>,1:array<int,array{code:string,slide:int|null,message:string}>,2:?array<string,mixed>} blocking faults, advice, coverage of the chapter's own concepts
      */
-    private function quality(string $bundle, int $chapterId): array
+    private function quality(string $bundle, int $chapterId, ?int $tenantId = null): array
     {
         $deck = is_file($bundle . '/deck.json') ? json_decode((string) file_get_contents($bundle . '/deck.json'), true) : null;
         if (!is_array($deck)) {
@@ -556,7 +556,7 @@ class GenerationRun
         }
         // A complete presentation teaches every concept the chapter itself holds, not only those the draft's own map lists.
         // Where the chapter's concepts cannot be read, the deck is held to its own map and the coverage says it was NOT checked.
-        $source = $this->sourceConcepts($chapterId);
+        $source = $this->sourceConcepts($chapterId, $tenantId);
         $taught = [];
         foreach ((array) ($deck['slides'] ?? []) as $s) {
             foreach ((array) ($s['taught_concept_ids'] ?? []) as $id) {
@@ -591,10 +591,10 @@ class GenerationRun
      *
      * @return array<int,string>|null
      */
-    private function sourceConcepts(int $chapterId): ?array
+    private function sourceConcepts(int $chapterId, ?int $tenantId = null): ?array
     {
         try {
-            $found = ($this->sourceConcepts)($chapterId);
+            $found = ($this->sourceConcepts)($chapterId, $tenantId);
         } catch (\Throwable) {
             return null;
         }
@@ -664,7 +664,7 @@ class GenerationRun
             return ['ok' => false, 'message' => 'The draft is no longer valid and cannot be stored.', 'status' => $status];
         }
         // The same rules once more at approval, so a deck with placeholder headings is never stored.
-        [$blocking] = $this->quality($bundle, $chapterId);
+        [$blocking] = $this->quality($bundle, $chapterId, $tenant);
         if ($blocking !== []) {
             return ['ok' => false, 'message' => 'The draft does not meet the presentation quality rules and cannot be stored: ' . implode(' ', array_slice(array_map(fn ($p) => ($p['slide'] ? 'Slide ' . $p['slide'] . ': ' : '') . $p['message'], $blocking), 0, 3)), 'status' => $status];
         }
@@ -774,7 +774,7 @@ class GenerationRun
             return ['ok' => false, 'message' => "The supplied bundle does not match this draft's format and teaching method.", 'status' => $status];
         }
 
-        [$blocking, $advice] = $this->quality($bundle, $chapterId);
+        [$blocking, $advice] = $this->quality($bundle, $chapterId, $tenant);
         if ($blocking !== []) {
             return ['ok' => false, 'message' => 'The supplied bundle does not meet the presentation quality rules.', 'status' => $status];
         }

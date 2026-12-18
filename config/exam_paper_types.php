@@ -9,5 +9,5 @@
  * Add a type here and every agent step, the paper validation and the screens pick it up.
  */
 return [
-    'types' => ['online', 'offline', 'practice', 'term', 'quiz', 'worksheet', 'project', 'homework'],
+    'types' => ['online', 'offline', 'practice', 'term', 'quiz', 'homework', 'assignment', 'project', 'worksheet'],
 ];
