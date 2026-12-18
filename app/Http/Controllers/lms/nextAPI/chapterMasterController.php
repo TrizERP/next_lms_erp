@@ -32,6 +32,29 @@ class chapterMasterController extends Controller
         $subInstituteId = (int) $request->sub_institute_id;
         $standardId     = (int) $request->standard_id;
         $subjectId      = (int) $request->subject_id;
+
+        // When school_setup.is_Lms = 'Y' and the institute has no chapters of its own
+        // for this subject/standard, fall back to institute 1's shared library.
+        if ($subInstituteId !== 1) {
+            $hasOwnChapters = DB::table('chapter_master')
+                ->where('sub_institute_id', $subInstituteId)
+                ->where('standard_id', $standardId)
+                ->where('subject_id', $subjectId)
+                ->where(function ($q) {
+                    $q->whereNull('show_hide')->orWhere('show_hide', '<>', 0);
+                })
+                ->exists();
+
+            if (! $hasOwnChapters) {
+                $isLms = DB::table('school_setup')
+                    ->where('Id', $subInstituteId)
+                    ->value('is_Lms');
+
+                if (strtoupper((string) $isLms) === 'Y') {
+                    $subInstituteId = 1;
+                }
+            }
+        }
         
         $perPage = (int) $request->input('per_page', 20);
         $perPage = $perPage > 0 ? min($perPage, 100) : 20;

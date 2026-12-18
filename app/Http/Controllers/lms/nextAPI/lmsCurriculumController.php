@@ -28,6 +28,26 @@ class lmsCurriculumController extends Controller
             return response()->json(['errors' => $validator->errors()->messages()], 422);
         }
 
+        // When school_setup.is_Lms = 'Y' and the institute has no curriculum of its own
+        // for this subject/standard, fall back to institute 1's shared curriculum.
+        if ((int) $sub_institute_id !== 1) {
+            $hasOwnCurriculum = DB::table('lms_curriculum')
+                ->where('sub_institute_id', $sub_institute_id)
+                ->where('standard_id', $standard_id)
+                ->where('subject_id', $subject_id)
+                ->exists();
+
+            if (! $hasOwnCurriculum) {
+                $isLms = DB::table('school_setup')
+                    ->where('Id', $sub_institute_id)
+                    ->value('is_Lms');
+
+                if (strtoupper((string) $isLms) === 'Y') {
+                    $sub_institute_id = 1;
+                }
+            }
+        }
+
         $getCurriculumData = DB::table('lms_curriculum as a')
             ->select('a.*', 'b.*', 'c.*')
             ->join('lms_units as b', 'b.curriculum_id', '=', 'a.id')

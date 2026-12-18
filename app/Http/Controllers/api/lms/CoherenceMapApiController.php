@@ -93,11 +93,28 @@ class CoherenceMapApiController extends Controller
             'include_cross_grade' => $request->boolean('include_cross_grade', true),
         ];
 
-        $key = $this->cacheKey($tenant, $subjectId, $standardId, $syear, $options);
+        $effectiveTenant = $tenant;
+        if ($tenant !== 1 && $this->isSharedLmsEnabled($tenant)) {
+            $hasOwnChapters = DB::table('chapter_master')
+                ->where('sub_institute_id', $tenant)
+                ->where('subject_id', $subjectId)
+                ->where('standard_id', $standardId)
+                ->exists();
 
-        $data = Cache::remember($key, self::CACHE_TTL, fn () => $this->graph->build(
-            $tenant, $subjectId, $standardId, $syear, $options
-        ));
+            if (! $hasOwnChapters) {
+                $effectiveTenant = 1;
+            }
+        }
+
+        $key = $this->cacheKey($effectiveTenant, $subjectId, $standardId, $syear, $options);
+
+        try {
+            $data = Cache::remember($key, self::CACHE_TTL, fn () => $this->graph->build(
+                $effectiveTenant, $subjectId, $standardId, $syear, $options
+            ));
+        } catch (\Throwable $e) {
+            return $this->fail('Coherence map error: '.$e->getMessage().' ('.basename($e->getFile()).':'.$e->getLine().')', 500);
+        }
 
         if ($data['stats']['chapters'] === 0) {
             return response()->json([
@@ -140,10 +157,14 @@ class CoherenceMapApiController extends Controller
         // Tenant-scoped on the way in, not after the build: a concept id is guessable,
         // and resolving one belonging to another institute would leak that institute's
         // whole curriculum through the scope it resolves to (G-SEC-29).
+        $allowedTenants = $this->isSharedLmsEnabled($tenant)
+            ? array_unique([$tenant, 0, 1])
+            : array_unique([$tenant, 0]);
+
         $concept = DB::table('lms_concept')
-            ->whereIn('sub_institute_id', array_unique([$tenant, 0]))
+            ->whereIn('sub_institute_id', $allowedTenants)
             ->where('id', $conceptId)
-            ->select('id', 'name', 'subject_id', 'standard_id', 'syear')
+            ->select('id', 'name', 'subject_id', 'standard_id', 'syear', 'sub_institute_id')
             ->first();
 
         if ($concept === null) {
@@ -163,10 +184,11 @@ class CoherenceMapApiController extends Controller
             'include_cross_grade' => $request->boolean('include_cross_grade', true),
         ];
 
-        $key = $this->cacheKey($tenant, $subjectId, $standardId, $syear, $options);
+        $graphTenant = ((int) ($concept->sub_institute_id ?? $tenant) === 1 && $tenant !== 1) ? 1 : $tenant;
+        $key = $this->cacheKey($graphTenant, $subjectId, $standardId, $syear, $options);
 
         $data = Cache::remember($key, self::CACHE_TTL, fn () => $this->graph->build(
-            $tenant, $subjectId, $standardId, $syear, $options
+            $graphTenant, $subjectId, $standardId, $syear, $options
         ));
 
         // Which concept to centre on. The client asked by entity id; the graph speaks
@@ -184,6 +206,15 @@ class CoherenceMapApiController extends Controller
             'message' => 'Coherence map fetched successfully.',
             'data' => $data,
         ], 200);
+    }
+
+    private function isSharedLmsEnabled(int $tenant): bool
+    {
+        if ($tenant <= 0 || $tenant === 1) {
+            return false;
+        }
+
+        return strtoupper((string) DB::table('school_setup')->where('Id', $tenant)->value('is_Lms')) === 'Y';
     }
 
     /**
