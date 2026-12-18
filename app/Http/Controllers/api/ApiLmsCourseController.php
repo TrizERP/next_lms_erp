@@ -2293,7 +2293,9 @@ HTML;
             ], 422);
         }
 
-        $data = $this->getCourseData($sub_institute_id, $syear, $user_profile_name, $user_id);
+        $data = $this->getCourseData(
+            $sub_institute_id, $syear, $user_profile_name, $user_id, $request->boolean('catalog_only')
+        );
 
         return response()->json([
             'status_code' => 1,
@@ -2412,7 +2414,7 @@ HTML;
         ], 200);
     }
 
-    private function getCourseData($sub_institute_id, $syear, $user_profile_name, $user_id): array
+    private function getCourseData($sub_institute_id, $syear, $user_profile_name, $user_id, bool $catalogOnly = false): array
     {
         $mycourse_arr = [];
 
@@ -2511,7 +2513,7 @@ HTML;
                         'subject_id' => $val->subject_id,
                         'standard_id' => $val->standard_id,
                     ], $getSEL),
-                    $sub_institute_id
+                    $sub_institute_id, $catalogOnly
                 );
 
                 foreach ($getSEL as $key => $val) {
@@ -2556,7 +2558,7 @@ HTML;
                             'subject_id' => $val->subject_id,
                             'standard_id' => $val->standard_id,
                         ], $getShared),
-                        $sub_institute_id
+                        $sub_institute_id, $catalogOnly
                     );
 
                     foreach ($getShared as $val) {
@@ -2590,7 +2592,7 @@ HTML;
                     'subject_id' => $val->subject_id,
                     'standard_id' => $val->standard_id,
                 ], $arr),
-                $sub_institute_id
+                $sub_institute_id, $catalogOnly
             );
 
             foreach ($arr as $key => $val) {
@@ -2646,7 +2648,7 @@ HTML;
      * @param  array<int, array{subject_id:mixed, standard_id:mixed}>  $pairs
      * @return array<string, array<int, array>>  keyed "subject_id:standard_id"
      */
-    private function getChaptersForSubjects(array $pairs, $sub_institute_id): array
+    private function getChaptersForSubjects(array $pairs, $sub_institute_id, bool $catalogOnly = false): array
     {
         // Callers legitimately repeat a pair (a subject appearing in both the main and
         // the SEL list), and a duplicate would double the work for no extra rows.
@@ -2667,11 +2669,14 @@ HTML;
         // 1. Every chapter for every requested subject, in one pass. The pair filter is
         //    built from bindings rather than string concatenation.
         $chapterRows = DB::table('chapter_master')
-            ->select('chapter_master.id', 'chapter_master.chapter_name', 'chapter_master.chapter_desc',
-                'chapter_master.sort_order', 'chapter_master.subject_id', 'chapter_master.standard_id',
-                DB::raw('COUNT(content_master.id) as total_content'),
-                DB::raw("sum(if(content_category = 'Triz', 1, 0)) AS total_triz_content"),
-                DB::raw("sum(if(content_category = 'OER', 1, 0)) AS total_OER_content"))
+            ->select('chapter_master.id', 'chapter_master.chapter_name',
+                'chapter_master.subject_id', 'chapter_master.standard_id',
+                DB::raw('COUNT(content_master.id) as total_content'))
+            ->when(! $catalogOnly, function ($query) {
+                $query->addSelect('chapter_master.chapter_desc', 'chapter_master.sort_order',
+                    DB::raw("sum(if(content_category = 'Triz', 1, 0)) AS total_triz_content"),
+                    DB::raw("sum(if(content_category = 'OER', 1, 0)) AS total_OER_content"));
+            })
             ->leftJoin('content_master', function ($join) use ($hasContentUserProfile) {
                 $join->on('content_master.chapter_id', '=', 'chapter_master.id');
                 if ($hasContentUserProfile) {
@@ -2699,6 +2704,20 @@ HTML;
 
         if ($chapterRows->isEmpty()) {
             return [];
+        }
+
+        // Cards need counts for the progress rail. Load resources only on the chapter screen.
+        if ($catalogOnly) {
+            $result = [];
+            foreach ($chapterRows as $row) {
+                $result[$row->subject_id . ':' . $row->standard_id][] = [
+                    'chapter_name' => $row->chapter_name,
+                    'chapter_desc' => null,
+                    'total_content' => $row->total_content,
+                ];
+            }
+
+            return $result;
         }
 
         $chapterIds = $chapterRows->pluck('id')->all();
