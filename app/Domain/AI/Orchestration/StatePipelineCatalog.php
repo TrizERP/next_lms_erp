@@ -193,6 +193,14 @@ final class StatePipelineCatalog
     {
         $last = Cache::get('modauto:last:' . $inst . ':' . GeneratedAutomationRunner::moduleOf($key));
         if (! is_array($last)) {
+            $last = $this->loadGeneratedRunFromHistory($key, $inst);
+        } elseif (empty($last['draft']) && ! empty($last['run_reference'])) {
+            $hist = $this->loadGeneratedRunFromHistory($key, $inst, (string) $last['run_reference']);
+            if (is_array($hist) && ! empty($hist['draft'])) {
+                $last['draft'] = $hist['draft'];
+            }
+        }
+        if (! is_array($last)) {
             return ['health' => 'idle', 'automation' => null, 'outputs' => [], 'detail' => 'Active, but it has not run yet.'];
         }
         $health = match ($last['status'] ?? '') {
@@ -203,9 +211,70 @@ final class StatePipelineCatalog
             'health' => $health,
             'automation' => ['active' => true, 'interval_seconds' => null, 'last_cycle_at' => $last['at'] ?? null, 'last_cycle_status' => $last['status'] ?? null, 'next_run_at' => null, 'last_heartbeat_at' => null, 'rows' => 1, 'by_health' => [$health => 1]],
             'outputs' => [],
-            'execution' => ['generated' => true, 'status' => $last['status'] ?? null, 'stages' => $last['stages'] ?? [], 'input_request' => $last['input_request'] ?? null, 'approval' => $last['approval'] ?? null, 'run_reference' => $last['run_reference'] ?? null],
+            'execution' => [
+                'generated' => true,
+                'status' => $last['status'] ?? null,
+                'summary' => $last['summary'] ?? null,
+                'stages' => $last['stages'] ?? [],
+                'input_request' => $last['input_request'] ?? null,
+                'approval' => $last['approval'] ?? null,
+                'run_reference' => $last['run_reference'] ?? null,
+                'draft' => is_array($last['draft'] ?? null) ? $last['draft'] : null,
+            ],
             'detail' => $health === 'failing' ? (string) ($last['summary'] ?? 'The last run failed.') : null,
         ];
+    }
+
+    /**
+     * Recover the latest generated automation snapshot from durable workflow_runs when cache is cold or misses the draft.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function loadGeneratedRunFromHistory(string $key, int $inst, ?string $runRef = null): ?array
+    {
+        try {
+            if (! Schema::hasTable('workflow_runs')) {
+                return null;
+            }
+            $query = DB::table('workflow_runs')
+                ->where('sub_institute_id', $inst)
+                ->where('workflow_key', 'ai_master_orchestrator');
+            if ($runRef !== null && $runRef !== '') {
+                $query->where('run_reference', $runRef);
+            } else {
+                $query->where('input', 'like', '%' . $key . '%');
+            }
+            $rows = $query->orderByDesc('id')->limit(10)->get(['run_reference', 'status', 'state', 'finished_at', 'updated_at', 'created_at']);
+            foreach ($rows as $row) {
+                $state = json_decode((string) $row->state, true);
+                if (! is_array($state)) {
+                    continue;
+                }
+                foreach ((array) ($state['tasks'] ?? []) as $task) {
+                    if (($task['agent_key'] ?? '') !== $key) {
+                        continue;
+                    }
+                    $res = (array) ($task['result'] ?? []);
+                    $orch = (array) ($res['_orchestration'] ?? []);
+                    $draft = $res['final']['step_result']['output']['draft']
+                        ?? $res['step_result']['output']['draft']
+                        ?? null;
+                    return [
+                        'status' => $task['status'] ?? $row->status ?? 'completed',
+                        'summary' => $task['summary'] ?? ($res['summary']['headline'] ?? null),
+                        'at' => $row->finished_at ? Carbon::parse($row->finished_at)->toIso8601String() : ($row->updated_at ? Carbon::parse($row->updated_at)->toIso8601String() : null),
+                        'run_reference' => $row->run_reference,
+                        'stages' => (array) ($orch['stages'] ?? []),
+                        'input_request' => $orch['input_request'] ?? null,
+                        'approval' => $orch['approval'] ?? null,
+                        'draft' => is_array($draft) ? $draft : null,
+                    ];
+                }
+            }
+        } catch (Throwable) {
+        }
+
+        return null;
     }
 
     /** Keep only short scalar values: state tables also carry whole reports, which belong in the module's own screen. */

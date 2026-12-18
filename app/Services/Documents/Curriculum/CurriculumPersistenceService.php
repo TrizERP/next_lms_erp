@@ -173,7 +173,11 @@ final class CurriculumPersistenceService
                 return $this->body($doc, $proposal, $markdown, $o, $userId, $target);
             }
 
-            return DB::transaction(fn () => $this->body($doc, $proposal, $markdown, $o, $userId, $target));
+            $result = DB::transaction(fn () => $this->body($doc, $proposal, $markdown, $o, $userId, $target));
+            // Chapters and topics changed: Course Master must rebuild its cached list for this standard and subject.
+            \App\Support\ChapterMasterCache::bump($tenant, (int) $target['standard']['id'], (int) $target['subject']['id']);
+
+            return $result;
         } catch (CurriculumStoreException $e) {
             throw $e;
         } catch (Throwable $e) {
@@ -452,6 +456,10 @@ final class CurriculumPersistenceService
             if ($found->extraction_id === null) {
                 $fill['extraction_id'] = $extractionId;
             }
+            if (($found->source_type ?? null) === 'textbook') {
+                // A chapter a textbook stored for itself is now confirmed by the curriculum: it becomes a curriculum chapter.
+                $fill['source_type'] = null;
+            }
             if ((int) $found->subject_id !== (int) $target['subject']['id']) {
                 $item['subject_mismatch'] = ['stored_subject_id' => (int) $found->subject_id, 'curriculum_subject_id' => (int) $target['subject']['id'], 'aligned' => $alignSubject];
                 if ($alignSubject) {
@@ -564,6 +572,12 @@ final class CurriculumPersistenceService
                 $loByChapter[(int) $r->chapter_id] = ($loByChapter[(int) $r->chapter_id] ?? 0) + 1;
             }
         }
+        $haveDesc = [];
+        foreach ($existing as $r) {
+            if ($r->type === 'learning_outcome') {
+                $haveDesc[(int) $r->chapter_id . '|' . $this->norm((string) $r->description)] = true;
+            }
+        }
         $defs = [];
         foreach ((array) ($proposal['competencies'] ?? []) as $c) {
             $defs[$c['code']] = $c;
@@ -576,7 +590,7 @@ final class CurriculumPersistenceService
             'rows_before' => $existing->count(), 'goals_existing' => 0, 'goals_created' => 0,
             'competency_links_expected' => 0, 'competency_links_existing' => 0, 'competency_links_created' => 0,
             'competency_links_unresolved' => [], 'learning_outcomes_existing_rows' => 0,
-            'learning_outcomes_created' => 0, 'learning_outcomes_unmapped' => 0, 'learning_outcomes_unmapped_detail' => [],
+            'learning_outcomes_created' => 0, 'learning_outcomes_chapter_level' => 0, 'learning_outcomes_unmapped' => 0, 'learning_outcomes_unmapped_detail' => [],
             'db_competencies_not_cited_by_pdf' => [], 'competency_links_missing_on_existing_chapters' => [],
         ];
 
@@ -652,14 +666,34 @@ final class CurriculumPersistenceService
                         $stats['learning_outcomes_created']++;
                     }
                 } else {
-                    // The PDF lists several competencies and one block of outcomes; which outcome belongs to which
-                    // competency is not stated, so none is attached to a guess.
-                    $stats['learning_outcomes_unmapped'] += count($bullets);
-                    $stats['learning_outcomes_unmapped_detail'][] = [
-                        'chapter' => (string) $ch['name'], 'competencies' => array_values($codes), 'outcomes' => count($bullets),
-                        'pages' => array_values((array) ($ch['pages'] ?? [])),
-                        'reason' => count($compIds) === 0 ? 'No competency of this chapter could be resolved.' : 'The PDF lists several competencies and one block of outcomes without saying which outcome belongs to which.',
-                    ];
+                    // The PDF lists none or several competencies and one block of outcomes; which outcome belongs to which
+                    // competency is not stated, so none is attached to a guess. The outcomes are still the chapter's own, so they
+                    // are stored on the chapter, under the one goal the chapter cites (directly or through its competencies) when
+                    // there is exactly one, otherwise with no parent.
+                    $goalsCited = [];
+                    foreach ((array) ($ch['goal_codes'] ?? []) as $g) {
+                        $goalsCited[$g] = true;
+                    }
+                    foreach ($codes as $code) {
+                        $goalsCited[$defs[$code]['goal_code'] ?? 'CG' . explode('.', substr($code, 1))[0]] = true;
+                    }
+                    $parent = count($goalsCited) === 1 ? $goalId((string) array_key_first($goalsCited)) : null;
+                    $n = 0;
+                    foreach ($bullets as $b) {
+                        $n++;
+                        $key = $chapterId . '|' . $this->norm((string) $b);
+                        if (isset($haveDesc[$key])) {
+                            continue; // already stored: a second run must not duplicate it
+                        }
+                        $this->insert('lms_learning_outcomes', [
+                            'extraction_id' => $extractionId, 'curriculum_id' => $curriculumId, 'standard_id' => $std, 'subject_id' => $sub,
+                            'chapter_id' => $chapterId, 'parent_id' => $parent, 'code' => 'LO-' . $it['sequence'] . '-' . $n,
+                            'type' => 'learning_outcome', 'description' => $b, 'created_at' => now(), 'updated_at' => now(),
+                        ]);
+                        $haveDesc[$key] = true;
+                        $stats['learning_outcomes_created']++;
+                        $stats['learning_outcomes_chapter_level']++;
+                    }
                 }
             }
         }

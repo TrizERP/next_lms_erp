@@ -1061,6 +1061,11 @@ class TeachLearnAgentPipelineService
                     $generatedResources[] = $row;
                 };
 
+                $curriculumSourceCache = [];
+                $hasTextbookSource = static function (int $chapterId) use (&$curriculumSourceCache): bool {
+                    return $curriculumSourceCache[$chapterId] ??= \App\Services\StudyDeck\ConceptContextBuilder::hasExtractedText($chapterId);
+                };
+
                 foreach ($missingContentAll as $mItem) {
                     $mChapterId = (int) $mItem['chapter_id'];
                     $mResourceType = $mItem['resource_type'];
@@ -1070,9 +1075,18 @@ class TeachLearnAgentPipelineService
                     // tasks are lined up in the order they were listed: Standard, Subject, Chapter.
                     if (strcasecmp($mResourceType, 'Assessment') === 0) {
                         if ($checkAssessment) {
+                            $assessmentRunner = app(\App\Services\Lms\ChapterAssessmentRunner::class);
+                            if (($missingReason = $assessmentRunner->missingCurriculumReason($subInstituteId, $mChapterId)) !== null) {
+                                $failedResources[] = [
+                                    'chapter_id' => $mChapterId,
+                                    'resource_type' => 'Assessment',
+                                    'error' => $missingReason,
+                                ];
+                                continue;
+                            }
                             // A hundred questions are minutes of model calls, so it is a background job (the ai-docs pool), recorded like the
                             // documents (queued, running, completed or failed, with times); see ChapterAssessmentRunner.
-                            app(\App\Services\Lms\ChapterAssessmentRunner::class)->start($this->contentAgentService, $subInstituteId, $mChapterId, $this->currentUserId(), $teachingApproach, $selectedTemplate);
+                            $assessmentRunner->start($this->contentAgentService, $subInstituteId, $mChapterId, $this->currentUserId(), $teachingApproach, $selectedTemplate);
                             $pendingResources[] = [
                                 'kind' => 'document',
                                 'document_kind' => 'assessment',
@@ -1093,6 +1107,14 @@ class TeachLearnAgentPipelineService
                         // A study document takes many model calls: it is written in the background and stores itself, as the
                         // Classroom Resource drawer does.
                         if (($docKind = DocumentKind::fromCategory($mResourceType)) !== null) {
+                            if (! $hasTextbookSource($mChapterId)) {
+                                $failedResources[] = [
+                                    'chapter_id' => $mChapterId,
+                                    'resource_type' => $mResourceType,
+                                    'error' => "Curriculum / textbook content is not available for this chapter, so {$mResourceType} cannot be generated. Upload and extract the chapter textbook first.",
+                                ];
+                                continue;
+                            }
                             $job = new GenerateStudyDocumentJob($mChapterId, $subInstituteId, $docKind->value, $this->currentUserId(), (string) $this->contentAgentService->currentSyear($subInstituteId), session('user_profile_name'));
                             // The last attempt's failure reason is not this attempt's: forget it so the screen says "generating" until the new job really fails.
                             \Illuminate\Support\Facades\Cache::forget(GenerateStudyDocumentJob::failureKey($subInstituteId, $mChapterId, $docKind->value));

@@ -1,3 +1,18 @@
+# Large textbook PDFs: the application accepts up to 200 MB (config/idms.php), so PHP must accept the request too.
+# These apply under Apache with mod_php. Under PHP-FPM/FastCGI use public/.user.ini; under nginx also raise client_max_body_size.
+<IfModule mod_php.c>
+    php_value upload_max_filesize 210M
+    php_value post_max_size 220M
+    php_value max_input_time 600
+    php_value max_execution_time 600
+</IfModule>
+<IfModule mod_php8.c>
+    php_value upload_max_filesize 210M
+    php_value post_max_size 220M
+    php_value max_input_time 600
+    php_value max_execution_time 600
+</IfModule>
+
 <IfModule mod_rewrite.c>
     <IfModule mod_negotiation.c>
         Options -MultiViews -Indexes

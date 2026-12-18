@@ -148,6 +148,16 @@ class RoleWorkspaceApiController extends Controller
         $this->role = $role;
         $widgets = self::WIDGETS[$role] ?? self::WIDGETS['workspace'];
 
+        // The page loads its widgets in stages (top of the page first, the rest as the user scrolls), so a request may
+        // name a subset. It can only narrow the role's own list — never widen it — and no `only` means everything (older clients).
+        $only = $request->input('only');
+        if (is_string($only)) {
+            $only = explode(',', $only);
+        }
+        if (is_array($only) && $only !== []) {
+            $widgets = array_values(array_intersect($widgets, array_filter($only, 'is_string')));
+        }
+
         $data = [];
         foreach ($widgets as $widget) {
             try {

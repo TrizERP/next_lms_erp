@@ -6,9 +6,21 @@ use App\Models\Documents\DocumentMaster;
 use App\Models\HrmsDepartment;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class DocumentBrowseService
 {
+    /**
+     * Curriculum PDFs are listed in the Curriculum tab only, so the Library sidebar must not count them.
+     */
+    private function withoutCurriculum($query): void
+    {
+        if (!Schema::hasColumn('document_master', 'declared_type')) {
+            return;
+        }
+        $query->withoutCurriculum();
+    }
+
     /**
      * Build Virtual Directory Tree: Department > Document Type > Academic Year
      */
@@ -21,6 +33,7 @@ class DocumentBrowseService
             $records = DocumentMaster::query()
                 ->visibleTo($user, $subInstituteId)
                 ->where('processing_status', 'done')
+                ->tap(fn ($q) => $this->withoutCurriculum($q))
                 ->select([
                     'department_id',
                     DB::raw("COALESCE(document_type, 'Unclassified') as doc_type"),
@@ -90,6 +103,7 @@ class DocumentBrowseService
             $tagJsonLists = DocumentMaster::query()
                 ->visibleTo($user, $subInstituteId)
                 ->where('processing_status', 'done')
+                ->tap(fn ($q) => $this->withoutCurriculum($q))
                 ->whereNotNull('tag_names')
                 ->pluck('tag_names');
 

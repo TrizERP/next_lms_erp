@@ -192,4 +192,35 @@ class GitPublishTest extends TestCase
         $this->assertTrue($done['done']);
         $this->assertStringContainsString('already committed and pushed', (string) $done['note']);
     }
+
+    public function test_git_succeeds_even_when_server_environment_omits_system_root(): void
+    {
+        [$work] = $this->repo('dev');
+        $saved = [$_SERVER['SystemRoot'] ?? null, $_SERVER['WINDIR'] ?? null, getenv('SystemRoot'), getenv('WINDIR')];
+        unset($_SERVER['SystemRoot'], $_SERVER['WINDIR']);
+        if (function_exists('putenv')) {
+            @putenv('SystemRoot=');
+            @putenv('WINDIR=');
+        }
+        try {
+            $out = $this->call($this->service(), 'git', $work, ['rev-parse', '--abbrev-ref', 'HEAD']);
+            $this->assertTrue($out['ok'], (string) $out['out']);
+            $this->assertSame('dev', trim((string) $out['out']));
+        } finally {
+            if ($saved[0] !== null) {
+                $_SERVER['SystemRoot'] = $saved[0];
+            }
+            if ($saved[1] !== null) {
+                $_SERVER['WINDIR'] = $saved[1];
+            }
+            if (function_exists('putenv')) {
+                if (is_string($saved[2]) && $saved[2] !== '') {
+                    @putenv('SystemRoot=' . $saved[2]);
+                }
+                if (is_string($saved[3]) && $saved[3] !== '') {
+                    @putenv('WINDIR=' . $saved[3]);
+                }
+            }
+        }
+    }
 }

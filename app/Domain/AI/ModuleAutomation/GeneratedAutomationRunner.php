@@ -42,9 +42,13 @@ final class GeneratedAutomationRunner
         }
         $out = $this->container->make(PipelineStageRunner::class)->run($agentKey, ucwords(str_replace('_', ' ', $module)) . ' automation', $engine, $scope, array_intersect_key($input, ['limit' => 1]), (string) ($runReference ?: 'GEN-' . uniqid()), count($defs), $defs);
         $orch = (array) ($out['result']['_orchestration'] ?? []);
+        $draft = $out['result']['final']['step_result']['output']['draft']
+            ?? $out['step_result']['output']['draft']
+            ?? null;
         Cache::put('modauto:last:' . $inst . ':' . $module, [
             'status' => $out['status'], 'summary' => $out['summary'], 'at' => now()->toIso8601String(), 'run_reference' => $runReference,
             'stages' => $orch['stages'] ?? [], 'input_request' => $orch['input_request'] ?? null, 'approval' => $orch['approval'] ?? null,
+            'draft' => is_array($draft) ? $draft : null,
         ], 86400 * 30);
 
         return $out;

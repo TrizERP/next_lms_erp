@@ -371,7 +371,7 @@ class SlideContentGenerator
             'key_idea' => ($k = $this->str($s['key_idea'] ?? '')) !== '' ? $k : null,
             'check' => $check,
             'bloom' => in_array($bloom, ['remember', 'understand', 'apply', 'analyze', 'evaluate', 'create'], true) ? $bloom : 'understand',
-            'dok' => in_array((int) ($s['dok'] ?? 2), [1, 2, 3, 4], true) ? (int) $s['dok'] : 2,
+            'dok' => in_array((int) ($s['dok'] ?? 2), [1, 2, 3, 4], true) ? (int) ($s['dok'] ?? 2) : 2,
             'minutes' => max(1, (int) ($s['minutes'] ?? 2)),
         ];
     }

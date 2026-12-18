@@ -1,0 +1,807 @@
+{
+    "schema": {
+        "name": "scholar.pdf-extraction",
+        "version": "1.2.0"
+    },
+    "source": {
+        "fileName": "Science_IX.pdf",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "stats": {
+        "totalPages": 10
+    },
+    "pages": [
+        {
+            "pageNumber": 1,
+            "blocks": [
+                {
+                    "id": "p1-b1",
+                    "type": "paragraph",
+                    "text": "Science Class IX | Rationalised 2026",
+                    "bbox": [
+                        50,
+                        80,
+                        500,
+                        91
+                    ],
+                    "page": 1
+                },
+                {
+                    "id": "p1-b2",
+                    "type": "title",
+                    "text": "Science Class IX",
+                    "bbox": [
+                        50,
+                        100,
+                        500,
+                        120
+                    ],
+                    "page": 1
+                },
+                {
+                    "id": "p1-b3",
+                    "type": "page_number",
+                    "text": "1",
+                    "bbox": [
+                        50,
+                        120,
+                        500,
+                        131
+                    ],
+                    "page": 1
+                }
+            ],
+            "tables": [],
+            "status": "ok"
+        },
+        {
+            "pageNumber": 2,
+            "blocks": [
+                {
+                    "id": "p2-b1",
+                    "type": "paragraph",
+                    "text": "Science Class IX | Rationalised 2026",
+                    "bbox": [
+                        50,
+                        80,
+                        500,
+                        91
+                    ],
+                    "page": 2
+                },
+                {
+                    "id": "p2-b2",
+                    "type": "heading",
+                    "text": "Contents",
+                    "bbox": [
+                        50,
+                        100,
+                        500,
+                        116
+                    ],
+                    "page": 2
+                },
+                {
+                    "id": "p2-b3",
+                    "type": "paragraph",
+                    "text": "1. Matter in Our Surroundings 1\n2. Force and Laws of Motion 4\n3. Work and Energy 7",
+                    "bbox": [
+                        50,
+                        120,
+                        500,
+                        131
+                    ],
+                    "page": 2
+                },
+                {
+                    "id": "p2-b4",
+                    "type": "page_number",
+                    "text": "2",
+                    "bbox": [
+                        50,
+                        140,
+                        500,
+                        151
+                    ],
+                    "page": 2
+                }
+            ],
+            "tables": [],
+            "status": "ok"
+        },
+        {
+            "pageNumber": 3,
+            "blocks": [
+                {
+                    "id": "p3-b1",
+                    "type": "paragraph",
+                    "text": "Science Class IX | Rationalised 2026",
+                    "bbox": [
+                        50,
+                        80,
+                        500,
+                        91
+                    ],
+                    "page": 3
+                },
+                {
+                    "id": "p3-b2",
+                    "type": "heading",
+                    "text": "Chapter 1",
+                    "bbox": [
+                        50,
+                        100,
+                        500,
+                        118
+                    ],
+                    "page": 3
+                },
+                {
+                    "id": "p3-b3",
+                    "type": "heading",
+                    "text": "Matter in Our Surroundings",
+                    "bbox": [
+                        50,
+                        120,
+                        500,
+                        138
+                    ],
+                    "page": 3
+                },
+                {
+                    "id": "p3-b4",
+                    "type": "paragraph",
+                    "text": "Everything around us is made of matter. This chapter looks at how matter behaves.",
+                    "bbox": [
+                        50,
+                        140,
+                        500,
+                        151
+                    ],
+                    "page": 3
+                },
+                {
+                    "id": "p3-b5",
+                    "type": "heading",
+                    "text": "1.1 Physical nature of matter",
+                    "bbox": [
+                        50,
+                        160,
+                        500,
+                        174
+                    ],
+                    "page": 3
+                },
+                {
+                    "id": "p3-b6",
+                    "type": "paragraph",
+                    "text": "Matter is made up of particles. Density is defined as mass per unit volume. The particles of matter have space between them.",
+                    "bbox": [
+                        50,
+                        180,
+                        500,
+                        191
+                    ],
+                    "page": 3
+                },
+                {
+                    "id": "p3-b7",
+                    "type": "paragraph",
+                    "text": "Activity 1.1: Dissolve 5 g of salt in 50 mL of water and observe the level of water.",
+                    "bbox": [
+                        50,
+                        200,
+                        500,
+                        211
+                    ],
+                    "page": 3
+                },
+                {
+                    "id": "p3-b8",
+                    "type": "heading",
+                    "text": "1.1.1 Characteristics of particles",
+                    "bbox": [
+                        50,
+                        220,
+                        500,
+                        232
+                    ],
+                    "page": 3
+                },
+                {
+                    "id": "p3-b9",
+                    "type": "paragraph",
+                    "text": "Particles of matter are continuously moving. The kinetic energy of particles increases with temperature.",
+                    "bbox": [
+                        50,
+                        240,
+                        500,
+                        251
+                    ],
+                    "page": 3
+                },
+                {
+                    "id": "p3-b10",
+                    "type": "page_number",
+                    "text": "3",
+                    "bbox": [
+                        50,
+                        260,
+                        500,
+                        271
+                    ],
+                    "page": 3
+                }
+            ],
+            "tables": [],
+            "status": "ok"
+        },
+        {
+            "pageNumber": 4,
+            "blocks": [
+                {
+                    "id": "p4-b1",
+                    "type": "paragraph",
+                    "text": "Science Class IX | Rationalised 2026",
+                    "bbox": [
+                        50,
+                        80,
+                        500,
+                        91
+                    ],
+                    "page": 4
+                },
+                {
+                    "id": "p4-b2",
+                    "type": "heading",
+                    "text": "1.2 States of matter",
+                    "bbox": [
+                        50,
+                        100,
+                        500,
+                        114
+                    ],
+                    "page": 4
+                },
+                {
+                    "id": "p4-b3",
+                    "type": "paragraph",
+                    "text": "The change of a solid into a liquid is called melting. The temperature at which this happens is the melting point.",
+                    "bbox": [
+                        50,
+                        120,
+                        500,
+                        131
+                    ],
+                    "page": 4
+                },
+                {
+                    "id": "p4-b4",
+                    "type": "paragraph",
+                    "text": "Example 1.1: Convert 25 degrees Celsius to kelvin. We add 273 to the Celsius value.",
+                    "bbox": [
+                        50,
+                        140,
+                        500,
+                        151
+                    ],
+                    "page": 4
+                },
+                {
+                    "id": "p4-b5",
+                    "type": "paragraph",
+                    "text": "T(K) = T(C) + 273",
+                    "bbox": [
+                        50,
+                        160,
+                        500,
+                        171
+                    ],
+                    "page": 4
+                },
+                {
+                    "id": "p4-b6",
+                    "type": "paragraph",
+                    "text": "Table 1.1 Melting points of some substances",
+                    "bbox": [
+                        50,
+                        180,
+                        500,
+                        191
+                    ],
+                    "page": 4
+                },
+                {
+                    "id": "p4-b7",
+                    "type": "heading",
+                    "text": "Summary",
+                    "bbox": [
+                        50,
+                        200,
+                        500,
+                        214
+                    ],
+                    "page": 4
+                },
+                {
+                    "id": "p4-b8",
+                    "type": "list",
+                    "text": "• Matter is made up of particles.\n• Density is mass per unit volume.\n• Evaporation causes cooling.",
+                    "bbox": [
+                        50,
+                        220,
+                        500,
+                        231
+                    ],
+                    "page": 4
+                },
+                {
+                    "id": "p4-b9",
+                    "type": "page_number",
+                    "text": "4",
+                    "bbox": [
+                        50,
+                        240,
+                        500,
+                        251
+                    ],
+                    "page": 4
+                }
+            ],
+            "tables": [
+                {
+                    "id": "p4-t1",
+                    "page": 4,
+                    "rows": [
+                        [
+                            "Substance",
+                            "Melting point"
+                        ],
+                        [
+                            "Ice",
+                            "273 K"
+                        ]
+                    ]
+                }
+            ],
+            "status": "ok"
+        },
+        {
+            "pageNumber": 5,
+            "blocks": [
+                {
+                    "id": "p5-b1",
+                    "type": "paragraph",
+                    "text": "Science Class IX | Rationalised 2026",
+                    "bbox": [
+                        50,
+                        80,
+                        500,
+                        91
+                    ],
+                    "page": 5
+                },
+                {
+                    "id": "p5-b2",
+                    "type": "heading",
+                    "text": "Key terms",
+                    "bbox": [
+                        50,
+                        100,
+                        500,
+                        114
+                    ],
+                    "page": 5
+                },
+                {
+                    "id": "p5-b3",
+                    "type": "paragraph",
+                    "text": "Density: mass per unit volume of a substance.\nEvaporation: change of a liquid into vapour below its boiling point.",
+                    "bbox": [
+                        50,
+                        120,
+                        500,
+                        131
+                    ],
+                    "page": 5
+                },
+                {
+                    "id": "p5-b4",
+                    "type": "heading",
+                    "text": "Exercises",
+                    "bbox": [
+                        50,
+                        140,
+                        500,
+                        154
+                    ],
+                    "page": 5
+                },
+                {
+                    "id": "p5-b5",
+                    "type": "paragraph",
+                    "text": "What is matter? Give two examples of solids.",
+                    "bbox": [
+                        50,
+                        160,
+                        500,
+                        171
+                    ],
+                    "page": 5
+                },
+                {
+                    "id": "p5-b6",
+                    "type": "page_number",
+                    "text": "5",
+                    "bbox": [
+                        50,
+                        180,
+                        500,
+                        191
+                    ],
+                    "page": 5
+                }
+            ],
+            "tables": [],
+            "status": "ok"
+        },
+        {
+            "pageNumber": 6,
+            "blocks": [
+                {
+                    "id": "p6-b1",
+                    "type": "paragraph",
+                    "text": "Science Class IX | Rationalised 2026",
+                    "bbox": [
+                        50,
+                        80,
+                        500,
+                        91
+                    ],
+                    "page": 6
+                },
+                {
+                    "id": "p6-b2",
+                    "type": "heading",
+                    "text": "Chapter 2",
+                    "bbox": [
+                        50,
+                        100,
+                        500,
+                        118
+                    ],
+                    "page": 6
+                },
+                {
+                    "id": "p6-b3",
+                    "type": "heading",
+                    "text": "Force and Laws of Motion",
+                    "bbox": [
+                        50,
+                        120,
+                        500,
+                        138
+                    ],
+                    "page": 6
+                },
+                {
+                    "id": "p6-b4",
+                    "type": "paragraph",
+                    "text": "Force can change the state of rest or of motion of an object.",
+                    "bbox": [
+                        50,
+                        140,
+                        500,
+                        151
+                    ],
+                    "page": 6
+                },
+                {
+                    "id": "p6-b5",
+                    "type": "heading",
+                    "text": "2.1 Newton's laws",
+                    "bbox": [
+                        50,
+                        160,
+                        500,
+                        174
+                    ],
+                    "page": 6
+                },
+                {
+                    "id": "p6-b6",
+                    "type": "paragraph",
+                    "text": "Newton's second law of motion states that the rate of change of momentum is proportional to the applied force.",
+                    "bbox": [
+                        50,
+                        180,
+                        500,
+                        191
+                    ],
+                    "page": 6
+                },
+                {
+                    "id": "p6-b7",
+                    "type": "paragraph",
+                    "text": "The formula for force is",
+                    "bbox": [
+                        50,
+                        200,
+                        500,
+                        211
+                    ],
+                    "page": 6
+                },
+                {
+                    "id": "p6-b8",
+                    "type": "paragraph",
+                    "text": "F = m × a",
+                    "bbox": [
+                        50,
+                        220,
+                        500,
+                        231
+                    ],
+                    "page": 6
+                },
+                {
+                    "id": "p6-b9",
+                    "type": "paragraph",
+                    "text": "Momentum is the product of the mass and velocity of an object.",
+                    "bbox": [
+                        50,
+                        240,
+                        500,
+                        251
+                    ],
+                    "page": 6
+                },
+                {
+                    "id": "p6-b10",
+                    "type": "page_number",
+                    "text": "6",
+                    "bbox": [
+                        50,
+                        260,
+                        500,
+                        271
+                    ],
+                    "page": 6
+                }
+            ],
+            "tables": [],
+            "status": "ok"
+        },
+        {
+            "pageNumber": 7,
+            "blocks": [],
+            "tables": [],
+            "status": "ok"
+        },
+        {
+            "pageNumber": 8,
+            "blocks": [
+                {
+                    "id": "p8-b1",
+                    "type": "paragraph",
+                    "text": "Science Class IX | Rationalised 2026",
+                    "bbox": [
+                        50,
+                        80,
+                        500,
+                        91
+                    ],
+                    "page": 8
+                },
+                {
+                    "id": "p8-b2",
+                    "type": "heading",
+                    "text": "2.2 Inertia",
+                    "bbox": [
+                        50,
+                        100,
+                        500,
+                        114
+                    ],
+                    "page": 8
+                },
+                {
+                    "id": "p8-b3",
+                    "type": "paragraph",
+                    "text": "Inertia refers to the tendency of an object to resist a change in its state of motion.",
+                    "bbox": [
+                        50,
+                        120,
+                        500,
+                        131
+                    ],
+                    "page": 8
+                },
+                {
+                    "id": "p8-b4",
+                    "type": "heading",
+                    "text": "Activity 2.1",
+                    "bbox": [
+                        50,
+                        140,
+                        500,
+                        152
+                    ],
+                    "page": 8
+                },
+                {
+                    "id": "p8-b5",
+                    "type": "paragraph",
+                    "text": "Place a coin on a card over a glass and flick the card quickly.",
+                    "bbox": [
+                        50,
+                        160,
+                        500,
+                        171
+                    ],
+                    "page": 8
+                },
+                {
+                    "id": "p8-b6",
+                    "type": "page_number",
+                    "text": "8",
+                    "bbox": [
+                        50,
+                        180,
+                        500,
+                        191
+                    ],
+                    "page": 8
+                }
+            ],
+            "tables": [],
+            "status": "ok"
+        },
+        {
+            "pageNumber": 9,
+            "blocks": [
+                {
+                    "id": "p9-b1",
+                    "type": "paragraph",
+                    "text": "Science Class IX | Rationalised 2026",
+                    "bbox": [
+                        50,
+                        80,
+                        500,
+                        91
+                    ],
+                    "page": 9
+                },
+                {
+                    "id": "p9-b2",
+                    "type": "heading",
+                    "text": "Chapter 3",
+                    "bbox": [
+                        50,
+                        100,
+                        500,
+                        118
+                    ],
+                    "page": 9
+                },
+                {
+                    "id": "p9-b3",
+                    "type": "heading",
+                    "text": "Work and Energy",
+                    "bbox": [
+                        50,
+                        120,
+                        500,
+                        138
+                    ],
+                    "page": 9
+                },
+                {
+                    "id": "p9-b4",
+                    "type": "heading",
+                    "text": "3.1 Work",
+                    "bbox": [
+                        50,
+                        140,
+                        500,
+                        154
+                    ],
+                    "page": 9
+                },
+                {
+                    "id": "p9-b5",
+                    "type": "paragraph",
+                    "text": "Work is the product of force and displacement in the direction of the force.",
+                    "bbox": [
+                        50,
+                        160,
+                        500,
+                        171
+                    ],
+                    "page": 9
+                },
+                {
+                    "id": "p9-b6",
+                    "type": "paragraph",
+                    "text": "Law of conservation of energy states that energy can neither be created nor destroyed.",
+                    "bbox": [
+                        50,
+                        180,
+                        500,
+                        191
+                    ],
+                    "page": 9
+                },
+                {
+                    "id": "p9-b7",
+                    "type": "page_number",
+                    "text": "9",
+                    "bbox": [
+                        50,
+                        200,
+                        500,
+                        211
+                    ],
+                    "page": 9
+                }
+            ],
+            "tables": [],
+            "status": "ok"
+        },
+        {
+            "pageNumber": 10,
+            "blocks": [
+                {
+                    "id": "p10-b1",
+                    "type": "paragraph",
+                    "text": "Science Class IX | Rationalised 2026",
+                    "bbox": [
+                        50,
+                        80,
+                        500,
+                        91
+                    ],
+                    "page": 10
+                },
+                {
+                    "id": "p10-b2",
+                    "type": "heading",
+                    "text": "3.2 Power",
+                    "bbox": [
+                        50,
+                        100,
+                        500,
+                        114
+                    ],
+                    "page": 10
+                },
+                {
+                    "id": "p10-b3",
+                    "type": "paragraph",
+                    "text": "Power is the rate of doing work. We call the rate of doing work power.",
+                    "bbox": [
+                        50,
+                        120,
+                        500,
+                        131
+                    ],
+                    "page": 10
+                },
+                {
+                    "id": "p10-b4",
+                    "type": "page_number",
+                    "text": "10",
+                    "bbox": [
+                        50,
+                        140,
+                        500,
+                        151
+                    ],
+                    "page": 10
+                }
+            ],
+            "tables": [],
+            "status": "ok"
+        }
+    ]
+}

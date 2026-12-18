@@ -3,6 +3,7 @@
 namespace App\Services\StudyDeck;
 
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * Loads everything the study deck is built from, and folds it into one context.
@@ -21,6 +22,23 @@ class ConceptContextBuilder
     private const BASELINE_CATEGORIES = ['Classroom Presentation', 'Presentation', 'Revision Notes'];
 
     private const BASELINE_CHARS = 5000;
+
+    /**
+     * Whether extracted textbook text exists for a chapter (the ground truth StudyDocumentService requires).
+     * Returns true when the source tables are absent (minimal unit-test schemas).
+     */
+    public static function hasExtractedText(int $chapterId): bool
+    {
+        if (! Schema::hasTable('semantic_intelligence') || ! Schema::hasTable('document_extractions')) {
+            return true;
+        }
+
+        return DB::table('semantic_intelligence as si')
+            ->leftJoin('document_extractions as de', 'de.id', '=', 'si.extraction_id')
+            ->where('si.chapter_id', $chapterId)
+            ->whereRaw("LENGTH(TRIM(COALESCE(de.md_content, ''))) > 0")
+            ->exists();
+    }
 
     /** @return array<string,mixed> raw rows, untouched */
     public function load(int $chapterId, int $tenantId): array

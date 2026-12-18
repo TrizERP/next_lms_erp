@@ -40,7 +40,21 @@ final class GeneratedAutomationStore
     {
         $r = Cache::get($this->k($inst, $id));
 
-        return is_array($r) && (int) ($r['sub_institute_id'] ?? 0) === $inst ? $r : null;
+        if (is_array($r) && (int) ($r['sub_institute_id'] ?? 0) === $inst) {
+            return $r;
+        }
+
+        foreach ($this->active($inst) as $bp) {
+            $pid = (string) ($bp['proposal'] ?? '');
+            if ($pid === '') {
+                $pid = 'ACTIVE-' . strtoupper(substr(md5((string) ($bp['module'] ?? '')), 0, 8));
+            }
+            if ($pid === $id) {
+                return $this->reconstructActiveProposal($inst, $bp, $pid);
+            }
+        }
+
+        return null;
     }
 
     /** @param array<string, mixed> $blueprint @param array<string, mixed> $validation @return array<string, mixed> */
@@ -62,13 +76,68 @@ final class GeneratedAutomationStore
     public function proposals(int $inst): array
     {
         $out = [];
+        $seenIds = [];
+        $activeModules = [];
         foreach (array_reverse((array) Cache::get('modauto:index:' . $inst, [])) as $id) {
             if ($r = $this->find($inst, (string) $id)) {
                 $out[] = $r;
+                $seenIds[(string) ($r['id'] ?? $id)] = true;
+                if (($r['status'] ?? '') === 'active' && ! empty($r['module'])) {
+                    $activeModules[(string) $r['module']] = true;
+                }
             }
         }
 
+        foreach ($this->active($inst) as $bp) {
+            $mod = (string) ($bp['module'] ?? '');
+            $pid = (string) ($bp['proposal'] ?? '');
+            if ($pid === '') {
+                $pid = 'ACTIVE-' . strtoupper(substr(md5($mod), 0, 8));
+            }
+            if (isset($seenIds[$pid]) || ($mod !== '' && isset($activeModules[$mod]))) {
+                continue;
+            }
+            $seenIds[$pid] = true;
+            if ($mod !== '') {
+                $activeModules[$mod] = true;
+            }
+            $out[] = $this->reconstructActiveProposal($inst, $bp, $pid);
+        }
+
         return $out;
+    }
+
+    /** @param array<string, mixed> $bp @return array<string, mixed> */
+    private function reconstructActiveProposal(int $inst, array $bp, string $id): array
+    {
+        $tables = array_map(fn ($t) => [
+            'name' => (string) ($t['name'] ?? ''),
+            'access' => 'read',
+            'tenant_column' => $t['tenant_column'] ?? null,
+        ], (array) ($bp['tables'] ?? []));
+
+        return [
+            'id' => $id,
+            'sub_institute_id' => $inst,
+            'created_by' => 0,
+            'created_at' => now()->toIso8601String(),
+            'module' => (string) ($bp['module'] ?? ''),
+            'status' => 'active',
+            'blueprint' => $bp,
+            'validation' => ['valid' => true, 'errors' => [], 'checks' => []],
+            'analysis' => [
+                'routes_found' => 0,
+                'controllers' => [],
+                'tenant_isolated' => true,
+                'unresolved_tables' => [],
+                'tables' => $tables,
+                'manual_workflow' => ['views' => 0, 'mutations' => 0],
+                'existing_agents' => [],
+            ],
+            'test' => null,
+            'approved_by' => null,
+            'activated_at' => null,
+        ];
     }
 
     /** @param array<string, mixed> $test @return array<string, mixed> */

@@ -96,7 +96,7 @@ class DocumentController extends Controller
         // check-and-insert runs behind a per-school, per-file lock (MySQL named lock; released when done).
         $file = $request->file('file');
         $key = null;
-        if ($request->input('declared_type') === 'curriculum' && $file && $file->isValid() && DB::connection()->getDriverName() === 'mysql') {
+        if (in_array($request->input('declared_type'), ['curriculum', 'textbook'], true) && $file && $file->isValid() && DB::connection()->getDriverName() === 'mysql') {
             $key = substr(sha1('curriculum-upload:' . (int) session()->get('sub_institute_id') . ':' . hash_file('sha256', $file->getRealPath())), 0, 32);
             $got = DB::selectOne('select get_lock(?, 30) as l', [$key]);
             if (!$got || (int) $got->l !== 1) {
@@ -114,10 +114,15 @@ class DocumentController extends Controller
 
     private function storeUploadedDocument(Request $request)
     {
+        // A textbook uploaded under a curriculum is a whole book, so it has its own (larger) size limit.
+        $isTextbookUpload = $request->input('declared_type') === 'textbook' && $request->filled('parent_document_id');
         $validator = Validator::make($request->all(), [
-            'file' => 'required|file|max:' . config('idms.max_upload_size_kb', 51200),
+            'file' => 'required|file|max:' . ($isTextbookUpload
+                ? config('idms.max_textbook_upload_size_kb', 204800)
+                : config('idms.max_upload_size_kb', 51200)),
             'visibility' => 'nullable|in:private,department,organization',
             'declared_type' => 'nullable|in:question_paper,curriculum,general,textbook',
+            'parent_document_id' => 'nullable|integer|min:1',
         ]);
 
         if ($validator->fails()) {
@@ -147,6 +152,17 @@ class DocumentController extends Controller
                     'data' => ['duplicate_of' => (int) $existing->id, 'processing_status' => $existing->processing_status],
                 ], 409);
             }
+        }
+
+        // A textbook is filed under a curriculum that is already stored; its standard, subject, year and curriculum
+        // come from that curriculum, never from the client.
+        $parentCurriculum = null;
+        if ($isTextbookUpload) {
+            $checked = $this->checkTextbookUpload($request, $ctx, $file);
+            if ($checked instanceof \Illuminate\Http\JsonResponse) {
+                return $checked;
+            }
+            $parentCurriculum = $checked;
         }
 
         // Store file in DigitalOcean Spaces
@@ -182,9 +198,16 @@ class DocumentController extends Controller
             }
 
             $pdfService = app(CurriculumPdfPipelineService::class);
-            $extraction = $pdfService->shouldUsePdfEngine($document)
-                ? $pdfService->ensureQueuedRecord($document, (int) $ctx['user']->id, 'explicit')
-                : null;
+            if ($parentCurriculum !== null) {
+                $extraction = $pdfService->ensureQueuedRecord($document, (int) $ctx['user']->id, 'explicit', [
+                    'pipeline' => 'textbook',
+                    'parent_document_id' => (int) $parentCurriculum->id,
+                ]);
+            } else {
+                $extraction = $pdfService->shouldUsePdfEngine($document)
+                    ? $pdfService->ensureQueuedRecord($document, (int) $ctx['user']->id, 'explicit')
+                    : null;
+            }
 
             // Record version and audit in document_history
             DocumentAuditService::logVersion(
@@ -224,6 +247,56 @@ class DocumentController extends Controller
             DB::rollBack();
             return response()->json(['status' => 0, 'message' => 'Failed to store document: ' . $e->getMessage()], 500);
         }
+    }
+
+    /**
+     * Checks a textbook upload against the curriculum it is filed under.
+     *
+     * @return DocumentMaster|\Illuminate\Http\JsonResponse the parent curriculum, or the refusal
+     */
+    private function checkTextbookUpload(Request $request, array $ctx, $file)
+    {
+        $refuse = fn (string $message, int $status = 422, array $data = []) => response()->json(
+            ['status' => 0, 'message' => $message] + ($data ? ['data' => $data, 'duplicate' => $status === 409] : []),
+            $status
+        );
+        $pdfService = app(CurriculumPdfPipelineService::class);
+        if (!$pdfService->hasPipelineColumns()) {
+            return $refuse('Textbook extraction is not available yet: the database update for it has not been applied.', 503);
+        }
+
+        $parent = DocumentMaster::visibleTo($ctx['user'], $ctx['sub_institute_id'])->curriculumOnly()
+            ->where('document_master.id', (int) $request->input('parent_document_id'))->first();
+        if (!$parent || !app(\App\Policies\DocumentPolicy::class)->update($ctx['user'], $parent)) {
+            return $refuse('The curriculum for this textbook was not found, or you cannot change it.', 404);
+        }
+        $parentRec = \App\Models\Documents\DocumentPdfExtraction::where('document_id', $parent->id)->where('pipeline', 'curriculum')->orderByDesc('id')->first();
+        if (!$parentRec || $parentRec->curriculum_status !== 'stored') {
+            return $refuse('Store the curriculum chapters first. A textbook is matched to the stored chapters.');
+        }
+
+        $name = (string) $file->getClientOriginalName();
+        $isPdf = strtolower(pathinfo($name, PATHINFO_EXTENSION)) === 'pdf' && in_array((string) $file->getMimeType(), ['application/pdf', 'application/x-pdf'], true);
+        if (!$isPdf) {
+            return $refuse('A textbook must be a PDF file.');
+        }
+
+        $sha = hash_file('sha256', $file->getRealPath());
+        // The curriculum PDF itself is never read as a textbook.
+        $isCurriculumFile = DocumentMaster::where('sub_institute_id', $ctx['sub_institute_id'])->curriculumOnly()
+            ->where('checksum_sha256', $sha)->exists();
+        if ($isCurriculumFile) {
+            return $refuse('This file is a curriculum PDF, not a textbook. Choose the textbook PDF.');
+        }
+        $same = DB::table('document_pdf_extractions as e')
+            ->join('document_master as d', 'd.id', '=', 'e.document_id')
+            ->where('e.pipeline', 'textbook')->where('e.parent_document_id', $parent->id)
+            ->where('d.checksum_sha256', $sha)->whereNull('d.deleted_at')->orderBy('d.id')->first(['d.id', 'd.title']);
+        if ($same) {
+            return $refuse('This textbook is already attached to this curriculum as "' . $same->title . '".', 409, ['duplicate_of' => (int) $same->id]);
+        }
+
+        return $parent;
     }
 
     /**
@@ -963,7 +1036,7 @@ class DocumentController extends Controller
         $pdf = app(CurriculumPdfPipelineService::class);
 
         $docs = DocumentMaster::visibleTo($ctx['user'], $ctx['sub_institute_id'])
-            ->where('document_master.declared_type', 'curriculum')
+            ->curriculumOnly()
             ->orderByDesc('document_master.id')
             ->limit(200)
             ->get();

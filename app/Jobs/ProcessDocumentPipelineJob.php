@@ -66,6 +66,9 @@ class ProcessDocumentPipelineJob implements ShouldQueue
         $tempPath = null;
         $pdfService = app(CurriculumPdfPipelineService::class);
         $usedPdfEngine = $pdfService->shouldUsePdfEngine($document);
+        // A textbook filed under a curriculum is read by the same engine but with its own structure builder, and it
+        // never goes to the cloud classifier: the textbook flow is fully offline.
+        $isTextbook = $usedPdfEngine && $pdfService->isTextbookDocument($document);
         $extraWarnings = [];
 
         if ($usedPdfEngine && $pdfService->isAlreadyCompleted($document)) {
@@ -120,6 +123,13 @@ class ProcessDocumentPipelineJob implements ShouldQueue
                 if ($pdfOutcome['already_completed']) {
                     return;
                 }
+                if (!empty($pdfOutcome['continued'])) {
+                    // A large textbook is read in page ranges: this job saved its checkpoints and hands the rest to a fresh job
+                    // (queued after the document lock was released by extract()).
+                    self::dispatch($this->documentId, $this->userId)->delay(max(0, (int) ($pdfOutcome['continue_delay'] ?? 1)));
+
+                    return;
+                }
                 if ($pdfOutcome['is_partial']) {
                     $document->update([
                         'processing_status' => 'failed',
@@ -133,8 +143,13 @@ class ProcessDocumentPipelineJob implements ShouldQueue
                 // Read the chapter structure out of the finished extraction. A failure here is recorded on the
                 // extraction row and never fails the extraction itself (the text and artifacts are kept).
                 if ($pdfOutcome['result'] !== null) {
-                    app(\App\Services\Documents\Curriculum\CurriculumStructureService::class)
-                        ->buildAndStore($document, $pdfOutcome['extraction_record'] ?? null, $pdfOutcome['result'], $storage);
+                    if ($isTextbook) {
+                        app(\App\Services\Documents\Textbook\TextbookStructureService::class)
+                            ->buildAndStore($document, $pdfOutcome['extraction_record'] ?? null, $pdfOutcome['result']->document, $storage);
+                    } else {
+                        app(\App\Services\Documents\Curriculum\CurriculumStructureService::class)
+                            ->buildAndStore($document, $pdfOutcome['extraction_record'] ?? null, $pdfOutcome['result'], $storage);
+                    }
                 }
 
                 $extractionResult = [
@@ -157,15 +172,18 @@ class ProcessDocumentPipelineJob implements ShouldQueue
             $document->extracted_text = $extractionResult['text'];
 
             // 3. AI / Rule-based Classification
-            $classification = $classifierService->classify(
-                $extractionResult['text'],
-                $document->original_file_name,
-                $document->sub_institute_id
-            );
+            $classification = $isTextbook
+                ? ['metadata' => ['category' => 'Education', 'summary' => '', 'confidence' => 1.0], 'warnings' => [], 'department_id' => null]
+                : $classifierService->classify(
+                    $extractionResult['text'],
+                    $document->original_file_name,
+                    $document->sub_institute_id
+                );
 
             $meta = $classification['metadata'];
-            // A curriculum PDF read by the PDF engine is a curriculum whatever the general classifier guessed.
-            $document->document_type = $usedPdfEngine ? 'Curriculum' : ($meta['document_type'] ?? 'General Correspondence');
+            // A curriculum PDF read by the PDF engine is a curriculum whatever the general classifier guessed;
+            // a textbook uploaded under a curriculum is a textbook, never a second curriculum.
+            $document->document_type = $isTextbook ? 'Textbook' : ($usedPdfEngine ? 'Curriculum' : ($meta['document_type'] ?? 'General Correspondence'));
             $document->category = $meta['category'] ?? 'Administrative';
             $document->department_id = $classification['department_id'] ?? $document->department_id;
             $document->subject = $meta['subject'] ?? pathinfo($document->original_file_name, PATHINFO_FILENAME);

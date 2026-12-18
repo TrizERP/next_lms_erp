@@ -46,6 +46,9 @@ return [
         'local' => [
             'driver' => 'local',
             'root' => storage_path('app'),
+            // Lets temporaryUrl() work on the local disk (signed route, private files stay signed-only)
+            // so Document preview/download also works when IDMS_DISK=local in dev/testing.
+            'serve' => true,
         ],
 
         'public' => [

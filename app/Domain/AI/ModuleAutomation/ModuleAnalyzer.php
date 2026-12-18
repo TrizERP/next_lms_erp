@@ -151,10 +151,18 @@ final class ModuleAnalyzer
         $out = [];
         foreach ($classes as $c) {
             try {
-                if (! class_exists($c)) {
-                    continue;
+                // Find the file without loading the class: some controllers run top-level require() calls
+                // (Fees NACH loads PHPExcel) and loading a second one is a fatal error.
+                $file = null;
+                foreach (spl_autoload_functions() ?: [] as $loader) {
+                    if (is_array($loader) && $loader[0] instanceof \Composer\Autoload\ClassLoader) {
+                        $found = $loader[0]->findFile(ltrim($c, '\\'));
+                        if ($found) {
+                            $file = $found;
+                            break;
+                        }
+                    }
                 }
-                $file = (new ReflectionClass($c))->getFileName();
                 if ($file && is_file($file)) {
                     $out[$c] = ['file' => $file, 'source' => (string) file_get_contents($file)];
                 }

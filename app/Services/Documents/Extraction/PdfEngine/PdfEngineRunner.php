@@ -45,6 +45,12 @@ class PdfEngineRunner
      *   password?:?string,
      *   write_markdown?:bool,
      *   use_slot_lock?:bool,
+     *   page_start?:int,
+     *   page_end?:int,
+     *   carry_in?:string,
+     *   carry_out?:string,
+     *   output_json_path?:string,
+     *   output_md_path?:string,
      *   on_event?:callable(array<string,mixed>):void,
      *   should_cancel?:callable():bool,
      * } $options
@@ -84,9 +90,12 @@ class PdfEngineRunner
         $childTmpDir = $attemptDir . DIRECTORY_SEPARATOR . 'tmp';
         $this->ensureDirectory($childTmpDir, 0700);
 
-        $outputJsonPath = $attemptDir . DIRECTORY_SEPARATOR . 'result.json';
+        // A page-range (batch) run writes its checkpoint files outside the attempt folder, which is deleted when the run ends.
+        $outputJsonPath = (string) ($options['output_json_path'] ?? ($attemptDir . DIRECTORY_SEPARATOR . 'result.json'));
         $writeMarkdown = (bool) ($options['write_markdown'] ?? true);
-        $outputMdPath = $writeMarkdown ? ($attemptDir . DIRECTORY_SEPARATOR . 'result.md') : null;
+        $outputMdPath = $writeMarkdown ? (string) ($options['output_md_path'] ?? ($attemptDir . DIRECTORY_SEPARATOR . 'result.md')) : null;
+        $pageStart = isset($options['page_start']) ? max(1, (int) $options['page_start']) : null;
+        $pageEnd = isset($options['page_end']) ? max((int) $pageStart, (int) $options['page_end']) : null;
         $cancelFilePath = $attemptDir . DIRECTORY_SEPARATOR . 'cancel.flag';
         $errorFilePath = $attemptDir . DIRECTORY_SEPARATOR . 'error.json';
 
@@ -134,6 +143,15 @@ class PdfEngineRunner
         ]);
         if ($partialOnAbort) {
             $argv[] = '--partial-on-abort';
+        }
+        if ($pageStart !== null && $pageEnd !== null) {
+            array_push($argv, '--page-start', (string) $pageStart, '--page-end', (string) $pageEnd);
+        }
+        if (!empty($options['carry_in']) && is_file((string) $options['carry_in'])) {
+            array_push($argv, '--carry-in', (string) $options['carry_in']);
+        }
+        if (!empty($options['carry_out'])) {
+            array_push($argv, '--carry-out', (string) $options['carry_out']);
         }
 
         $env = $this->readiness->env($node, $childTmpDir);
@@ -273,7 +291,8 @@ class PdfEngineRunner
                     $outputJsonPath,
                     $outputMdPath,
                     $inputSha256,
-                    $diagnostics
+                    $diagnostics,
+                    ($options['ocr_gap_is_partial'] ?? true) !== false
                 );
             }
 
@@ -319,6 +338,74 @@ class PdfEngineRunner
             $slotLock?->release();
             $this->deleteDirectory($attemptDir);
         }
+    }
+
+    /**
+     * Page count of a PDF without loading it whole (the engine opens it in ranges).
+     *
+     * @throws PdfEngineException
+     */
+    public function pageCount(string $inputPdfPath, ?string $allowedRoot = null): int
+    {
+        $ready = $this->readiness->assertReady();
+        $root = realpath($allowedRoot ?? (string) config('pdf_engine.work_dir', storage_path('app/pdf-engine'))) ?: '';
+        $realInput = $this->validateLocalInput($inputPdfPath, $root);
+        $process = new Process([$ready['node'], $this->readiness->cliScript(), 'pages', '--input', $realInput, '--allowed-root', $root], $ready['dir'], $this->readiness->env($ready['node']), null, 120.0);
+        $process->run();
+        foreach (array_reverse(explode("\n", trim($process->getOutput()))) as $line) {
+            $e = json_decode(trim($line), true);
+            if (is_array($e) && ($e['type'] ?? '') === 'result' && isset($e['pages'])) {
+                return (int) $e['pages'];
+            }
+            if (is_array($e) && ($e['type'] ?? '') === 'error') {
+                throw new PdfEngineException((string) ($e['error']['code'] ?? 'invalid_pdf'), PdfEngineException::userFacingMessage((string) ($e['error']['code'] ?? 'invalid_pdf'), 'The PDF could not be opened.'), (int) ($e['exitCode'] ?? 3), false, 'input');
+            }
+        }
+        throw new PdfEngineException('internal_error', 'The PDF page count could not be read.', 1, true, 'internal');
+    }
+
+    /**
+     * Join the page-range outputs of one PDF into the document a single run would have produced.
+     *
+     * @param list<string> $batchJsonPaths in page order or not; the engine orders and verifies them
+     * @throws PdfEngineException
+     */
+    public function mergeBatches(array $batchJsonPaths, string $outputDir, string $jobId, string $inputSha256, bool $writeMarkdown = true, bool $ocrGapIsPartial = true): PdfExtractionResult
+    {
+        $ready = $this->readiness->assertReady();
+        $realOut = realpath($outputDir);
+        if ($realOut === false || !is_dir($realOut)) {
+            throw new PdfEngineException('path_not_allowed', 'The merge output folder does not exist.', 3, false, 'configuration');
+        }
+        $jobId = $this->normalizeJobId($jobId);
+        $json = $realOut . DIRECTORY_SEPARATOR . 'merged.json';
+        $md = $writeMarkdown ? $realOut . DIRECTORY_SEPARATOR . 'merged.md' : null;
+        $argv = [$ready['node'], $this->readiness->cliScript(), 'merge', '--job-id', $jobId, '--output', $json, '--allowed-root', $realOut, '--overwrite'];
+        if ($md !== null) {
+            array_push($argv, '--markdown', $md);
+        }
+        foreach ($batchJsonPaths as $p) {
+            array_push($argv, '--batch', $p);
+        }
+        $process = new Process($argv, $ready['dir'], $this->readiness->env($ready['node']), null, 900.0);
+        $process->run();
+        $resultEvent = null;
+        $errorEvent = null;
+        foreach (explode("\n", trim($process->getOutput())) as $line) {
+            $e = json_decode(trim($line), true);
+            if (is_array($e) && ($e['type'] ?? '') === 'result') {
+                $resultEvent = $e;
+            } elseif (is_array($e) && ($e['type'] ?? '') === 'error') {
+                $errorEvent = $e;
+            }
+        }
+        $exit = (int) ($process->getExitCode() ?? 1);
+        if (!in_array($exit, [0, 10], true) || $resultEvent === null) {
+            $code = (string) ($errorEvent['error']['code'] ?? 'merge_failed');
+            throw new PdfEngineException($code, 'The page ranges could not be joined into one document.', $exit ?: 1, true, 'output', null, mb_substr($process->getErrorOutput(), -2000));
+        }
+
+        return $this->validateAndBuildResult($jobId, $exit, $resultEvent, $json, $md, $inputSha256, [], $ocrGapIsPartial);
     }
 
     /**
@@ -440,6 +527,21 @@ class PdfEngineRunner
     }
 
     /** @param list<array<string,mixed>> $diagnostics */
+    /**
+     * A book with a few picture-only pages (maps, plates) reports completed_needs_ocr although every page was read. When
+     * the caller allows it, that gap is a review warning rather than a partial result: no page failed and none was skipped.
+     *
+     * @param array<string,mixed> $stats
+     */
+    public static function resolvePartial(bool $isPartial, string $technicalStatus, array $stats, bool $ocrGapIsPartial): bool
+    {
+        if (!$isPartial || $ocrGapIsPartial || $technicalStatus !== 'completed_needs_ocr') {
+            return $isPartial;
+        }
+
+        return ((array) ($stats['failedPages'] ?? [])) !== [] || ((array) ($stats['notProcessedPages'] ?? [])) !== [];
+    }
+
     private function validateAndBuildResult(
         string $jobId,
         int $exitCode,
@@ -447,7 +549,8 @@ class PdfEngineRunner
         string $outputJsonPath,
         ?string $outputMdPath,
         string $inputSha256,
-        array $diagnostics
+        array $diagnostics,
+        bool $ocrGapIsPartial = true
     ): PdfExtractionResult {
         if (!is_file($outputJsonPath)) {
             throw new PdfEngineException('missing_output', 'PDF engine completed without writing the JSON output file.', 6, true, 'output');
@@ -487,6 +590,7 @@ class PdfEngineRunner
         $technicalStatus = (string) ($doc['status'] ?? $resultEvent['technicalStatus'] ?? 'completed');
         $outcome = (string) ($resultEvent['outcome'] ?? ($exitCode === 10 ? 'partial' : 'completed'));
         $isPartial = $exitCode === 10 || $outcome === 'partial' || in_array($technicalStatus, ['partial', 'completed_needs_ocr'], true);
+        $isPartial = self::resolvePartial($isPartial, $technicalStatus, (array) ($doc['stats'] ?? []), $ocrGapIsPartial);
 
         $integrity = (array) ($doc['integrity'] ?? []);
         $integrityLevel = (string) ($integrity['level'] ?? $resultEvent['verification']['level'] ?? 'not_assessed');

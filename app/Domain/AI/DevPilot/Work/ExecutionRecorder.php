@@ -67,12 +67,18 @@ class ExecutionRecorder
         return $this->finish($scope, $recordId, 'completed', TaskStatus::Completed, ['output' => SecretScrubber::scrubArray($output), 'usage' => $usage]);
     }
 
-    public function fail(McpRequestContext $scope, int $recordId, string $errorCode, string $safeMessage): DevExecutionRecord
+    /** @param array<string, mixed> $output */
+    public function fail(McpRequestContext $scope, int $recordId, string $errorCode, string $safeMessage, array $output = []): DevExecutionRecord
     {
-        return $this->finish($scope, $recordId, 'failed', TaskStatus::Failed, [
+        $columns = [
             'error_code' => mb_substr(preg_replace('/[^a-z0-9_.-]/i', '_', $errorCode) ?? 'error', 0, 60),
             'safe_error' => mb_substr(SecretScrubber::scrub($safeMessage), 0, 500),
-        ]);
+        ];
+        if ($output !== []) {
+            $columns['output'] = SecretScrubber::scrubArray($output);
+        }
+
+        return $this->finish($scope, $recordId, 'failed', TaskStatus::Failed, $columns);
     }
 
     /** The agent stopped at an approval gate; the same attempt continues once a person decides. */

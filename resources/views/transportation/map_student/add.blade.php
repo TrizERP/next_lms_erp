@@ -19,6 +19,14 @@
                 </div>
                 @endif
                 <div class="">
+                    <div class="form-group">
+                        <label>Mapping status:</label>
+                        <select id="mappingStatusFilter" class="form-control" style="display:inline-block; width:auto;">
+                            <option value="all">All</option>
+                            <option value="mapped">Mapped</option>
+                            <option value="not_mapped">Not mapped</option>
+                        </select>
+                    </div>
                     @php
                     if(isset($data['stu_data'])){
                     @endphp
@@ -198,6 +206,22 @@
 <script>
 
     $(function () {
+        $('#mappingStatusFilter').on('change', function() {
+            var status = $(this).val();
+            $('#example tbody tr').each(function() {
+                var fromBus = $(this).find('.from_bus').val();
+                var toBus = $(this).find('.to_bus').val();
+                var isMapped = (fromBus && fromBus !== '') || (toBus && toBus !== '');
+                
+                if (status === 'all') {
+                    $(this).show();
+                } else if (status === 'mapped') {
+                    $(this).toggle(isMapped);
+                } else if (status === 'not_mapped') {
+                    $(this).toggle(!isMapped);
+                }
+            });
+        });
 
         var $tblChkBox = $("input:checkbox");
         $("#ckbCheckAll").on("click", function () {

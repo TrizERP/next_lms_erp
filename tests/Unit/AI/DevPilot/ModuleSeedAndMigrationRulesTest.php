@@ -44,7 +44,8 @@ class ModuleSeedAndMigrationRulesTest extends TestCase
         $policy = new DevPilotPolicy(['seed_build_root' => $this->tmp . '/seeds', 'max_file_bytes' => 200000]);
         $none = new ModuleAnalyzer(static fn () => [], static fn () => [], static fn () => null);
 
-        return new ModuleSeedBuilder($policy, fn () => $this->tmp . '/live', $none);
+        // No frontend folder: these tests are about the backend files, whatever application sits beside this one.
+        return new ModuleSeedBuilder($policy, fn () => $this->tmp . '/live', $none, fn () => '');
     }
 
     public function test_the_seed_holds_the_module_files_at_their_application_paths_and_nothing_else(): void
@@ -110,5 +111,26 @@ class ModuleSeedAndMigrationRulesTest extends TestCase
     {
         $this->assertFalse((new DevPilotPolicy(['live_apply_enabled' => true]))->migrateEnabled());
         $this->assertTrue((new DevPilotPolicy(['migrate_enabled' => true]))->migrateEnabled());
+    }
+
+    public function test_seed_respects_max_files_and_keeps_runner_and_target_module_files(): void
+    {
+        mkdir($this->tmp . '/live/resources/views/fees_alpha', 0775, true);
+        for ($i = 1; $i <= 6; $i++) {
+            file_put_contents($this->tmp . "/live/resources/views/fees_alpha/f{$i}.blade.php", '<p>fee</p>');
+        }
+        $policy = new DevPilotPolicy(['seed_build_root' => $this->tmp . '/seeds', 'max_file_bytes' => 200000, 'max_files' => 5]);
+        $none = new ModuleAnalyzer(static fn () => [], static fn () => [], static fn () => null);
+        $builder = new ModuleSeedBuilder($policy, fn () => $this->tmp . '/live', $none, fn () => '');
+
+        $out = $builder->build(7, [
+            ['module' => 'inward_outward', 'label' => 'Inward Outward'],
+            ['module' => 'fees_alpha', 'label' => 'Fees Alpha'],
+        ]);
+
+        $this->assertLessThanOrEqual(5, $out['files']);
+        $this->assertFileExists($out['path'] . '/tests/run.php');
+        $this->assertFileExists($out['path'] . '/SCHEMA.md');
+        $this->assertFileExists($out['path'] . '/resources/views/inward_outward/show_inward.blade.php');
     }
 }

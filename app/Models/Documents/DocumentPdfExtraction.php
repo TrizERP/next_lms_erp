@@ -43,6 +43,14 @@ class DocumentPdfExtraction extends Model
         'structure_sha256',
         'curriculum_summary',
         'curriculum_stored_at',
+        'pipeline',
+        'parent_document_id',
+        'textbook_status',
+        'textbook_stage',
+        'textbook_summary',
+        'review_storage_path',
+        'review_sha256',
+        'textbook_stored_at',
         'attempts',
         'max_attempts',
         'error_code',
@@ -69,6 +77,9 @@ class DocumentPdfExtraction extends Model
         'summary_meta' => 'array',
         'curriculum_summary' => 'array',
         'curriculum_stored_at' => 'datetime',
+        'textbook_summary' => 'array',
+        'textbook_stored_at' => 'datetime',
+        'parent_document_id' => 'integer',
         'attempts' => 'integer',
         'max_attempts' => 'integer',
         'retryable' => 'boolean',
@@ -81,6 +92,42 @@ class DocumentPdfExtraction extends Model
     public function document(): BelongsTo
     {
         return $this->belongsTo(DocumentMaster::class, 'document_id');
+    }
+
+    /**
+     * Page-range progress of a large textbook; null for a document read in one run (or before the batch table exists).
+     *
+     * @return array<string,mixed>|null
+     */
+    public function batchSummary(): ?array
+    {
+        if (!\App\Services\Documents\Extraction\PdfEngine\PdfBatchProcessor::tableExists()) {
+            return null;
+        }
+        $rows = DocumentPdfExtractionBatch::where('extraction_id', $this->id)->orderBy('batch_no')->get();
+        if ($rows->isEmpty()) {
+            return null;
+        }
+        $done = $rows->where('status', DocumentPdfExtractionBatch::COMPLETED);
+        $remaining = $rows->count() - $done->count();
+        $timed = $done->filter(fn ($b) => $b->wall_ms !== null && $b->wall_ms > 0);
+        // An estimate only once enough ranges have finished to average over; never a guess before that.
+        $eta = ($timed->count() >= 3 && $remaining > 0 && $this->isActive()) ? (int) round($timed->avg('wall_ms') / 1000 * $remaining) : null;
+        $running = $rows->firstWhere('status', DocumentPdfExtractionBatch::RUNNING);
+
+        return [
+            'size' => (int) ($rows->first()->pageCount()),
+            'total' => $rows->count(),
+            'completed' => $done->count(),
+            'running' => $running?->batch_no,
+            'failed' => $rows->where('status', DocumentPdfExtractionBatch::FAILED)->pluck('batch_no')->values()->all(),
+            'retried' => $rows->where('attempts', '>', 1)->count(),
+            'eta_seconds' => $eta,
+            'ranges' => $rows->map(fn ($b) => [
+                'no' => (int) $b->batch_no, 'start' => (int) $b->page_start, 'end' => (int) $b->page_end, 'status' => $b->status,
+                'attempts' => (int) $b->attempts, 'error' => $b->status === 'failed' ? $b->failure_reason : null,
+            ])->all(),
+        ];
     }
 
     public function isActive(): bool
@@ -119,6 +166,11 @@ class DocumentPdfExtraction extends Model
             'has_raw_preview' => !empty($this->json_storage_path) && in_array($this->status, ['completed', 'needs_review', 'partial'], true),
             'is_partial' => $this->status === 'partial',
             'curriculum_status' => $this->curriculum_status,
+            'pipeline' => $this->pipeline ?? 'curriculum',
+            'textbook_status' => $this->textbook_status,
+            'stage_ui' => ($this->pipeline ?? 'curriculum') === 'textbook'
+                ? \App\Services\Documents\Textbook\TextbookStructureService::uiStage($this, '')
+                : null,
             'attempts' => (int) $this->attempts,
             'max_attempts' => (int) $this->max_attempts,
             'error_code' => $this->error_code,
@@ -133,6 +185,7 @@ class DocumentPdfExtraction extends Model
             'review_regions_count' => (int) ($meta['review_regions_count'] ?? 0),
             'review_required_pages' => array_values((array) ($meta['review_required_pages'] ?? [])),
             'not_processed_pages' => array_values((array) ($meta['not_processed_pages'] ?? [])),
+            'batch' => $this->batchSummary(),
             'last_heartbeat_at' => $this->last_heartbeat_at?->toIso8601String(),
             'started_at' => $this->started_at?->toIso8601String(),
             'finished_at' => $this->finished_at?->toIso8601String(),
