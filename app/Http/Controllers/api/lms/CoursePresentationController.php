@@ -149,7 +149,12 @@ class CoursePresentationController extends Controller
         $status = $runs->request((int) $chapter['id'], (int) $chapter['sub_institute_id'], (int) $request->session()->get('user_id') ?: null, $data['pedagogy'], $data['format']);
         // A queue worker runs it when there is one; with the synchronous driver it runs right after this response is sent.
         $job = new GenerateCoursePresentationJob((int) $chapter['id'], (int) $chapter['sub_institute_id'], $status['run']);
-        config('queue.default') === 'sync' ? dispatch($job)->afterResponse() : dispatch($job);
+        if (\App\Services\AI\Pipeline\BackgroundTick::usesAsyncAiQueue()) {
+            \App\Services\AI\Pipeline\BackgroundTick::dispatchAiJob($job, GenerateCoursePresentationJob::CONNECTION, 7200);
+            \App\Services\AI\Pipeline\BackgroundTick::dispatchPriorityScope((int) $chapter['sub_institute_id'], [(int) $chapter['id']], 'decks');
+        } else {
+            dispatch($job)->afterResponse();
+        }
 
         return response()->json(['status_code' => 1, 'run' => $this->summary($status)], 202);
     }

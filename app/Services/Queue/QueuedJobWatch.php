@@ -167,10 +167,22 @@ class QueuedJobWatch
                     ->where('id', $job['id'])
                     ->whereNull('reserved_at')
                     ->update(['created_at' => time(), 'available_at' => time()]);
+                \App\Services\AI\Pipeline\BackgroundTick::ensureAiQueueWorker(
+                    $this->connection(),
+                    implode(',', $this->queueNames()),
+                    3600
+                );
             } elseif (! empty($current['abandoned'])) {
                 // Its worker is gone: put the SAME row back for a fresh run (never a copy), counting the attempts from the start.
                 $this->recovery()->recover($job['row'], null, true);
+                \App\Services\AI\Pipeline\BackgroundTick::ensureAiQueueWorker(
+                    $this->connection(),
+                    implode(',', $this->queueNames()),
+                    3600
+                );
             }
+
+            \App\Services\AI\Pipeline\BackgroundTick::dispatchPriorityScope($tenant, [$chapterId], 'docs');
 
             return $this->studyDocument($tenant, $chapterId, $kind);
         }
@@ -181,9 +193,16 @@ class QueuedJobWatch
         Cache::forget(GenerateStudyDocumentJob::failureKey($tenant, $chapterId, $kind->value));
         JobOutcome::forget(GenerateStudyDocumentJob::heartbeatKey($tenant, $chapterId, $kind->value));
         $job = new GenerateStudyDocumentJob($chapterId, $tenant, $kind->value, $userId, $syear, $profile);
-        config('queue.default') === 'sync' ? dispatch($job)->afterResponse() : dispatch($job);
+        if (\App\Services\AI\Pipeline\BackgroundTick::usesAsyncAiQueue()) {
+            \App\Services\AI\Pipeline\BackgroundTick::dispatchAiJob($job, $this->connection(), 3600);
+            \App\Services\AI\Pipeline\BackgroundTick::dispatchPriorityScope($tenant, [$chapterId], 'docs');
 
-        return ['state' => config('queue.default') === 'sync' ? 'running' : 'queued'];
+            return ['state' => 'queued'];
+        }
+
+        dispatch($job)->afterResponse();
+
+        return ['state' => 'running'];
     }
 
     // ---------------------------------------------------------------------

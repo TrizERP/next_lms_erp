@@ -253,8 +253,9 @@ class ModuleAgentPipelineController extends AiController
         try {
             [$pipeline, $scope] = $this->examAssessmentQueue($request, $module);
             $queue = $pipeline->queueState($scope->selectedInstituteId);
-            if ($queue !== null && ($queue['status'] === 'running' || ($queue['backfill']['status'] ?? null) === 'running' || ($queue['backfill']['status'] ?? null) === 'queued')) {
+            if ($queue !== null && ($queue['status'] === 'running' || in_array($queue['priority']['state'] ?? null, ['queued', 'running'], true) || ($queue['backfill']['status'] ?? null) === 'running' || ($queue['backfill']['status'] ?? null) === 'queued')) {
                 \App\Services\AI\Pipeline\BackgroundTick::ensureWorker();
+                \App\Services\AI\Pipeline\BackgroundTick::dispatchExamQueue($scope->selectedInstituteId);
             }
 
             return $this->success('Chapter queue loaded.', ['queue' => $queue]);
@@ -270,6 +271,7 @@ class ModuleAgentPipelineController extends AiController
             [$pipeline, $scope] = $this->examAssessmentQueue($request, $module);
             $queue = $pipeline->startQueue($scope->selectedInstituteId, $scope, (array) $request->input('chapter_ids', []), $request->only(['easy_pct', 'hard_pct', 'auto_approve']));
             \App\Services\AI\Pipeline\BackgroundTick::ensureWorker();
+            \App\Services\AI\Pipeline\BackgroundTick::dispatchExamQueue($scope->selectedInstituteId);
 
             return $this->success('Chapter queue started.', ['queue' => $queue]);
         } catch (Throwable $e) {
@@ -283,6 +285,7 @@ class ModuleAgentPipelineController extends AiController
             [$pipeline, $scope] = $this->examAssessmentQueue($request, $module);
             $queue = $pipeline->backfillMissingPapersForCompletedChapters($scope->selectedInstituteId, $scope);
             \App\Services\AI\Pipeline\BackgroundTick::ensureWorker();
+            \App\Services\AI\Pipeline\BackgroundTick::dispatchExamQueue($scope->selectedInstituteId);
 
             return $this->success('Missing paper types queued for completed chapters only.', ['queue' => $queue]);
         } catch (Throwable $e) {
@@ -297,6 +300,7 @@ class ModuleAgentPipelineController extends AiController
             $chapterId = (int) $request->validate(['chapter_id' => 'required|integer|min:1'])['chapter_id'];
             $queue = $pipeline->prioritizeQueue($scope->selectedInstituteId, $chapterId);
             \App\Services\AI\Pipeline\BackgroundTick::ensureWorker();
+            \App\Services\AI\Pipeline\BackgroundTick::dispatchExamQueue($scope->selectedInstituteId);
 
             return $this->success('Selected chapter queued for the next safe worker checkpoint.', ['queue' => $queue]);
         } catch (Throwable $e) {
@@ -321,6 +325,7 @@ class ModuleAgentPipelineController extends AiController
             [$pipeline, $scope] = $this->examAssessmentQueue($request, $module);
             $queue = $pipeline->approveQueue($scope->selectedInstituteId, (string) $request->input('kind'));
             \App\Services\AI\Pipeline\BackgroundTick::ensureWorker();
+            \App\Services\AI\Pipeline\BackgroundTick::dispatchExamQueue($scope->selectedInstituteId);
 
             return $this->success('Approved.', ['queue' => $queue]);
         } catch (Throwable $e) {

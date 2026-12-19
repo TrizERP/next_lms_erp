@@ -156,6 +156,47 @@ class AiJobRecovery
     }
 
     /**
+     * Parse any queued AI generation payload (study documents, chapter assessments, or presentation drafts)
+     * into its tenant/chapter/pool metadata for priority scheduling and live worker checks.
+     *
+     * @return array{kind:string,pool:string,key:string,tenant:int,chapter:int,variant:string,class:string,run_id:?string}|null
+     */
+    public static function parseScope(string $payload): ?array
+    {
+        if (($base = self::parse($payload)) !== null) {
+            return $base;
+        }
+
+        $data = json_decode($payload, true);
+        $command = is_array($data) ? (string) ($data['data']['command'] ?? '') : '';
+        if ($command === '') {
+            return null;
+        }
+
+        $class = preg_match('/^O:\d+:"([^"]+)"/', $command, $cm) ? $cm[1] : '';
+        if (! is_a($class, \App\Jobs\GenerateChapterAssessmentJob::class, true)) {
+            return null;
+        }
+
+        if (! preg_match('/s:9:"chapterId";i:(\d+);/', $command, $c) || ! preg_match('/s:6:"tenant";i:(\d+);/', $command, $t)) {
+            return null;
+        }
+
+        $runId = preg_match('/s:5:"runId";s:\d+:"([^"]+)";/', $command, $rid) === 1 ? $rid[1] : null;
+
+        return [
+            'run_id' => $runId,
+            'class' => $class,
+            'kind' => 'docs',
+            'pool' => 'docs',
+            'key' => \App\Services\Lms\ChapterAssessmentRunner::heartbeatKey((int) $t[1], (int) $c[1]),
+            'tenant' => (int) $t[1],
+            'chapter' => (int) $c[1],
+            'variant' => 'assessment',
+        ];
+    }
+
+    /**
      * @return array{kind:string,pool:string,key:string,tenant:int,chapter:int,variant:string,class:string}|null variant = document kind, or run id; class = the job class the row holds (a subclass in tests)
      */
     public static function parse(string $payload): ?array

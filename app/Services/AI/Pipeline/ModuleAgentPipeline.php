@@ -123,7 +123,7 @@ abstract class ModuleAgentPipeline
     /** @return array<string, mixed> */
     public function autoState(int $inst): array
     {
-        $s = Cache::get($this->autoKey($inst));
+        $s = SharedPipelineStore::get($this->autoKey($inst));
         $s = is_array($s) ? $s : [];
         $lease = $s['lease'] ?? null;
         $leased = $lease && ($lease['until'] ?? 0) > time();
@@ -157,7 +157,7 @@ abstract class ModuleAgentPipeline
     public function autoDiagnosis(int $inst): array
     {
         $s = $this->autoRaw($inst);
-        $index = Cache::get(self::AUTO_INDEX, []);
+        $index = SharedPipelineStore::get(self::AUTO_INDEX, []);
 
         return [
             'active' => ! empty($s['active']),
@@ -183,24 +183,24 @@ abstract class ModuleAgentPipeline
 
     private function autoRaw(int $inst): array
     {
-        $s = Cache::get($this->autoKey($inst));
+        $s = SharedPipelineStore::get($this->autoKey($inst));
 
         return is_array($s) ? $s : [];
     }
 
     private function autoSave(int $inst, array $s): void
     {
-        Cache::forever($this->autoKey($inst), $s);
-        $index = Cache::get(self::AUTO_INDEX, []);
+        SharedPipelineStore::put($this->autoKey($inst), $s);
+        $index = SharedPipelineStore::get(self::AUTO_INDEX, []);
         $index = is_array($index) ? $index : [];
         $entry = $this->module() . ':' . $inst;
         $has = in_array($entry, $index, true);
 
         if (! empty($s['active']) && ! $has) {
             $index[] = $entry;
-            Cache::forever(self::AUTO_INDEX, array_values($index));
+            SharedPipelineStore::put(self::AUTO_INDEX, array_values($index));
         } elseif (empty($s['active']) && $has) {
-            Cache::forever(self::AUTO_INDEX, array_values(array_diff($index, [$entry])));
+            SharedPipelineStore::put(self::AUTO_INDEX, array_values(array_diff($index, [$entry])));
         }
     }
 
@@ -269,7 +269,7 @@ abstract class ModuleAgentPipeline
     public function tickActive(int $graceSeconds = 0): int
     {
         $active = 0;
-        $index = Cache::get(self::AUTO_INDEX, []);
+        $index = SharedPipelineStore::get(self::AUTO_INDEX, []);
         foreach (is_array($index) ? $index : [] as $entry) {
             [$module, $inst] = array_pad(explode(':', (string) $entry, 2), 2, null);
             if ($module !== $this->module() || ! $inst) {

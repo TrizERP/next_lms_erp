@@ -58,13 +58,14 @@ final class OneAfterAnother
             return;
         }
 
+        $chapterId = $this->jobChapterId($job, $queueJobId);
         $heartbeat = app(JobHeartbeat::class);
         $deadline = time() + $this->maxWaitSeconds;
         $mine = false;
 
         try {
             while (true) {
-                if (! $this->earlierTaskWaiting($queueJobId) && $this->take($heartbeat)) {
+                if (! $this->earlierTaskWaiting($queueJobId, $chapterId) && $this->take($heartbeat)) {
                     $mine = true;
                     break;
                 }
@@ -85,18 +86,45 @@ final class OneAfterAnother
         }
     }
 
+    /** Extract the chapter id from the job object or its tracking row without failing if fields vary. */
+    private function jobChapterId(object $job, int $queueJobId): int
+    {
+        $direct = (int) ($job->chapterId ?? ($job->chapter_id ?? 0));
+        if ($direct > 0) {
+            return $direct;
+        }
+
+        try {
+            $tracked = DB::table(GenerationRunTracker::TABLE)
+                ->where('queue_job_id', (string) $queueJobId)
+                ->value('chapter_id');
+
+            return (int) ($tracked ?? 0);
+        } catch (Throwable) {
+            return 0;
+        }
+    }
+
     /** Whether an earlier task of this school is still in line (queued, ahead of this one, and not waiting out a retry delay). */
-    private function earlierTaskWaiting(int $queueJobId): bool
+    private function earlierTaskWaiting(int $queueJobId, int $chapterId = 0): bool
     {
         try {
-            return DB::table(GenerationRunTracker::TABLE . ' as r')
+            $priorityChapters = \App\Services\AI\Pipeline\BackgroundTick::activePriorityChapterIds($this->tenant);
+            $isPriority = $chapterId > 0 && in_array($chapterId, $priorityChapters, true);
+
+            $query = DB::table(GenerationRunTracker::TABLE . ' as r')
                 ->join('jobs as j', 'j.id', '=', DB::raw('CAST(r.queue_job_id AS UNSIGNED)'))
                 ->where('r.sub_institute_id', $this->tenant)
                 ->where('r.queue_connection', 'ai_docs')
                 ->where('r.status', 'queued')
                 ->where('j.id', '<', $queueJobId)
-                ->where('j.available_at', '<=', time())
-                ->exists();
+                ->where('j.available_at', '<=', time());
+
+            if ($isPriority) {
+                $query->whereIn('r.chapter_id', $priorityChapters);
+            }
+
+            return $query->exists();
         } catch (Throwable) {
             return false; // a lookup that fails must not stop the work
         }

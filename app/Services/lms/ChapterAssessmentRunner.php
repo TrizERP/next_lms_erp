@@ -299,6 +299,7 @@ final class ChapterAssessmentRunner
         if ($job !== null && $job->reserved_at === null) {
             Cache::forget(self::failureKey($tenant, $chapterId));
             DB::table($this->jobsTable())->where('id', $job->id)->whereNull('reserved_at')->update(['created_at' => time(), 'available_at' => time()]);
+            \App\Services\AI\Pipeline\BackgroundTick::dispatchPriorityScope($tenant, [$chapterId], 'docs');
 
             return $this->status($tenant, $chapterId);
         }
@@ -310,8 +311,9 @@ final class ChapterAssessmentRunner
         } catch (Throwable) {
         }
         $this->start($service, $tenant, $chapterId, $userId, $approach);
+        \App\Services\AI\Pipeline\BackgroundTick::dispatchPriorityScope($tenant, [$chapterId], 'docs');
 
-        return ['state' => config('queue.default') === 'sync' ? 'running' : 'queued'];
+        return ['state' => \App\Services\AI\Pipeline\BackgroundTick::usesAsyncAiQueue() ? 'queued' : 'running'];
     }
 
     /** Frees the lock and the heartbeat of a run known to be dead, and closes its row, so a retry starts clean. */

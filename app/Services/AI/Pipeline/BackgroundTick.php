@@ -129,7 +129,8 @@ class BackgroundTick
 
         dispatch($job);
 
-        if (config('queue.default') === 'sync') {
+        $connDriver = (string) config("queue.connections.{$connection}.driver", config('queue.default'));
+        if ($connDriver === 'database') {
             $listenQueues = $connection === 'ai_decks' ? $queueCfg . ',course-presentation' : $queueCfg;
             self::ensureAiQueueWorker($connection, $listenQueues, $timeout);
         }
@@ -141,23 +142,25 @@ class BackgroundTick
     public static function ensureAiQueueWorker(string $connection, string $queues, int $timeout = 3600): bool
     {
         try {
-            $firstQueue = trim(explode(',', $queues)[0] ?? 'ai-docs');
-            if (Schema::hasTable('jobs')) {
-                $alreadyReserved = DB::table('jobs')
-                    ->where('queue', $firstQueue)
-                    ->whereNotNull('reserved_at')
-                    ->exists();
-                if ($alreadyReserved) {
-                    return false;
-                }
-            }
-
-            if (! Cache::add("ai_queue_worker:launch:{$connection}", 1, 15)) {
+            if (config('ai_queue.disable_auto_spawn', false)) {
                 return false;
             }
 
-            $php = preg_match('/php(\.exe)?$/i', PHP_BINARY) ? PHP_BINARY : 'php';
-            $artisan = base_path('artisan');
+            try {
+                (new \App\Services\Queue\AiJobRecovery())->sweep();
+            } catch (Throwable) {
+                // Recovery sweep must never block spawning a needed worker.
+            }
+
+            $queueList = array_values(array_unique(array_filter(array_map('trim', explode(',', $queues)))));
+            if (self::hasLiveReservedWorker($queueList === [] ? ['ai-docs'] : $queueList)) {
+                return false;
+            }
+
+            if (! Cache::add("ai_queue_worker:launch:{$connection}", 1, 10)) {
+                return false;
+            }
+
             $cmdArgs = sprintf(
                 'queue:work %s --queue=%s --sleep=2 --tries=3 --timeout=%d --stop-when-empty',
                 escapeshellarg($connection),
@@ -165,17 +168,217 @@ class BackgroundTick
                 max(60, $timeout)
             );
 
-            if (stripos(PHP_OS_FAMILY, 'Windows') !== false) {
-                pclose(popen('start /B "" "' . $php . '" "' . $artisan . '" ' . $cmdArgs . ' > NUL 2>&1', 'r'));
-            } else {
-                exec('"' . $php . '" "' . $artisan . '" ' . $cmdArgs . ' > /dev/null 2>&1 &');
-            }
-
-            return true;
+            return self::spawnArtisan($cmdArgs);
         } catch (Throwable $e) {
-            Log::warning("Could not start AI queue worker for {$connection}: " . $e->getMessage());
+            self::safeLogWarning("Could not start AI queue worker for {$connection}: " . $e->getMessage());
 
             return false;
+        }
+    }
+
+    /** Cache key storing chapter IDs prioritized for immediate frontend execution. */
+    public static function priorityChaptersCacheKey(int $tenant): string
+    {
+        return "ai_priority_chapters:{$tenant}";
+    }
+
+    /**
+     * Register chapter IDs as active priority chapters for a tenant so workers and UI treat them ahead of backlog.
+     *
+     * @param array<int,int|string> $chapterIds
+     * @return list<int>
+     */
+    public static function markPriorityChapters(int $tenant, array $chapterIds, int $ttlSeconds = 7200): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $chapterIds), fn ($id) => $id > 0)));
+        if ($tenant <= 0 || $ids === []) {
+            return [];
+        }
+
+        $now = time();
+        $expiresAt = $now + max(60, $ttlSeconds);
+        $key = self::priorityChaptersCacheKey($tenant);
+        $existing = SharedPipelineStore::get($key, []);
+        $map = is_array($existing) ? array_filter($existing, fn ($exp) => is_numeric($exp) && (int) $exp > $now) : [];
+        foreach ($ids as $id) {
+            $map[$id] = $expiresAt;
+        }
+        SharedPipelineStore::put($key, $map, $ttlSeconds);
+
+        return array_values(array_map('intval', array_keys($map)));
+    }
+
+    /**
+     * Return non-expired priority chapter IDs for a tenant.
+     *
+     * @return list<int>
+     */
+    public static function activePriorityChapterIds(int $tenant): array
+    {
+        if ($tenant <= 0) {
+            return [];
+        }
+
+        $now = time();
+        $existing = SharedPipelineStore::get(self::priorityChaptersCacheKey($tenant), []);
+        if (! is_array($existing) || $existing === []) {
+            return [];
+        }
+
+        $active = [];
+        foreach ($existing as $chapterId => $exp) {
+            if ((int) $chapterId > 0 && is_numeric($exp) && (int) $exp > $now) {
+                $active[] = (int) $chapterId;
+            }
+        }
+
+        return array_values(array_unique($active));
+    }
+
+    /** Whether a chapter is currently marked for immediate priority execution. */
+    public static function isPriorityChapter(int $tenant, int $chapterId): bool
+    {
+        return $chapterId > 0 && in_array($chapterId, self::activePriorityChapterIds($tenant), true);
+    }
+
+    /**
+     * Launch priority queue runners for the selected chapter(s) so they execute immediately ahead of queued backlog.
+     *
+     * @param array<int,int|string> $chapterIds
+     */
+    public static function dispatchPriorityScope(int $tenant, array $chapterIds, string $pool = 'all'): bool
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $chapterIds), fn ($id) => $id > 0)));
+        if ($tenant <= 0 || $ids === []) {
+            return false;
+        }
+
+        self::markPriorityChapters($tenant, $ids);
+        if (config('ai_queue.disable_auto_spawn', false)) {
+            return false;
+        }
+
+        $pools = $pool === 'all' ? ['decks', 'docs'] : [in_array($pool, ['docs', 'decks'], true) ? $pool : 'docs'];
+        $chapterCsv = implode(',', $ids);
+        $dispatched = false;
+
+        foreach ($pools as $p) {
+            $launchKey = "ai_priority_scope:launch:{$tenant}:{$p}:" . md5($chapterCsv);
+            if (! Cache::add($launchKey, 1, 4)) {
+                continue;
+            }
+
+            $cmdArgs = sprintf(
+                'ai:run-priority-scope %d --chapters=%s --pool=%s',
+                $tenant,
+                escapeshellarg($chapterCsv),
+                escapeshellarg($p)
+            );
+            if (self::spawnArtisan($cmdArgs)) {
+                $dispatched = true;
+            }
+        }
+
+        return $dispatched;
+    }
+
+    /**
+     * Launch a dedicated detached Exam & Assessment queue runner so prioritized or newly started chapters do not wait on multi-module loops.
+     */
+    public static function dispatchExamQueue(int $tenant): bool
+    {
+        if ($tenant <= 0 || config('ai_queue.disable_auto_spawn', false)) {
+            return false;
+        }
+
+        if (! Cache::add("ai_exam_queue:launch:{$tenant}", 1, 4)) {
+            return false;
+        }
+
+        try {
+            return self::spawnArtisan(sprintf('ai:exam-queue-run %d', $tenant));
+        } catch (Throwable $e) {
+            self::safeLogWarning("Could not start Exam queue runner for tenant {$tenant}: " . $e->getMessage());
+
+            return false;
+        }
+    }
+
+    /** Check whether any reserved row on the target queues belongs to a genuinely live worker rather than a crashed process. */
+    private static function hasLiveReservedWorker(array $queues): bool
+    {
+        if (! Schema::hasTable('jobs')) {
+            return false;
+        }
+
+        $reservedRows = DB::table('jobs')
+            ->whereIn('queue', $queues)
+            ->whereNotNull('reserved_at')
+            ->orderByDesc('reserved_at')
+            ->limit(25)
+            ->get(['id', 'queue', 'payload', 'reserved_at']);
+
+        if ($reservedRows->isEmpty()) {
+            return false;
+        }
+
+        $now = time();
+        $staleSeconds = max(300, (int) config('ai_queue.docs.heartbeat_stale_seconds', 900));
+        $heartbeats = new \App\Services\Queue\JobHeartbeat();
+
+        foreach ($reservedRows as $row) {
+            $parsed = \App\Services\Queue\AiJobRecovery::parseScope((string) $row->payload);
+            if ($parsed !== null) {
+                $hb = $heartbeats->read($parsed['key']);
+                if (is_array($hb)) {
+                    $ownerAlive = $heartbeats->ownerAlive($hb);
+                    if ($ownerAlive === true && ($now - (int) ($hb['beat_at'] ?? 0)) <= $staleSeconds) {
+                        return true;
+                    }
+                    if ($ownerAlive === false) {
+                        continue;
+                    }
+                }
+            }
+
+            if ($now - (int) $row->reserved_at <= 600) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** Spawn a detached `php artisan <args>` background process across Windows and Unix. */
+    private static function spawnArtisan(string $cmdArgs): bool
+    {
+        if ((config('ai_queue.disable_auto_spawn', false) || class_exists(\PHPUnit\Framework\Assert::class, false))
+            && ! config('ai_queue.force_spawn_in_tests', false)) {
+            return false;
+        }
+
+        $php = preg_match('/php(\.exe)?$/i', PHP_BINARY) ? PHP_BINARY : 'php';
+        $artisan = method_exists(app(), 'basePath')
+            ? base_path('artisan')
+            : dirname(__DIR__, 3) . DIRECTORY_SEPARATOR . 'artisan';
+
+        if (stripos(PHP_OS_FAMILY, 'Windows') !== false) {
+            pclose(popen('start /B "" "' . $php . '" "' . $artisan . '" ' . $cmdArgs . ' > NUL 2>&1', 'r'));
+        } else {
+            exec('"' . $php . '" "' . $artisan . '" ' . $cmdArgs . ' > /dev/null 2>&1 &');
+        }
+
+        return true;
+    }
+
+    /** Guard warning logs so minimal unit-test containers without a `log` binding never throw. */
+    private static function safeLogWarning(string $message): void
+    {
+        try {
+            if (app()->bound('log')) {
+                Log::warning($message);
+            }
+        } catch (Throwable) {
         }
     }
 }
