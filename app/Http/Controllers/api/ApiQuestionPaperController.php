@@ -166,7 +166,7 @@ class ApiQuestionPaperController extends Controller
             })
             ->groupBy('question_paper.id')
             ->get();
-        } elseif (in_array($user_profile_name, ['Teacher', 'Lms Teacher'], true)) {
+        } elseif (in_array(strtolower(trim((string) $user_profile_name)), ['teacher', 'lms teacher'], true)) {
             $questionpaper_data = questionpaperModel::select('question_paper.*',
                 'standard.name as standard_name',
                 'academic_section.title as grade_name',
@@ -193,6 +193,23 @@ class ApiQuestionPaperController extends Controller
                             ->where('tt.teacher_id', $user_id)
                             ->where('tt.syear', $syear)
                             ->where('tt.sub_institute_id', $sub_institute_id);
+                    })
+                    // Some schools assign subject teachers on tbluser.subject_ids
+                    // without a timetable row. Include those subjects as well so
+                    // both online and offline papers are available for evaluation.
+                    ->orWhereExists(function ($assigned) use ($user_id, $sub_institute_id) {
+                        $assigned->select(DB::raw(1))
+                            ->from('tbluser as teacher_user')
+                            ->where('teacher_user.id', $user_id)
+                            ->where('teacher_user.sub_institute_id', $sub_institute_id)
+                            ->whereRaw("FIND_IN_SET(CAST(question_paper.subject_id AS CHAR), REPLACE(COALESCE(teacher_user.subject_ids, ''), ' ', '')) > 0")
+                            ->whereExists(function ($mapping) use ($sub_institute_id) {
+                                $mapping->select(DB::raw(1))
+                                    ->from('sub_std_map as teacher_subject_map')
+                                    ->whereColumn('teacher_subject_map.standard_id', 'question_paper.standard_id')
+                                    ->whereColumn('teacher_subject_map.subject_id', 'question_paper.subject_id')
+                                    ->where('teacher_subject_map.sub_institute_id', $sub_institute_id);
+                            });
                     });
             })
             ->tap(function ($query) use ($request) {

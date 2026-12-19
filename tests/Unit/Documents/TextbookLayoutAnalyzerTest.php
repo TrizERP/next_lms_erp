@@ -245,4 +245,23 @@ class TextbookLayoutAnalyzerTest extends TestCase
         $heads = array_values(array_filter($r['blocks'], static fn ($b) => $b['type'] === 'heading'));
         $this->assertSame(['a) Fixed Deposits (FDs)', 'b) Bonds'], array_column($heads, 'text'));
     }
+
+    public function test_bold_larger_paragraph_and_corrupted_ocr_heading_recover_clean_headings(): void
+    {
+        $body = 'This regular paragraph explains core concepts clearly so that the analyzer measures the true document body font size.';
+        $items = [
+            ['text' => $body, 'bbox' => [75, 150, 500, 175], 'fontSize' => 11.0, 'font' => 'NotoSerif'],
+            ['text' => 'Risk and Return', 'bbox' => [75, 220, 220, 238], 'fontSize' => 17.0, 'font' => 'NotoSans-Bold'],
+            ['text' => 'Budgeting (Planning Expenses)', 'bbox' => [75, 80, 340, 97], 'fontSize' => 15.0, 'font' => 'NotoSans-Bold'],
+            ['text' => 'Budgeting means planning income and spending ahead.', 'bbox' => [75, 104, 430, 118], 'fontSize' => 11.0, 'font' => 'NotoSerif'],
+        ];
+        $page = $this->page([
+            $this->block('heading', '⁼& Budgeting^{Budgeting} means^{(Planning} planning', [75, 80, 435, 120]),
+            $this->block('paragraph', $body, [75, 150, 500, 175]),
+            ['type' => 'paragraph', 'text' => 'Risk and Return', 'bbox' => [75, 220, 220, 238], 'bold' => true, 'fontSize' => 17.0],
+        ], [], $items);
+        $r = (new TextbookLayoutAnalyzer([$page]))->analyze($page);
+        $heads = array_column(array_values(array_filter($r['blocks'], static fn ($b) => $b['type'] === 'heading')), 'text');
+        $this->assertSame(['Budgeting (Planning Expenses)', 'Risk and Return'], $heads);
+    }
 }

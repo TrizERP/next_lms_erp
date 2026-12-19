@@ -104,6 +104,48 @@ class AppServiceProvider extends ServiceProvider
             }
         });
 
+        // Heartbeat strictly for the dedicated PDF extraction worker so `default` / `ai_docs` workers never make
+        // queued textbooks or curriculum PDFs look like they are being processed.
+        $pdfExtractionConnection = \App\Services\Documents\Extraction\PdfEngine\PdfExtractionWorker::connection();
+        $events->listen(\Illuminate\Queue\Events\Looping::class, function ($e) use ($pdfExtractionConnection) {
+            if ($e->connectionName === $pdfExtractionConnection) {
+                \App\Services\Documents\Extraction\PdfEngine\PdfExtractionWorker::beat(false);
+            }
+        });
+        $events->listen(\Illuminate\Queue\Events\JobProcessing::class, function ($e) use ($pdfExtractionConnection) {
+            if ($e->connectionName === $pdfExtractionConnection) {
+                \App\Services\Documents\Extraction\PdfEngine\PdfExtractionWorker::beat(true);
+            }
+        });
+        foreach ([\Illuminate\Queue\Events\JobProcessed::class, \Illuminate\Queue\Events\JobFailed::class] as $done) {
+            $events->listen($done, function ($e) use ($pdfExtractionConnection) {
+                if ($e->connectionName === $pdfExtractionConnection) {
+                    \App\Services\Documents\Extraction\PdfEngine\PdfExtractionWorker::beat(false);
+                }
+            });
+        }
+
+        // Heartbeat strictly for the dedicated Exam Evaluation worker so `default` / `pdf_extraction` workers never
+        // make queued answer sheets look like they are being read or marked.
+        $examEvaluationConnection = \App\Services\Evaluation\ExamEvaluationWorker::CONNECTION;
+        $events->listen(\Illuminate\Queue\Events\Looping::class, function ($e) use ($examEvaluationConnection) {
+            if ($e->connectionName === $examEvaluationConnection) {
+                \App\Services\Evaluation\ExamEvaluationWorker::beat(false);
+            }
+        });
+        $events->listen(\Illuminate\Queue\Events\JobProcessing::class, function ($e) use ($examEvaluationConnection) {
+            if ($e->connectionName === $examEvaluationConnection) {
+                \App\Services\Evaluation\ExamEvaluationWorker::beat(true);
+            }
+        });
+        foreach ([\Illuminate\Queue\Events\JobProcessed::class, \Illuminate\Queue\Events\JobFailed::class] as $done) {
+            $events->listen($done, function ($e) use ($examEvaluationConnection) {
+                if ($e->connectionName === $examEvaluationConnection) {
+                    \App\Services\Evaluation\ExamEvaluationWorker::beat(false);
+                }
+            });
+        }
+
         $this->app->bind(\App\Services\QuestionPapers\Worker\QuestionPaperWorkerManager::class, fn () => \App\Services\QuestionPapers\Worker\QuestionPaperWorkerManager::fromConfig());
 
         // On local Windows dev, running `artisan serve` automatically launches the dedicated Question Paper worker if not already running.

@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Services\Evaluation\AnswerSheetReaderService;
 use App\Services\Evaluation\ExamEvaluationStorage;
+use App\Services\Evaluation\ExamEvaluationWorker;
 use App\Services\Evaluation\QueueTiming;
 use App\Services\Evaluation\SheetIdentity;
 use App\Services\Evaluation\StudentMatcherService;
@@ -64,6 +65,8 @@ class IdentifyAnswerSheetJob implements ShouldQueue
 
     public function __construct(private readonly int $sheetId)
     {
+        $this->onConnection(ExamEvaluationWorker::connection());
+        $this->onQueue(ExamEvaluationWorker::queue());
     }
 
     /** @return array<int,int> Seconds before each retry. */

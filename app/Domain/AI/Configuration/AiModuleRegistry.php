@@ -143,7 +143,7 @@ final class AiModuleRegistry
         ],
         [
             'key' => 'evaluation_ai',
-            'label' => 'Homework & Assignment Evaluation',
+            'label' => 'Exam Evaluation',
             'description' => 'Automated marking of submitted homework and assignments.',
             'wired' => true,
             'consumer' => 'App\Services\Homework\HomeworkEvaluationService',

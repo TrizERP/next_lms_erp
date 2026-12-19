@@ -72,9 +72,14 @@ class GeminiCredentialDiagnosisTest extends ExamEvaluationTestCase
 
     // -- what the format alone says --------------------------------------------------------
 
-    public function test_a_vertex_key_is_recognised_and_explained(): void
+    public function test_a_vertex_key_is_not_flagged_before_a_request_but_is_explained_after_rejection(): void
     {
-        $problem = $this->clientWith(self::VERTEX_KEY)->credentialProblem();
+        $this->assertNull(
+            $this->clientWith(self::VERTEX_KEY)->credentialProblem(),
+            'Google AI Studio now issues AQ. keys accepted by generativelanguage.googleapis.com'
+        );
+
+        $problem = $this->clientWith(self::VERTEX_KEY)->credentialProblem(afterRejection: true);
 
         $this->assertStringContainsString('Vertex AI key', $problem);
         $this->assertStringContainsString('Google AI Studio', $problem);
@@ -313,14 +318,23 @@ class GeminiCredentialDiagnosisTest extends ExamEvaluationTestCase
 
     // -- told before anything is uploaded ----------------------------------------------------------------
 
-    public function test_the_exam_summary_warns_about_a_vertex_key_before_any_upload(): void
+    public function test_the_exam_summary_does_not_falsely_warn_about_an_aq_key_before_upload(): void
     {
         $this->app->instance(GeminiClient::class, $this->clientWith(self::VERTEX_KEY));
 
+        $this->getJson('/api/exam-evaluation/answer-key/1?sub_institute_id=' . self::TENANT)
+            ->assertOk()
+            ->assertJsonPath('data.ai_warning', null);
+    }
+
+    public function test_the_exam_summary_warns_about_an_oauth_token_before_any_upload(): void
+    {
+        $this->app->instance(GeminiClient::class, $this->clientWith(self::TOKEN_KEY));
+
         $response = $this->getJson('/api/exam-evaluation/answer-key/1?sub_institute_id=' . self::TENANT)->assertOk();
 
-        $this->assertStringContainsString('Vertex AI key', (string) $response->json('data.ai_warning'));
-        $this->assertStringNotContainsString(self::VERTEX_KEY, $response->getContent(), 'the key is never echoed');
+        $this->assertStringContainsString('OAuth access token', (string) $response->json('data.ai_warning'));
+        $this->assertStringNotContainsString(self::TOKEN_KEY, $response->getContent(), 'the key is never echoed');
     }
 
     public function test_the_exam_summary_has_no_warning_for_a_proper_key(): void

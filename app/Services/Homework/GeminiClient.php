@@ -196,16 +196,20 @@ class GeminiClient
      * What is wrong with the configured key that can be told from its FORMAT alone, or null.
      *
      * This calls the Gemini Developer API (generativelanguage.googleapis.com), which accepts
-     * only API keys made in Google AI Studio: "AIza", 39 characters. A Vertex AI key ("AQ.",
-     * 53 characters) or an OAuth access token ("ya29.") is a different credential for a
-     * different service and is refused with a 401 that says nothing about which is wrong.
-     * Saying so up front saves an administrator the guesswork.
+     * Google AI Studio keys — both the legacy "AIza" format (39 characters) and the newer
+     * "AQ." auth-key format (53 characters). An OAuth access token ("ya29.") is always a
+     * different credential for a different service and is warned about up front.
+     *
+     * Because Vertex AI keys can also start with "AQ.", a pre-flight check (`$afterRejection = false`)
+     * must not condemn an "AQ." key before Google answers. Only once Google actually rejects it
+     * with 401/403 (`$afterRejection = true`) do we suggest checking whether it is a Vertex AI key
+     * rather than a Google AI Studio key.
      *
      * Made without any request, and without ever repeating the key: only what KIND it looks
      * like. An unfamiliar format returns null rather than a guess -- Google may well add
      * formats, and a false alarm is worse than none; the 401 itself still reports a real rejection.
      */
-    public function credentialProblem(): ?string
+    public function credentialProblem(bool $afterRejection = false): ?string
     {
         $this->resolveConfiguration();
 
@@ -219,7 +223,7 @@ class GeminiClient
             return 'The AI service is not set up: no Gemini API key is saved. An administrator needs to add a Gemini API key from Google AI Studio in AI & Intelligence → AI Providers.';
         }
 
-        if (str_starts_with($key, 'AQ.')) {
+        if ($afterRejection && str_starts_with($key, 'AQ.')) {
             return 'The key in use looks like a Vertex AI key, which this service cannot use. It needs a Gemini API key from Google AI Studio (starts with “AIza”).';
         }
 
@@ -457,7 +461,7 @@ class GeminiClient
             // When the key's format already says why (a Vertex key on the Developer API), say that
             // instead of the generic line: `failure_reason` keeps only 250 characters, and both
             // together ran past it, cutting the sentence that names the fix mid-word.
-            in_array($status, [401, 403], true) => ($hint = $this->credentialProblem()) !== null
+            in_array($status, [401, 403], true) => ($hint = $this->credentialProblem(afterRejection: true)) !== null
                 ? 'The AI provider rejected the saved Gemini key. ' . $hint
                 : 'The AI provider rejected the configured credential. '
                     . 'The saved Gemini key is missing, disabled or no longer valid - an administrator can fix it in AI Providers.',

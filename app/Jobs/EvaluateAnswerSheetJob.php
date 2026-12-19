@@ -6,6 +6,7 @@ use App\Services\Evaluation\AnswerKeyService;
 use App\Services\Evaluation\AnswerSheetReaderService;
 use App\Services\Evaluation\AnswerSheetScoringService;
 use App\Services\Evaluation\ExamEvaluationStorage;
+use App\Services\Evaluation\ExamEvaluationWorker;
 use App\Services\Evaluation\ExamSheetMarkup;
 use App\Services\Evaluation\QuestionLabel;
 use App\Services\Evaluation\QueueTiming;
@@ -62,6 +63,8 @@ class EvaluateAnswerSheetJob implements ShouldQueue
 
     public function __construct(private readonly int $sheetId)
     {
+        $this->onConnection(ExamEvaluationWorker::connection());
+        $this->onQueue(ExamEvaluationWorker::queue());
     }
 
     /** @return array<int,int> Seconds before each retry; a rate limit needs minutes, not seconds. */

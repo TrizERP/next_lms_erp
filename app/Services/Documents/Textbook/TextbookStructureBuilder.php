@@ -154,8 +154,8 @@ final class TextbookStructureBuilder
                     // Single unheaded chapter PDF without an explicit chapter title banner: keep the whole PDF under the selected chapter.
                     $starts[0]['name'] = $chapterName;
                 } else {
-                    $starts[0]['scope_to_idx'] = (int) $starts[0]['idx'];
-                    $starts[0]['scope_page_to'] = (int) $starts[0]['page'];
+                    // Single-chapter PDF: keep the full chapter content under the selected curriculum chapter,
+                    // preserve the mismatch warning, and require human review before storing.
                     $starts[0]['warnings'][] = 'The detected chapter title does not match the selected curriculum chapter; review before storing.';
                     $docWarnings[] = 'The detected chapter title does not match the selected curriculum chapter.';
                 }
@@ -342,7 +342,7 @@ final class TextbookStructureBuilder
                 // wrapped one, so a heading without a font size has no size.
                 $h = ($b['fontSize'] ?? null) !== null && (float) $b['fontSize'] > 0 ? round((float) $b['fontSize'], 1) : null;
                 $lv = isset($b['level']) && is_numeric($b['level']) ? (int) $b['level'] : null;
-                $this->items[] = ['p' => $pn, 't' => $type, 'x' => $text, 'l' => $lines, 'h' => $h, 'lv' => $lv, 'seq' => $seq++, 'card' => !empty($b['card']), 'boxed' => !empty($b['boxed']), 'bb' => is_array($b['bbox'] ?? null) ? $b['bbox'] : null];
+                $this->items[] = ['p' => $pn, 't' => $type, 'x' => $text, 'l' => $lines, 'h' => $h, 'lv' => $lv, 'seq' => $seq++, 'card' => !empty($b['card']), 'boxed' => !empty($b['boxed']), 'gt' => !empty($b['group_title']), 'bb' => is_array($b['bbox'] ?? null) ? $b['bbox'] : null];
             }
             foreach ($pending as $m) {
                 $emitMargin($m);
@@ -966,6 +966,10 @@ final class TextbookStructureBuilder
     /** Most common font size of body paragraphs, rounded to half a point; null when the engine gave none. */
     private function bodyFontSize(): ?float
     {
+        $profileSize = $this->layoutProfile['body_font_size'] ?? null;
+        if ($profileSize !== null && (float) $profileSize > 0) {
+            return (float) $profileSize;
+        }
         $count = [];
         foreach ($this->items as $it) {
             if ($it['t'] === 'paragraph' && $it['h'] !== null && P::words($it['x']) >= 12) {
@@ -1179,6 +1183,11 @@ final class TextbookStructureBuilder
         $exerciseSection = false;
         $afterExercises = false;
         $box = null; // bounded callout state: ['page', 'minX0', 'maxX1', 'blocks', 'sawPrompt', 'lastSentEnded']
+        $majorTopicIdx = -1; // active top-tier topic; promoted lettered-group topics return peer sub-headings here
+        $currentConceptFs = null; // font size of the active concept-level sub-heading for folding smaller nested sub-sections
+        $currentConceptHasProse = false; // only fold smaller nested sub-headings when the parent concept has its own prose
+        $groupTopicsByRunStart = $this->detectLetteredGroupTopics($from, $to, $skip, $cls, $topHeight, 1.2);
+        $promotedGroupTopicIdx = []; // topic idx that is a promoted lettered-group topic
         for ($i = $from; $i < $to; $i++) {
             if (!isset($skip[$i])) {
                 $h = $cls[$i] ?? null;
@@ -1210,6 +1219,24 @@ final class TextbookStructureBuilder
                     $afterExercises = $exerciseSection && $ctx->mode === 'skip';
                     $ctx->mode = 'body';
                     $box = null;
+
+                    // If this heading is the title of an upcoming lettered sub-item group, defer opening it until the run starts.
+                    if (isset($groupTopicsByRunStart['skip_heading'][$i])) {
+                        $pos[$i] = [$ctx->cur, $ctx->sub, 'body'];
+                        continue;
+                    }
+
+                    // A run of 2+ lettered sub-items (e.g. a) ..., b) ..., c) ...) with a group title opens an independent Topic.
+                    if (isset($groupTopicsByRunStart['runs'][$i])) {
+                        $gt = $groupTopicsByRunStart['runs'][$i];
+                        $exerciseSection = false;
+                        $this->openTopic($ctx, $ck, $gt['name'], $gt['page'], $gt['evidence'], [], false, false);
+                        $promotedGroupTopicIdx[$ctx->cur] = true;
+                        $currentConceptFs = null;
+                        $currentConceptHasProse = false;
+                    }
+
+                    $isLettered = self::isLetteredHeading($h['name']);
                     if ($h['depth'] >= 3) {
                         $level = 'sub';
                     } elseif ($h['depth'] === 2) {
@@ -1252,9 +1279,30 @@ final class TextbookStructureBuilder
                     } elseif ($level === 'topic') {
                         $exerciseSection = false;
                         $this->openTopic($ctx, $ck, $h['name'], $it['p'], $it['x'], $flags, $review, $h['depth'] > 1);
+                        $majorTopicIdx = $ctx->cur;
+                        $currentConceptFs = null;
+                        $currentConceptHasProse = false;
                     } else {
                         $exerciseSection = false;
-                        $this->openSub($ctx, $ck, $h['name'], $it['p'], $it['x'], $flags, $review);
+                        // If we are inside a promoted lettered-group Topic and encounter a non-lettered peer heading,
+                        // close the promoted group and return to the enclosing major Topic (preserving parent-child mapping).
+                        if (!$isLettered && isset($promotedGroupTopicIdx[$ctx->cur]) && $majorTopicIdx >= 0) {
+                            $ctx->cur = $majorTopicIdx;
+                            $ctx->sub = count($ctx->topics[$majorTopicIdx]['subs']) - 1;
+                            $currentConceptFs = $ctx->sub >= 0 ? ($ctx->topics[$majorTopicIdx]['subs'][$ctx->sub]['h'] ?? null) : null;
+                            $currentConceptHasProse = true;
+                        }
+                        // Fold smaller nested procedural/supporting sub-headings (non-lettered) into their parent concept's content.
+                        if (!$isLettered && $ctx->sub >= 0 && $currentConceptHasProse && $currentConceptFs !== null && $hv !== null && $hv <= $currentConceptFs - 0.8 && !isset($promotedGroupTopicIdx[$ctx->cur])) {
+                            $pos[$i] = [$ctx->cur, $ctx->sub, 'body'];
+
+                            continue;
+                        }
+                        $this->openSub($ctx, $ck, $h['name'], $it['p'], $it['x'], $flags, $review, $hv);
+                        if (!$isLettered && $hv !== null) {
+                            $currentConceptFs = $hv;
+                            $currentConceptHasProse = false;
+                        }
                     }
                 } elseif ($box !== null) {
                     $t = $it['t'];
@@ -1295,6 +1343,9 @@ final class TextbookStructureBuilder
             }
             if ($ctx->mode === 'skip' && $exerciseSection && !isset($skip[$i])) {
                 $exerciseAt[$i] = true;
+            }
+            if (!isset($skip[$i]) && !isset($cls[$i]) && $ctx->sub >= 0 && $ctx->mode === 'body' && in_array($this->items[$i]['t'], ['paragraph', 'list', 'table'], true) && P::words((string) $this->items[$i]['x']) >= 5) {
+                $currentConceptHasProse = true;
             }
             $pos[$i] = [$ctx->cur, $ctx->sub, $ctx->mode];
         }
@@ -1775,7 +1826,7 @@ final class TextbookStructureBuilder
                 $narrativeDone = true;
             }
         }
-        if (!$narrativeDone && $headCount > 0 && $introBlocks !== []) {
+        if (!$narrativeDone && $headCount === 0 && $introBlocks !== []) {
             $introTopic = $this->maybeBuildIntroTopic($ck, $name, $introBlocks, $hybrid, $generic);
             if ($introTopic !== null) {
                 $topicsOut[] = $introTopic;
@@ -1792,7 +1843,13 @@ final class TextbookStructureBuilder
             foreach ($t['subs'] as $si => $sub) {
                 // A leading single lower case letter is an icon glyph the PDF printed in front of a box heading.
                 $sub['name'] = trim((string) preg_replace('/^\p{Ll}\s+(?=\p{Lu})/u', '', $sub['name']));
+                // Strip structural numbering prefixes ("a) ", "b) ", "(a) ", "1) ") from display concept names while preserving verbatim evidence.
+                $sub['name'] = self::cleanConceptName($sub['name']);
                 $key = P::key($sub['name']);
+                if ($key !== '' && $key === P::key((string) $t['name'])) {
+                    // Never duplicate the parent topic's own name as a child concept.
+                    continue;
+                }
                 $page = (int) $sub['page'];
                 $reason = null;
                 $replaceIdx = null;
@@ -2025,47 +2082,13 @@ final class TextbookStructureBuilder
                 }
             }
 
-            // Bind margin vocabulary entries into the concepts that teach them; only keep genuinely uncovered or substantive ones standalone.
-            $this->bindMarginTermsToConcepts($concepts, $topicMargins[$ti] ?? [], $seen);
+            // Bind margin vocabulary entries into the concepts that teach them; in headings mode never mint standalone glossary concepts.
+            $this->bindMarginTermsToConcepts($concepts, $topicMargins[$ti] ?? [], $seen, false);
 
-            if ($concepts === [] && (P::words($tBody) >= 25 || (P::words($tBody) >= 10 && preg_match('/[.!?।]$/u', trim($tBody)) === 1)) && $this->hasOwnText($t['name'], $tBody)) {
-                // A short or single-concept topic with no finer concepts: its text is the concept so nothing is lost.
-                $tEv = P::norm((string) $t['evidence']);
-                $tVerified = str_contains($this->pageText[(int) $t['page']] ?? '', $tEv);
-                $tConf = $tVerified && !$t['needs_review'] ? 0.85 : 0.5;
-                $tFlags = $t['flags'];
-                if (isset($this->reviewPages[(int) $t['page']])) {
-                    $tConf -= isset($this->trustedTextPages[(int) $t['page']]) ? 0.05 : 0.15;
-                    $tFlags[] = 'engine_marked_page_for_review';
-                }
-                $descT = $tBody;
-                $tSents = P::sentences($tBody);
-                if ($tSents !== []) {
-                    $candDesc = trim($tSents[0]);
-                    if (isset($tSents[1]) && mb_strlen($candDesc . ' ' . $tSents[1]) <= 360) {
-                        $candDesc .= ' ' . $tSents[1];
-                    }
-                    if (str_contains($this->pageText[(int) $t['page']] ?? '', $candDesc)) {
-                        $descT = $candDesc;
-                    }
-                }
-                if (!$tVerified || $tConf < $this->reviewThreshold || $this->badConceptName($t['name'], 'explanation') !== null) {
-                    $this->flag($ctx, (int) $t['page'], $tEv, 'Narrative fallback lacks enough validated evidence to become a concept');
-                    $topicsOut[] = [
-                        'key' => $tk, 'name' => $t['name'], 'page' => $t['page'], 'evidence' => $t['evidence'],
-                        'flags' => array_values(array_unique($t['flags'])), 'needs_review' => true,
-                        'content' => P::clip($tBody, 6000), 'concepts' => [], 'subtopics' => [],
-                    ];
-                    $nt++;
-                    continue;
-                }
-                $concepts[] = [
-                    'name' => $t['name'], 'description' => P::clip($descT, 380), 'definition' => $this->definitionIn($t['name'], $tBody),
-                    'content' => P::clip($tBody, 12000), 'printed_pages' => $this->printedPages($tPages), 'kind' => 'explanation',
-                    'page' => (int) $t['page'], 'pages' => $tPages, 'evidence' => $tVerified ? $tEv : P::norm($t['name']),
-                    'confidence' => max(0.0, round($tConf, 2)), 'needs_review' => $tConf < $this->reviewThreshold, 'flags' => array_values(array_unique($tFlags)),
-                ];
-                $tBody = ''; // now carried by the concept
+            // Deduplicate: a topic must never contain a concept matching its own normalized name.
+            $tNormKey = P::key((string) $t['name']);
+            if ($tNormKey !== '') {
+                $concepts = array_values(array_filter($concepts, static fn (array $c): bool => P::key((string) ($c['name'] ?? '')) !== $tNormKey));
             }
             $topicsOut[] = [
                 'key' => $tk, 'name' => $t['name'], 'page' => $t['page'], 'evidence' => $t['evidence'],
@@ -2139,7 +2162,7 @@ final class TextbookStructureBuilder
      * @param list<array<string,mixed>> $margins
      * @param array<string,int> $seen
      */
-    private function bindMarginTermsToConcepts(array &$concepts, array $margins, array &$seen): void
+    private function bindMarginTermsToConcepts(array &$concepts, array $margins, array &$seen, bool $allowStandalone = true): void
     {
         foreach ($margins as $mt) {
             $term = P::trimSet((string) ($mt['term'] ?? ''), " \t:：-–—");
@@ -2198,6 +2221,23 @@ final class TextbookStructureBuilder
                     }
                     continue;
                 }
+            }
+
+            if (!$allowStandalone) {
+                // Attach supporting glossary/margin terms to the nearest concept on the same page instead of minting standalone concepts.
+                if ($concepts !== []) {
+                    $targetIdx = count($concepts) - 1;
+                    foreach ($concepts as $ci => $c) {
+                        if (in_array($page, (array) ($c['pages'] ?? []), true)) {
+                            $targetIdx = $ci;
+                        }
+                    }
+                    $concepts[$targetIdx]['key_terms'][] = ['term' => $term, 'definition' => $def, 'page' => $page];
+                    if (!in_array('has_margin_vocabulary', $concepts[$targetIdx]['flags'], true)) {
+                        $concepts[$targetIdx]['flags'][] = 'has_margin_vocabulary';
+                    }
+                }
+                continue;
             }
 
             $mConcept = $this->buildMarginConcept($mt, $seen);
@@ -3270,14 +3310,108 @@ final class TextbookStructureBuilder
         return [$review || $reason !== null, $flags];
     }
 
-    private function openSub(object $ctx, string $ck, string $name, int $page, string $evidence, array $flags, bool $review): void
+    private function openSub(object $ctx, string $ck, string $name, int $page, string $evidence, array $flags, bool $review, ?float $fontSize = null): void
     {
         [$review, $flags] = $this->vetHeadingName($name, $review, $flags);
-        $ctx->topics[$ctx->cur]['subs'][] = ['name' => $name, 'page' => $page, 'evidence' => $evidence, 'flags' => $flags, 'needs_review' => $review, 'concepts' => []];
+        $ctx->topics[$ctx->cur]['subs'][] = ['name' => $name, 'page' => $page, 'evidence' => $evidence, 'flags' => $flags, 'needs_review' => $review, 'concepts' => [], 'h' => $fontSize];
         $ctx->sub = count($ctx->topics[$ctx->cur]['subs']) - 1;
         foreach (P::tokens($name) as $t) {
             $ctx->tokIdx[$t][$ctx->cur] = ($ctx->tokIdx[$t][$ctx->cur] ?? 0) + 1;
         }
+    }
+
+    private static function isLetteredHeading(string $name): bool
+    {
+        return preg_match('/^\(?[a-zA-Z][.)]\s+\p{Lu}/u', trim($name)) === 1;
+    }
+
+    private static function cleanConceptName(string $name): string
+    {
+        $clean = trim((string) preg_replace('/^\(?[a-zA-Z0-9]{1,3}[.)]\s+(?=\p{Lu}|\p{L})/u', '', trim($name)));
+
+        return $clean !== '' ? $clean : trim($name);
+    }
+
+    /**
+     * Detects runs of 2+ consecutive lettered sub-headings (e.g. a) ..., b) ..., c) ...) and pairs each run
+     * with its immediately preceding group heading or bold diagram/section title on the same page so the group
+     * becomes an independent Topic rather than flattening into the previous major Topic.
+     *
+     * @param array<int,bool> $skip
+     * @param array<int,array<string,mixed>> $cls
+     * @return array{runs:array<int,array{name:string,page:int,evidence:string}>,skip_heading:array<int,bool>}
+     */
+    private function detectLetteredGroupTopics(int $from, int $to, array $skip, array $cls, ?float $topHeight, float $tol): array
+    {
+        $runs = [];
+        $skipHeading = [];
+        $topicIndices = [];
+        foreach ($cls as $i => $h) {
+            if ($i < $from || $i >= $to || isset($skip[$i]) || ($h['kind'] ?? '') !== 'topic') {
+                continue;
+            }
+            $topicIndices[] = $i;
+        }
+        $n = count($topicIndices);
+        $k = 0;
+        while ($k < $n) {
+            $idx = $topicIndices[$k];
+            $h = $cls[$idx];
+            if (!self::isLetteredHeading((string) ($h['name'] ?? ''))) {
+                $k++;
+                continue;
+            }
+            $runEnd = $k;
+            while ($runEnd + 1 < $n) {
+                $nextIdx = $topicIndices[$runEnd + 1];
+                $nh = $cls[$nextIdx];
+                if (!self::isLetteredHeading((string) ($nh['name'] ?? ''))) {
+                    break;
+                }
+                if ($h['h'] !== null && $nh['h'] !== null && abs((float) $nh['h'] - (float) $h['h']) > 1.2) {
+                    break;
+                }
+                $runEnd++;
+            }
+            if (($runEnd - $k + 1) >= 2) {
+                $firstPage = (int) $this->items[$idx]['p'];
+                $prevHeadingIdx = $k > 0 ? $topicIndices[$k - 1] : -1;
+                $found = null;
+                // 1) Immediately preceding bold group title (e.g. a diagram/section title) on the same page.
+                for ($j = $idx - 1; $j > max($from - 1, $prevHeadingIdx); $j--) {
+                    if (isset($skip[$j]) || (int) $this->items[$j]['p'] !== $firstPage) {
+                        break;
+                    }
+                    if (!empty($this->items[$j]['gt']) && !isset($cls[$j])) {
+                        $cand = P::norm((string) $this->items[$j]['x']);
+                        if ($cand !== '' && P::words($cand) <= 8) {
+                            $found = ['name' => $cand, 'page' => $firstPage, 'evidence' => $cand];
+                            break;
+                        }
+                    }
+                }
+                // 2) Immediately preceding smaller grouping heading on the same page.
+                if ($found === null && $prevHeadingIdx >= 0) {
+                    $ph = $cls[$prevHeadingIdx];
+                    $phPage = (int) $this->items[$prevHeadingIdx]['p'];
+                    $phFs = $ph['h'] ?? null;
+                    $isTop = $topHeight !== null && $phFs !== null && $phFs >= $topHeight - $tol;
+                    if (!$isTop && !self::isLetteredHeading((string) ($ph['name'] ?? '')) && $phPage === $firstPage) {
+                        $cand = P::norm((string) ($ph['name'] ?? ''));
+                        if ($cand !== '' && P::words($cand) <= 10) {
+                            $found = ['name' => $cand, 'page' => $phPage, 'evidence' => (string) $this->items[$prevHeadingIdx]['x']];
+                            $skipHeading[$prevHeadingIdx] = true;
+                        }
+                    }
+                }
+                if ($found !== null) {
+                    $runs[$idx] = $found;
+                }
+            }
+            $k = $runEnd + 1;
+        }
+
+        return ['runs' => $runs, 'skip_heading' => $skipHeading];
     }
 
     private function flag(object $ctx, int $page, string $text, string $reason): void
