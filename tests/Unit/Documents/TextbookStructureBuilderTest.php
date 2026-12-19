@@ -677,8 +677,9 @@ class TextbookStructureBuilderTest extends TestCase
         $last = $r['chapters'][1]['topics'];
         $this->assertSame(['Biomes', 'Biodiversity'], array_column($last, 'name'));
         $this->assertSame(['Forest Biome'], array_column($last[0]['concepts'], 'name'));
-        $this->assertSame(['Biodiversity'], array_column($last[1]['concepts'], 'name'));
-        $this->assertStringContainsString('Only topic text', (string) $last[1]['concepts'][0]['content']);
+        // A topic with no sub headings keeps zero concepts and retains its prose on topic.content.
+        $this->assertSame([], $last[1]['concepts']);
+        $this->assertStringContainsString('Only topic text', (string) $last[1]['content']);
         $this->assertTrue($r['validation']['ok']);
     }
 
@@ -842,7 +843,7 @@ class TextbookStructureBuilderTest extends TestCase
         ];
         $r = (new TextbookStructureBuilder())->build($this->engine($book), ['hierarchy' => 'headings']);
         $concepts = array_column($r['chapters'][0]['topics'][0]['concepts'], 'name');
-        $this->assertSame(['a) Fixed Deposits (FDs)', 'b) Bonds'], $concepts);
+        $this->assertSame(['Fixed Deposits (FDs)', 'Bonds'], $concepts);
     }
 
     public function test_single_chapter_pdf_ignores_book_codes_and_extracts_topics_and_concepts(): void
@@ -905,5 +906,95 @@ class TextbookStructureBuilderTest extends TestCase
         $topicNames = array_column($r['chapters'][0]['topics'], 'name');
         $this->assertNotContains('Propositions and', $topicNames);
         $this->assertNotContains('Discussion', $topicNames);
+    }
+
+    public function test_single_chapter_title_mismatch_preserves_all_pages_and_keeps_warning(): void
+    {
+        $h = fn (string $t, float $s) => ['heading', $t, $s];
+        $p = fn (string $t) => ['paragraph', $this->body($t), 11.0];
+        $pages = [
+            $this->sizedPage(1, [$h('Chapter 5', 24.0), $h('Managing Your Personal Finances', 28.0), $p('Chapter introduction')]),
+            $this->sizedPage(2, [$h('Pillars of Finance', 17.0), $p('Pillars overview'), $h('Income', 15.0), $p('Income details')]),
+            $this->sizedPage(3, [$h('Budgeting', 15.0), $p('Budgeting details')]),
+            $this->sizedPage(4, [$h('Risk and Return', 17.0), $p('Risk and return details')]),
+        ];
+
+        $r = (new TextbookStructureBuilder())->build($this->engine($pages), [
+            'single_chapter_id' => 999,
+            'single_chapter_name' => 'Smart Ways to Manage Your Finances',
+        ]);
+
+        $this->assertCount(1, $r['chapters']);
+        $ch = $r['chapters'][0];
+        $this->assertSame(999, $ch['selected_chapter_id']);
+        $this->assertSame('Smart Ways to Manage Your Finances', $ch['name']);
+        $this->assertSame(1, $ch['page_from']);
+        $this->assertSame(4, $ch['page_to']);
+        $this->assertSame(['Pillars of Finance', 'Risk and Return'], array_column($ch['topics'], 'name'));
+        $this->assertSame(['Income', 'Budgeting'], array_column($ch['topics'][0]['concepts'], 'name'));
+        $this->assertStringContainsString('does not match', implode(' ', $ch['warnings']));
+    }
+
+    public function test_single_outlier_ocr_paragraph_font_size_does_not_suppress_boxed_headings(): void
+    {
+        $makePage = function (int $num, array $blocks, array $textItems = []): array {
+            return ['pageNumber' => $num, 'width' => 600, 'height' => 800, 'blocks' => $blocks, 'tables' => [], 'textItems' => $textItems];
+        };
+        $bodyText = $this->body('Regular textbook body text describing the lesson thoroughly');
+        $pages = [
+            $makePage(1, [
+                ['type' => 'heading', 'text' => 'Chapter 2', 'fontSize' => 24.0, 'bbox' => [75, 80, 200, 104]],
+                ['type' => 'heading', 'text' => 'Resource Planning', 'fontSize' => 28.0, 'bbox' => [75, 110, 420, 140]],
+                ['type' => 'paragraph', 'text' => $bodyText, 'bbox' => [75, 160, 500, 220]],
+            ], [
+                ['text' => $bodyText, 'bbox' => [75, 160, 500, 220], 'fontSize' => 11.0, 'font' => 'NotoSerif'],
+            ]),
+            $makePage(2, [
+                ['type' => 'heading', 'text' => 'Main Topic', 'fontSize' => 17.0, 'bbox' => [75, 80, 300, 100]],
+                ['type' => 'paragraph', 'text' => $bodyText . ' Additional OCR sentence on the same page.', 'fontSize' => 24.2, 'bbox' => [75, 110, 500, 170]],
+                ['type' => 'heading', 'text' => 'Boxed Subheading', 'fontSize' => 15.0, 'boxed' => true, 'bbox' => [75, 190, 320, 210]],
+                ['type' => 'paragraph', 'text' => $bodyText, 'bbox' => [75, 220, 500, 280]],
+            ], [
+                ['text' => $bodyText, 'bbox' => [75, 220, 500, 280], 'fontSize' => 11.0, 'font' => 'NotoSerif'],
+                ['text' => 'Boxed Subheading', 'bbox' => [75, 190, 320, 210], 'fontSize' => 15.0, 'font' => 'NotoSans-Bold'],
+            ]),
+        ];
+
+        $r = (new TextbookStructureBuilder())->build($this->engine($pages));
+        $concepts = array_column($r['chapters'][0]['topics'][0]['concepts'], 'name');
+        $this->assertSame(['Boxed Subheading'], $concepts);
+    }
+
+    public function test_lettered_groups_promote_to_topics_strip_prefixes_and_fold_nested_subsections(): void
+    {
+        $h = fn (string $t, float $s) => ['heading', $t, $s];
+        $p = fn (string $t) => ['paragraph', $this->body($t), 11.0];
+        $pages = [
+            $this->sizedPage(1, [$h('Chapter 1', 24.0), $h('Core Systems', 28.0), $p('Core systems are defined as interconnected parts working together for a goal.')]),
+            $this->sizedPage(2, [
+                $h('Major Area', 17.0), $p('Overview of major area'),
+                $h('Subtopic One', 15.0), $p('Subtopic one explanation'),
+                $h('Steps in Subtopic One', 14.0), $p('Procedural steps belong inside subtopic one'),
+                $h('Subtopic Two', 15.0), $p('Subtopic two explanation'),
+            ]),
+            $this->sizedPage(3, [
+                $h('Grouped Options', 13.0),
+                $h('a) Option Alpha', 12.0), $p('Alpha option explanation'),
+                $h('b) Option Beta', 12.0), $p('Beta option explanation'),
+                $h('Subtopic Three', 15.0), $p('Subtopic three returns to enclosing major topic'),
+            ]),
+            $this->sizedPage(4, [
+                $h('Standalone Section', 17.0), $p('Standalone prose with no subheadings'),
+            ]),
+        ];
+
+        $r = (new TextbookStructureBuilder())->build($this->engine($pages), ['hierarchy' => 'headings']);
+        $topics = $r['chapters'][0]['topics'];
+        $this->assertSame(['Major Area', 'Grouped Options', 'Standalone Section'], array_column($topics, 'name'));
+        $this->assertSame(['Subtopic One', 'Subtopic Two', 'Subtopic Three'], array_column($topics[0]['concepts'], 'name'));
+        $this->assertStringContainsString('Procedural steps belong inside subtopic one', (string) $topics[0]['concepts'][0]['content']);
+        $this->assertSame(['Option Alpha', 'Option Beta'], array_column($topics[1]['concepts'], 'name'));
+        $this->assertSame([], $topics[2]['concepts']);
+        $this->assertStringContainsString('Standalone prose', (string) $topics[2]['content']);
     }
 }

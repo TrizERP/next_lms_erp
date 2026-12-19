@@ -146,7 +146,8 @@ class TextbookHybridExtractionTest extends TestCase
             }
         }
         $this->assertArrayHasKey('Inertia', $sciConcepts);
-        $this->assertArrayHasKey('Second Law of Motion', $sciConcepts);
+        // A topic must never duplicate its own name as a child concept.
+        $this->assertArrayNotHasKey('Second Law of Motion', $sciConcepts);
         $this->assertArrayHasKey('F = m × a', $sciConcepts);
         $this->assertArrayHasKey('Example 1.1: Finding acceleration of a sliding block', $sciConcepts);
 
@@ -163,7 +164,7 @@ class TextbookHybridExtractionTest extends TestCase
 
         $mathNames = array_column($r['chapters'][1]['topics'][0]['concepts'], 'name');
         $this->assertContains('linear polynomial', $mathNames);
-        $this->assertContains('Remainder Theorem', $mathNames);
+        $this->assertNotContains('Remainder Theorem', $mathNames);
         $this->assertVerbatimInvariant($engine, $r);
     }
 

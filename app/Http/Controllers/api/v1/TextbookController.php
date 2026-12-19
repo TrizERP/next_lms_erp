@@ -10,6 +10,7 @@ use App\Models\Documents\DocumentPdfExtraction;
 use App\Policies\DocumentPolicy;
 use App\Services\Documents\DocumentStorageService;
 use App\Services\Documents\Extraction\PdfEngine\CurriculumPdfPipelineService;
+use App\Services\Documents\Extraction\PdfEngine\PdfExtractionWorker;
 use App\Services\Documents\Textbook\TextbookStoreException;
 use App\Services\Documents\Textbook\TextbookStructureService;
 use Illuminate\Http\JsonResponse;
@@ -27,6 +28,46 @@ class TextbookController extends Controller
         private readonly DocumentStorageService $storage,
         private readonly TextbookStructureService $service,
     ) {
+    }
+
+    /** GET /v1/documents/extraction-worker/status */
+    public function workerStatus(Request $request): JsonResponse
+    {
+        $ctx = $this->sessionUser();
+        if ($ctx instanceof JsonResponse) {
+            return $ctx;
+        }
+
+        return response()->json([
+            'status' => 1,
+            'data' => PdfExtractionWorker::status(),
+        ]);
+    }
+
+    /** POST /v1/documents/extraction-worker/start (staff only via route middleware) */
+    public function startWorker(Request $request): JsonResponse
+    {
+        $ctx = $this->sessionUser();
+        if ($ctx instanceof JsonResponse) {
+            return $ctx;
+        }
+
+        $result = PdfExtractionWorker::start();
+        if (!empty($result['error'])) {
+            return response()->json([
+                'status' => 0,
+                'message' => $result['error'],
+                'data' => $result,
+            ], 500);
+        }
+
+        return response()->json([
+            'status' => 1,
+            'message' => !empty($result['started'])
+                ? 'PDF extraction worker is starting.'
+                : 'PDF extraction worker is already running.',
+            'data' => $result,
+        ]);
     }
 
     /** GET /v1/documents/textbooks (standalone textbooks uploaded without a curriculum document) */

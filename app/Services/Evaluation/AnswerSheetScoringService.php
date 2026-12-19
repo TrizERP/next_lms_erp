@@ -153,15 +153,43 @@ class AnswerSheetScoringService
     {
         $correct = array_map('strtoupper', (array) $question['correct_letters']);
         $selected = array_map('strtoupper', (array) $answer['selected_options']);
+        $reconcileNote = null;
+        $conflict = false;
+
+        if (! ($question['multiple_answer'] ?? false)) {
+            $fromText = $this->inferObjectiveLetterFromText((string) ($answer['detected_answer'] ?? ''), $question);
+
+            if ($fromText !== null && $selected === []) {
+                $selected = [$fromText];
+                $answer['selected_options'] = [$fromText];
+                $reconcileNote = sprintf('Read option %s from the transcribed answer.', $fromText);
+            } elseif ($fromText !== null && $selected !== [$fromText]) {
+                if ($this->detectedAnswerMatchesOptionText((string) ($answer['detected_answer'] ?? ''), $fromText, $question)) {
+                    $reported = implode(', ', $selected);
+                    $selected = [$fromText];
+                    $answer['selected_options'] = [$fromText];
+                    $reconcileNote = sprintf(
+                        'Reconciled option %s from the written answer text (reader also reported %s).',
+                        $fromText,
+                        $reported
+                    );
+                } else {
+                    $conflict = true;
+                }
+            }
+        }
+
         sort($correct);
         sort($selected);
 
-        $answer['ai_confidence'] = 100.0;
+        $answer['ai_confidence'] = $conflict ? 50.0 : 100.0;
 
         if ($selected === $correct) {
             $answer['ai_marks'] = (float) $question['max_marks'];
             $answer['status'] = 'correct';
-            $answer['ai_remark'] = 'Matches the answer key.';
+            $answer['ai_remark'] = $reconcileNote
+                ? 'Matches the answer key. ' . $reconcileNote
+                : 'Matches the answer key.';
 
             return $answer;
         }
@@ -184,13 +212,98 @@ class AnswerSheetScoringService
 
         $answer['ai_marks'] = 0.0;
         $answer['status'] = 'wrong';
-        $answer['ai_remark'] = sprintf(
+        $remark = sprintf(
             'Marked %s; the key is %s.',
             $selected === [] ? 'nothing readable' : implode(', ', $selected),
             implode(', ', $correct)
         );
+        if ($conflict) {
+            $remark .= ' Please verify on the sheet: the transcribed answer text conflicts with the detected option letter.';
+        } elseif ($reconcileNote) {
+            $remark .= ' ' . $reconcileNote;
+        }
+        $answer['ai_remark'] = $remark;
 
         return $answer;
+    }
+
+    /**
+     * Extract an explicit leading option label (e.g. "(A) False", "B.", "Answer: (c)") from
+     * a single-answer objective transcription when it names a valid option on the question.
+     *
+     * @param  array<string,mixed>  $question
+     */
+    private function inferObjectiveLetterFromText(string $detected, array $question): ?string
+    {
+        $detected = trim($detected);
+        if ($detected === '') {
+            return null;
+        }
+
+        if (! preg_match('/^\s*(?:ans(?:wer)?\s*[:\-]?\s*)?(?:\(([A-Z])\)|([A-Z])[.):])(?:\s|$)/iu', $detected, $match)) {
+            return null;
+        }
+
+        $letter = strtoupper($match[1] !== '' ? $match[1] : $match[2]);
+        $allowed = [];
+
+        foreach ((array) ($question['options'] ?? []) as $option) {
+            if (is_array($option) && ! empty($option['letter'])) {
+                $allowed[] = strtoupper((string) $option['letter']);
+            }
+        }
+        if ($allowed === []) {
+            $allowed = array_map('strtoupper', (array) ($question['correct_letters'] ?? []));
+        }
+
+        return in_array($letter, $allowed, true) ? $letter : null;
+    }
+
+    /**
+     * Confirm that the text following a leading option label (e.g. "False" in "(A) False")
+     * actually matches that option's text on the question (and not a different option).
+     *
+     * @param  array<string,mixed>  $question
+     */
+    private function detectedAnswerMatchesOptionText(string $detected, string $letter, array $question): bool
+    {
+        $stripped = preg_replace('/^\s*(?:ans(?:wer)?\s*[:\-]?\s*)?(?:\([A-Z]\)|[A-Z][.):])\s*/iu', '', trim($detected));
+        $candidate = $this->normalizeOptionText((string) $stripped);
+        if ($candidate === '') {
+            return false;
+        }
+
+        $options = (array) ($question['options'] ?? []);
+        $targetMatches = false;
+
+        foreach ($options as $option) {
+            if (! is_array($option) || empty($option['letter'])) {
+                continue;
+            }
+            $optLetter = strtoupper((string) $option['letter']);
+            $optText = $this->normalizeOptionText((string) ($option['text'] ?? ''));
+            if ($optText === '') {
+                continue;
+            }
+            if ($optText === $candidate) {
+                if ($optLetter === $letter) {
+                    $targetMatches = true;
+                } else {
+                    return false;
+                }
+            }
+        }
+
+        return $targetMatches;
+    }
+
+    private function normalizeOptionText(string $text): string
+    {
+        $text = html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $text = str_replace(['$', '{', '}', '−', '–', '—'], ['', '', '', '-', '-', '-'], $text);
+        $text = preg_replace('/\s+/u', ' ', trim(mb_strtolower($text))) ?? '';
+
+        return trim($text, " \t\n\r\0\x0B.");
     }
 
     /**
@@ -335,6 +448,10 @@ transcription slips are possible).
 Award marks the way a fair subject teacher would:
 - Give credit for correct subject content, correct reasoning and correct
   working, even when the wording differs from the model answer.
+- Treat mathematically equivalent algebraic expressions, term orders and
+  equivalent forms as correct (for example `x^2 + 2x` equals `2x + x^2`),
+  unless the question specifically asks for one form such as expanded or
+  factorised.
 - Where a question lists MARKING POINTS, award one mark per point the student
   has actually made (their wording may differ; the ACCEPT list shows the kind of
   alternative that counts and the REJECT list shows near-answers that do not).

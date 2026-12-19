@@ -123,6 +123,18 @@ return [
             'after_commit' => false,
         ],
 
+        // Exam answer-sheet evaluation (IdentifyAnswerSheetJob, EvaluateAnswerSheetJob).
+        // Same `jobs` table as `database`, but its own queue so unrelated `default` jobs never
+        // delay sheets and this worker never touches `default` or `pdf-extraction`.
+        // retry_after sits above EvaluateAnswerSheetJob's 600s timeout (timeout + 60s margin).
+        'exam_evaluation' => [
+            'driver' => 'database',
+            'table' => 'jobs',
+            'queue' => env('EXAM_EVALUATION_QUEUE', 'exam-evaluation'),
+            'retry_after' => (int) env('EXAM_EVALUATION_QUEUE_RETRY_AFTER', 660),
+            'after_commit' => false,
+        ],
+
         // Curriculum PDF extraction (lms_k12/pdf-engine). retry_after sits safely above job_timeout_seconds
         // (slot_wait_seconds + doc_timeout_ms / 1000 + overhead) so a still-running extraction is never redelivered.
         'pdf_extraction' => [

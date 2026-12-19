@@ -182,9 +182,32 @@ final class TextbookLayoutAnalyzer
 
                 continue;
             }
+            if (!$inFooter && in_array($type, ['heading', 'title'], true) && $bb !== null && !empty($page['textItems']) && preg_match('/[\^_]\{|[⁼₌]/u', $text) === 1) {
+                $recovered = $this->recoverFromTextItems($page, $bb);
+                if ($recovered !== null) {
+                    foreach ($recovered as $sg) {
+                        $body[] = ['type' => $sg['heading'] ? 'heading' : 'paragraph', 'text' => $sg['text'], 'bbox' => $sg['bbox'], 'fontSize' => $sg['fs'], 'bold' => $sg['heading'], 'level' => null, 'raw' => $sg['text'], 'order' => $order++, 'boxed' => !empty($b['boxed'])];
+                    }
+
+                    continue;
+                }
+            }
             if (!$inFooter && in_array($type, ['list', 'paragraph'], true) && $bb !== null && !str_contains($text, "\n") && preg_match('/^\(?[a-zA-Z][.)]\s+\p{Lu}/u', $text) === 1 && P::words($text) <= 10 && !preg_match('/[.!?]$/u', $text)) {
                 if (($lh = $this->letteredSubheading($page, $bb)) !== null) {
                     $body[] = ['type' => 'heading', 'text' => $text, 'bbox' => $bb, 'fontSize' => $lh, 'bold' => true, 'level' => null, 'raw' => (string) ($b['text'] ?? ''), 'order' => $order++, 'boxed' => !empty($b['boxed'])];
+
+                    continue;
+                }
+            }
+            if (!$inFooter && $type === 'paragraph' && $bb !== null && !str_contains($text, "\n") && P::words($text) >= 1 && P::words($text) <= 14 && preg_match('/[.!?।]$/u', $text) !== 1 && preg_match('/^(?:fig(?:ure)?|table|chart|map)\b/iu', $text) !== 1) {
+                $bh = $this->boldHeadingSize($page, $bb, $b);
+                if ($bh !== null) {
+                    $body[] = ['type' => 'heading', 'text' => $text, 'bbox' => $bb, 'fontSize' => $bh, 'bold' => true, 'level' => null, 'raw' => (string) ($b['text'] ?? ''), 'order' => $order++, 'boxed' => !empty($b['boxed'])];
+
+                    continue;
+                }
+                if (P::words($text) <= 8 && $this->isBoldGroupTitle($page, $bb, $b)) {
+                    $body[] = ['type' => 'paragraph', 'text' => $text, 'bbox' => $bb, 'fontSize' => isset($b['fontSize']) ? (float) $b['fontSize'] : null, 'bold' => true, 'group_title' => true, 'level' => null, 'raw' => (string) ($b['text'] ?? ''), 'order' => $order++, 'boxed' => !empty($b['boxed'])];
 
                     continue;
                 }
@@ -791,7 +814,7 @@ final class TextbookLayoutAnalyzer
                 $bodyCells[] = [$c, $cb, $ct];
             }
         }
-        $layout = $marginCells !== [] || $this->looksLikeProse($bodyCells) || $this->hasLongCell($bodyCells);
+        $layout = $marginCells !== [] || $this->looksLikeProse($bodyCells) || $this->hasLongCell($bodyCells) || $this->hasHeadingCell($bodyCells, $page);
         if (!$layout) {
             $body[] = ['type' => 'table', 'text' => $text, 'bbox' => $bb, 'fontSize' => null, 'bold' => false, 'level' => null, 'raw' => (string) ($b['text'] ?? ''), 'order' => $order++, 'cells' => $cells];
 
@@ -830,6 +853,11 @@ final class TextbookLayoutAnalyzer
 
                 continue;
             }
+            if ($cb !== null && !str_contains($ct, "\n") && P::words($ct) >= 1 && P::words($ct) <= 14 && preg_match('/[.!?।]$/u', $ct) !== 1 && preg_match('/^(?:fig(?:ure)?|table|chart|map)\b/iu', $ct) !== 1 && ($bh = $this->boldHeadingSize($page, $cb)) !== null) {
+                $body[] = ['type' => 'heading', 'text' => $ct, 'bbox' => $cb, 'fontSize' => $bh, 'bold' => true, 'level' => null, 'raw' => $ct, 'order' => $order++, 'from_table' => true];
+
+                continue;
+            }
             $body[] = ['type' => 'paragraph', 'text' => $ct, 'bbox' => $cb, 'fontSize' => null, 'bold' => false, 'level' => null, 'raw' => $ct, 'order' => $order++, 'from_table' => true];
         }
     }
@@ -864,7 +892,192 @@ final class TextbookLayoutAnalyzer
         }
         $fs = max($sizes);
 
-        return $fs >= $this->bodyFs + 0.5 ? round($fs, 1) : null;
+        return $fs >= $this->bodyFs - 0.1 ? round($fs, 1) : null;
+    }
+
+    /** Font size if a single-line block or table cell is predominantly bold and clearly larger than body text. */
+    private function boldHeadingSize(array $page, array $bb, array $block = []): ?float
+    {
+        if ($this->bodyFs === null) {
+            return null;
+        }
+        $items = (array) ($page['textItems'] ?? []);
+        if ($items === []) {
+            $fs = isset($block['fontSize']) ? (float) $block['fontSize'] : 0.0;
+
+            return !empty($block['bold']) && $fs >= $this->bodyFs + 0.9 ? round($fs, 1) : null;
+        }
+        $sizes = [];
+        $boldChars = 0;
+        $totalChars = 0;
+        $matchedItems = [];
+        foreach ($items as $ti) {
+            if (!is_array($ti) || !isset($ti['bbox'], $ti['fontSize'])) {
+                continue;
+            }
+            $tb = $this->bbox($ti['bbox']);
+            $t = trim((string) ($ti['text'] ?? ''));
+            if ($tb === null || $t === '' || $tb[0] < $bb[0] - 2 || $tb[2] > $bb[2] + 2 || $tb[1] < $bb[1] - 2 || $tb[3] > $bb[3] + 2) {
+                continue;
+            }
+            $len = mb_strlen($t);
+            $totalChars += $len;
+            if (self::isBoldFont((string) ($ti['font'] ?? ''))) {
+                $boldChars += $len;
+            }
+            $sizes[] = (float) $ti['fontSize'];
+            $matchedItems[] = ['bbox' => $tb, 'text' => $t];
+        }
+        if ($totalChars === 0 || $sizes === [] || ($boldChars / $totalChars) < 0.85) {
+            return null;
+        }
+        // A row of 3+ spread-out column headers (e.g. a diagram legend row) is not a single heading.
+        if ($this->isMultiColumnRow($matchedItems)) {
+            return null;
+        }
+        $fs = max($sizes);
+
+        return $fs >= $this->bodyFs + 0.9 ? round($fs, 1) : null;
+    }
+
+    /** True when a single-line block is predominantly bold/semibold text that can label a figure or sub-item group. */
+    private function isBoldGroupTitle(array $page, array $bb, array $block = []): bool
+    {
+        $items = (array) ($page['textItems'] ?? []);
+        if ($items === []) {
+            return !empty($block['bold']);
+        }
+        $boldChars = 0;
+        $totalChars = 0;
+        $matched = [];
+        foreach ($items as $ti) {
+            if (!is_array($ti) || !isset($ti['bbox'], $ti['fontSize'])) {
+                continue;
+            }
+            $tb = $this->bbox($ti['bbox']);
+            $t = trim((string) ($ti['text'] ?? ''));
+            if ($tb === null || $t === '' || $tb[0] < $bb[0] - 2 || $tb[2] > $bb[2] + 2 || $tb[1] < $bb[1] - 2 || $tb[3] > $bb[3] + 2) {
+                continue;
+            }
+            $len = mb_strlen($t);
+            $totalChars += $len;
+            if (self::isBoldFont((string) ($ti['font'] ?? ''))) {
+                $boldChars += $len;
+            }
+            $matched[] = ['bbox' => $tb, 'text' => $t];
+        }
+
+        return $totalChars > 0 && ($boldChars / $totalChars) >= 0.85 && !$this->isMultiColumnRow($matched);
+    }
+
+    /** @param list<array{bbox:array{0:float,1:float,2:float,3:float},text:string}> $items */
+    private function isMultiColumnRow(array $items): bool
+    {
+        if (count($items) < 3) {
+            return false;
+        }
+        $sorted = $items;
+        usort($sorted, static fn ($a, $b) => $a['bbox'][0] <=> $b['bbox'][0]);
+        $wideGaps = 0;
+        $prev = null;
+        foreach ($sorted as $it) {
+            if ($prev !== null && abs($it['bbox'][1] - $prev['bbox'][1]) < 6.0 && ($it['bbox'][0] - $prev['bbox'][2]) > 25.0) {
+                $wideGaps++;
+            }
+            $prev = $it;
+        }
+
+        return $wideGaps >= 2;
+    }
+
+    /**
+     * Reconstruct clean heading and prose lines from positioned born-digital textItems when an OCR heading block
+     * contains superscript/markup corruption.
+     *
+     * @param array<string,mixed> $page
+     * @param array{0:float,1:float,2:float,3:float} $bb
+     * @return list<array{heading:bool,text:string,fs:?float,bbox:array{0:float,1:float,2:float,3:float}}>|null
+     */
+    private function recoverFromTextItems(array $page, array $bb): ?array
+    {
+        if ($this->bodyFs === null) {
+            return null;
+        }
+        $hits = [];
+        foreach ((array) ($page['textItems'] ?? []) as $ti) {
+            if (!is_array($ti) || !isset($ti['bbox'], $ti['fontSize'])) {
+                continue;
+            }
+            $tb = $this->bbox($ti['bbox']);
+            $t = P::norm((string) ($ti['text'] ?? ''));
+            if ($tb === null || $t === '') {
+                continue;
+            }
+            $cy = ($tb[1] + $tb[3]) / 2;
+            $cx = ($tb[0] + $tb[2]) / 2;
+            if ($cx < $bb[0] - 2 || $cx > $bb[2] + 2 || $cy < $bb[1] - 4 || $cy > $bb[3] + 4) {
+                continue;
+            }
+            $hits[] = [
+                'text' => $t,
+                'bbox' => $tb,
+                'fs' => (float) $ti['fontSize'],
+                'bold' => self::isBoldFont((string) ($ti['font'] ?? '')),
+            ];
+        }
+        if ($hits === []) {
+            return null;
+        }
+        usort($hits, static fn ($a, $b) => [round($a['bbox'][1] / 4), $a['bbox'][0]] <=> [round($b['bbox'][1] / 4), $b['bbox'][0]]);
+        $out = [];
+        $hasHeading = false;
+        foreach ($hits as $h) {
+            $isHead = $h['bold'] && $h['fs'] >= $this->bodyFs + 0.9;
+            $hasHeading = $hasHeading || $isHead;
+            $last = count($out) - 1;
+            if ($last >= 0 && $out[$last]['heading'] === $isHead && (!$isHead || abs((float) $out[$last]['fs'] - $h['fs']) < 0.6)) {
+                $out[$last]['text'] = P::norm($out[$last]['text'] . ' ' . $h['text']);
+                $out[$last]['bbox'] = [
+                    min($out[$last]['bbox'][0], $h['bbox'][0]),
+                    min($out[$last]['bbox'][1], $h['bbox'][1]),
+                    max($out[$last]['bbox'][2], $h['bbox'][2]),
+                    max($out[$last]['bbox'][3], $h['bbox'][3]),
+                ];
+            } else {
+                $out[] = ['heading' => $isHead, 'text' => $h['text'], 'fs' => $isHead ? round($h['fs'], 1) : null, 'bbox' => $h['bbox']];
+            }
+        }
+        if (!$hasHeading) {
+            return null;
+        }
+        foreach ($out as $sg) {
+            if ($sg['heading'] && (P::words($sg['text']) < 1 || P::words($sg['text']) > 14)) {
+                return null;
+            }
+        }
+
+        return $out;
+    }
+
+    /** @param list<array{0:array<string,mixed>,1:mixed,2:string}> $cells */
+    private function hasHeadingCell(array $cells, array $page): bool
+    {
+        if ($this->bodyFs === null || empty($page['textItems'])) {
+            return false;
+        }
+        foreach ($cells as [, $cb, $ct]) {
+            if ($cb === null || str_contains($ct, "\n") || P::words($ct) < 1 || P::words($ct) > 10 || preg_match('/[.!?।]$/u', $ct) === 1) {
+                continue;
+            }
+            if ($this->boldHeadingSize($page, $cb) !== null) {
+                return true;
+            }
+            if (preg_match('/^\(?[a-zA-Z][.)]\s+\p{Lu}/u', $ct) === 1 && $this->letteredSubheading($page, $cb) !== null) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** @param list<array{0:array<string,mixed>,1:mixed,2:string}> $cells */
@@ -908,14 +1121,36 @@ final class TextbookLayoutAnalyzer
             if ($tb === null || $t === '' || $tb[0] < $bb[0] - 2 || $tb[2] > $bb[2] + 2 || $tb[1] < $bb[1] - 2 || $tb[3] > $bb[3] + 2) {
                 continue;
             }
-            $head = self::isBoldFont((string) ($ti['font'] ?? '')) && (float) $ti['fontSize'] >= $this->bodyFs + 1.5;
+            $isBold = self::isBoldFont((string) ($ti['font'] ?? ''));
+            $fs = (float) $ti['fontSize'];
+            $isLetteredPart = $isBold && $fs >= $this->bodyFs - 0.1 && preg_match('/^\(?[a-zA-Z][.)]$/u', $t) === 1;
+            $head = $isBold && $fs >= $this->bodyFs + 0.9;
+            if (!$head && $isBold && $fs >= $this->bodyFs - 0.1) {
+                // Keep bold lettered subheading tokens ("b)", "Life Insurance") grouped so they can be promoted below.
+                $last = count($runs) - 1;
+                if ($isLetteredPart || ($last >= 0 && !empty($runs[$last]['lettered']) && P::words($runs[$last]['text'] . ' ' . $t) <= 8 && !preg_match('/[.!?।]$/u', $t))) {
+                    if ($last >= 0 && !empty($runs[$last]['lettered']) && abs($runs[$last]['y'] - $tb[1]) < 4.0) {
+                        $runs[$last]['text'] .= ' ' . $t;
+                        $runs[$last]['fs'] = max($runs[$last]['fs'], $fs);
+                        continue;
+                    }
+                    $runs[] = ['heading' => false, 'lettered' => true, 'text' => $t, 'fs' => $fs, 'y' => $tb[1]];
+                    continue;
+                }
+            }
             $last = count($runs) - 1;
-            if ($last >= 0 && $runs[$last]['heading'] === $head && (!$head || abs($runs[$last]['fs'] - (float) $ti['fontSize']) < 0.6)) {
+            if ($last >= 0 && $runs[$last]['heading'] === $head && empty($runs[$last]['lettered']) && (!$head || abs($runs[$last]['fs'] - $fs) < 0.6)) {
                 $runs[$last]['text'] .= ' ' . $t;
             } else {
-                $runs[] = ['heading' => $head, 'text' => $t, 'fs' => (float) $ti['fontSize']];
+                $runs[] = ['heading' => $head, 'lettered' => false, 'text' => $t, 'fs' => $fs, 'y' => $tb[1]];
             }
         }
+        foreach ($runs as &$r) {
+            if (!empty($r['lettered']) && preg_match('/^\(?[a-zA-Z][.)]\s+\p{Lu}[^.!?।]{1,60}$/u', P::norm($r['text'])) === 1 && P::words($r['text']) <= 8) {
+                $r['heading'] = true;
+            }
+        }
+        unset($r);
         $hasHead = false;
         foreach ($runs as $r) {
             $hasHead = $hasHead || $r['heading'];

@@ -3,6 +3,9 @@
 namespace App\Services\Homework;
 
 use setasign\Fpdi\Fpdi;
+use setasign\Fpdi\PdfParser\CrossReference\CrossReferenceException;
+use setasign\Fpdi\PdfParser\PdfParserException;
+use Symfony\Component\Process\Process;
 
 /**
  * Produces `student_uploaded_evaluated.pdf` — the STUDENT'S OWN uploaded
@@ -46,17 +49,92 @@ class HomeworkAnnotatedPdfService
 
     private function renderPdfSource(Fpdi $pdf, string $path, array $annotations): void
     {
-        $pageCount = $pdf->setSourceFile($path);
-        $byPage = $this->groupByPage($annotations, $pageCount);
+        try {
+            $pageCount = $pdf->setSourceFile($path);
+            $byPage = $this->groupByPage($annotations, $pageCount);
 
-        for ($pageNo = 1; $pageNo <= $pageCount; $pageNo++) {
-            $templateId = $pdf->importPage($pageNo);
-            $size = $pdf->getTemplateSize($templateId);
+            for ($pageNo = 1; $pageNo <= $pageCount; $pageNo++) {
+                $templateId = $pdf->importPage($pageNo);
+                $size = $pdf->getTemplateSize($templateId);
 
-            $pdf->AddPage($size['orientation'], [$size['width'], $size['height']]);
-            $pdf->useTemplate($templateId);
+                $pdf->AddPage($size['orientation'], [$size['width'], $size['height']]);
+                $pdf->useTemplate($templateId);
 
-            $this->drawOverlaysForPage($pdf, $size['width'], $size['height'], $byPage[$pageNo] ?? []);
+                $this->drawOverlaysForPage($pdf, $size['width'], $size['height'], $byPage[$pageNo] ?? []);
+            }
+        } catch (CrossReferenceException|PdfParserException $exception) {
+            // Free FPDI cannot parse PDF 1.5+ compressed cross-reference/object streams.
+            // Fall back to the local offline pdfjs-dist + @napi-rs/canvas renderer if present.
+            if (! $this->renderRasterizedPdfSource($pdf, $path, $annotations)) {
+                throw $exception;
+            }
+        }
+    }
+
+    /**
+     * Local offline raster fallback for PDFs whose compression free FPDI cannot import.
+     * Renders each page to a temporary JPEG using the bundled pdf-engine, places it at
+     * the original PDF page dimensions (points), and draws the exact same overlays.
+     */
+    private function renderRasterizedPdfSource(Fpdi $pdf, string $path, array $annotations): bool
+    {
+        $engineDir = (string) config('pdf_engine.dir', '');
+        $script = $engineDir !== '' ? $engineDir . DIRECTORY_SEPARATOR . 'scripts' . DIRECTORY_SEPARATOR . 'render-pdf-pages.mjs' : '';
+        if ($script === '' || ! is_file($script)) {
+            return false;
+        }
+
+        $node = (string) config('pdf_engine.node', 'node');
+        if ($node === '') {
+            $node = 'node';
+        }
+
+        $tmpDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'annotated-pdf-' . bin2hex(random_bytes(8));
+
+        try {
+            $process = new Process([$node, $script, $path, $tmpDir, '1.5'], $engineDir, null, null, 60);
+            $process->run();
+
+            if (! $process->isSuccessful()) {
+                return false;
+            }
+
+            $manifest = json_decode(trim($process->getOutput()), true);
+            $pages = is_array($manifest) && is_array($manifest['pages'] ?? null) ? $manifest['pages'] : [];
+            if ($pages === []) {
+                return false;
+            }
+
+            $pageCount = count($pages);
+            $byPage = $this->groupByPage($annotations, $pageCount);
+
+            foreach ($pages as $entry) {
+                $pageNo = (int) ($entry['page'] ?? 0);
+                $imageFile = (string) ($entry['file'] ?? '');
+                $width = (float) ($entry['width'] ?? 595.28);
+                $height = (float) ($entry['height'] ?? 841.89);
+
+                if ($pageNo < 1 || $imageFile === '' || ! is_file($imageFile)) {
+                    continue;
+                }
+
+                $orientation = $width > $height ? 'L' : 'P';
+                $pdf->AddPage($orientation, [$width, $height]);
+                $pdf->Image($imageFile, 0, 0, $width, $height, 'JPG');
+
+                $this->drawOverlaysForPage($pdf, $width, $height, $byPage[$pageNo] ?? []);
+            }
+
+            return true;
+        } catch (\Throwable) {
+            return false;
+        } finally {
+            if (is_dir($tmpDir)) {
+                foreach (glob($tmpDir . DIRECTORY_SEPARATOR . '*') ?: [] as $file) {
+                    @unlink($file);
+                }
+                @rmdir($tmpDir);
+            }
         }
     }
 
@@ -207,17 +285,24 @@ class HomeworkAnnotatedPdfService
             // A teacher's mark is set in blue, the AI's in the usual grey, so the two read apart.
             $pdf->SetFont('Helvetica', 'B', 8);
             $pdf->SetTextColor(...(($annotation['source'] ?? '') === 'teacher' ? [30, 64, 175] : $textColor));
-            $pdf->MultiCell($width, 10, $heading, 0, 'L');
+            $pdf->MultiCell($width, 10, $this->encodeText($heading), 0, 'L');
             $pdf->SetX($x);
         }
 
         if ($lines !== []) {
             $pdf->SetFont('Helvetica', '', 7);
             $pdf->SetTextColor(...$textColor);
-            $pdf->MultiCell($width, 9, implode("\n", $lines), 0, 'L');
+            $pdf->MultiCell($width, 9, $this->encodeText(implode("\n", $lines)), 0, 'L');
         }
 
         $pdf->SetTextColor(0, 0, 0);
+    }
+
+    private function encodeText(string $text): string
+    {
+        $converted = @iconv('UTF-8', 'Windows-1252//TRANSLIT//IGNORE', $text);
+
+        return $converted === false ? $text : $converted;
     }
 
     private function truncate(string $text, int $max): string

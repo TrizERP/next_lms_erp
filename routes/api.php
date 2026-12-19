@@ -623,6 +623,8 @@ Route::delete('question-paper-templates/{id}', [QuestionPaperTemplateApiControll
 // `answer-key/{paperId}` is its own prefix, so none of them swallow each other.
 // Nothing here writes to the gradebook except `batches/{id}/publish`, and that
 // reads teacher-approved marks only.
+Route::middleware(['api.session', 'staff.only'])->get('exam-evaluation/worker/status', [ExamEvaluationApiController::class, 'workerStatus']);
+Route::middleware(['api.session', 'staff.only'])->post('exam-evaluation/worker/start', [ExamEvaluationApiController::class, 'startWorker']);
 Route::get('exam-evaluation/answer-key/{paperId}', [ExamEvaluationApiController::class, 'answerKey']);
 Route::get('exam-evaluation/sheets/{id}', [ExamEvaluationApiController::class, 'sheet']);
 Route::get('exam-evaluation/sheets/{id}/file', [ExamEvaluationApiController::class, 'file']);
@@ -1222,6 +1224,8 @@ Route::prefix('v1')->middleware('api.session')->group(function () {
     Route::get('documents/curriculum', [\App\Http\Controllers\api\v1\DocumentController::class, 'curriculumIndex']);
     Route::get('documents/{id}/curriculum', [\App\Http\Controllers\api\v1\DocumentController::class, 'showCurriculum']);
     Route::post('documents/{id}/curriculum/approve', [\App\Http\Controllers\api\v1\DocumentController::class, 'approveCurriculum']);
+    Route::get('documents/extraction-worker/status', [\App\Http\Controllers\api\v1\TextbookController::class, 'workerStatus']);
+    Route::post('documents/extraction-worker/start', [\App\Http\Controllers\api\v1\TextbookController::class, 'startWorker'])->middleware('staff.only');
     Route::get('documents/textbooks', [\App\Http\Controllers\api\v1\TextbookController::class, 'standaloneIndex']);
     Route::get('documents/textbook/targets', [\App\Http\Controllers\api\v1\TextbookController::class, 'targets']);
     Route::get('documents/{id}/textbooks', [\App\Http\Controllers\api\v1\TextbookController::class, 'index']);

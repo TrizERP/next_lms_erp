@@ -77,9 +77,10 @@ class ExamSheetMarkup
     /**
      * @param  iterable<object>  $answers   Rows of exam_evaluation_answer.
      * @param  array<int,float|null>  $teacherOverrides  question_no => an unsaved teacher mark (null = cleared).
+     * @param  array<int,string>  $labelOverrides  question_no => printed paper label from the active template (e.g. "Q.1(A)").
      * @return array<int,array<string,mixed>>
      */
-    public function annotationsFor(iterable $answers, array $teacherOverrides = []): array
+    public function annotationsFor(iterable $answers, array $teacherOverrides = [], array $labelOverrides = []): array
     {
         $annotations = [];
         $answers = collect($answers);
@@ -107,7 +108,10 @@ class ExamSheetMarkup
             }
 
             $pending = $verdict['status'] === 'pending';
-            $label = QuestionLabel::display(($answer->question_label ?? null) ?: ($inferred[$questionNo] ?? null), $questionNo);
+            $overrideLabel = trim((string) ($labelOverrides[$questionNo] ?? ''));
+            $label = $overrideLabel !== ''
+                ? $overrideLabel
+                : QuestionLabel::display(($answer->question_label ?? null) ?: ($inferred[$questionNo] ?? null), $questionNo);
 
             $annotations[] = [
                 'question_no' => $questionNo,
@@ -132,8 +136,9 @@ class ExamSheetMarkup
      *
      * @param  iterable<object>  $answers
      * @param  array<int,float|null>  $teacherOverrides
+     * @param  array<int,string>  $labelOverrides
      */
-    public function render(object $sheet, iterable $answers, array $teacherOverrides = []): ?string
+    public function render(object $sheet, iterable $answers, array $teacherOverrides = [], array $labelOverrides = []): ?string
     {
         $path = $this->storage->sheetPath((string) $sheet->file_name);
 
@@ -141,7 +146,7 @@ class ExamSheetMarkup
             return null;
         }
 
-        $annotations = $this->annotationsFor($answers, $teacherOverrides);
+        $annotations = $this->annotationsFor($answers, $teacherOverrides, $labelOverrides);
 
         if ($annotations === []) {
             return null;

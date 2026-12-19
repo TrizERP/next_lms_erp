@@ -255,13 +255,20 @@ Do two things.
    item's own number N as `question_no`.
    - For an OBJECTIVE question, `selected_options` holds the option letters the
      student marked (a darkened bubble, a tick, a circled letter, or a letter
-     written in an answer box). Use the letters exactly as listed above. If the
+     written in an answer box). Use the letters exactly as listed above. When
+     you also transcribe the chosen option text into `answer_text` (e.g.
+     "(A) False"), make sure `selected_options` matches that exact written
+     option letter (e.g. `["A"]`). If the
      student marked nothing, return an empty array and set `attempted` false.
      If a bubble is smudged or two are marked when only one is allowed, report
      every letter you can see marked -- do not pick a favourite.
    - For a WRITTEN question, `answer_text` is the student's answer transcribed
      as written, including their own spelling and any working. Transcribe what
-     is there; do not correct it, complete it or improve it.
+     is there; do not correct it, complete it or improve it. Preserve
+     superscripts/exponents using `^` (e.g. `x^2`, `4s^2`). When a handwritten
+     glyph is visually ambiguous (such as `s` vs `5`, `l` vs `1`, `z` vs `2`,
+     `o` vs `0`, `b` vs `6`), check the variable names in the question text
+     before deciding, without inventing steps the student did not write.
    - `question_label` is the question number exactly as PRINTED or WRITTEN on the
      sheet beside that question or answer, for example "Q.1(A)" or "2". Copy
      what the sheet shows. If you cannot see a number for it, return an empty

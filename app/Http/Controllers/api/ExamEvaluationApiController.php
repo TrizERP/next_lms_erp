@@ -12,6 +12,7 @@ use App\Jobs\IdentifyAnswerSheetJob;
 use App\Services\Evaluation\AnswerKeyService;
 use App\Services\Evaluation\AnswerSheetScoringService;
 use App\Services\Evaluation\ExamEvaluationStorage;
+use App\Services\Evaluation\ExamEvaluationWorker;
 use App\Services\Evaluation\ExamSheetMarkup;
 use App\Services\Evaluation\QuestionLabel;
 use App\Services\Evaluation\ReviewRejected;
@@ -48,6 +49,31 @@ class ExamEvaluationApiController extends Controller
         private readonly ExamEvaluationStorage $storage,
         private readonly ExamSheetMarkup $markup
     ) {
+    }
+
+    // -- Worker -------------------------------------------------------------
+
+    /** GET /api/exam-evaluation/worker/status */
+    public function workerStatus(): JsonResponse
+    {
+        return $this->success(ExamEvaluationWorker::status());
+    }
+
+    /** POST /api/exam-evaluation/worker/start (staff only via route middleware) */
+    public function startWorker(): JsonResponse
+    {
+        $result = ExamEvaluationWorker::start();
+
+        if (! empty($result['error'])) {
+            return $this->failure((string) $result['error'], 500, [$result['error']]);
+        }
+
+        return $this->success(
+            $result,
+            ! empty($result['started'])
+                ? 'Exam evaluation worker is starting.'
+                : 'Exam evaluation worker is already running.'
+        );
     }
 
     // -- Batches ------------------------------------------------------------
@@ -1237,7 +1263,19 @@ class ExamEvaluationApiController extends Controller
             return $this->failure('The scan is no longer on the server.', 404);
         }
 
-        $pdf = $this->markup->render($sheet, $answers, $overrides);
+        $labelOverrides = [];
+        $labelsInput = $request->input('labels');
+        if (is_array($labelsInput)) {
+            foreach ($labelsInput as $qNo => $label) {
+                $qNoInt = (int) $qNo;
+                $clean = is_string($label) ? trim(mb_substr($label, 0, 24)) : '';
+                if ($qNoInt > 0 && $clean !== '' && $byQuestion->has($qNoInt)) {
+                    $labelOverrides[$qNoInt] = $clean;
+                }
+            }
+        }
+
+        $pdf = $this->markup->render($sheet, $answers, $overrides, $labelOverrides);
 
         if ($pdf === null) {
             return $this->failure('There is nothing to mark up on this sheet yet.', 422);
@@ -1699,6 +1737,7 @@ class ExamEvaluationApiController extends Controller
     {
         try {
             EvaluateAnswerSheetJob::dispatch($sheetId);
+            ExamEvaluationWorker::ensureRunning();
         } catch (Throwable $exception) {
             Log::error('Answer sheet evaluation could not be dispatched', [
                 'sheet_id' => $sheetId,
@@ -1718,6 +1757,7 @@ class ExamEvaluationApiController extends Controller
     {
         try {
             IdentifyAnswerSheetJob::dispatch($sheetId);
+            ExamEvaluationWorker::ensureRunning();
         } catch (Throwable $exception) {
             Log::error('Answer sheet identification could not be dispatched', [
                 'sheet_id' => $sheetId,
