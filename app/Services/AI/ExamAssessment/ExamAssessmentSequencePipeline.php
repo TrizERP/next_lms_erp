@@ -3,6 +3,7 @@
 namespace App\Services\AI\ExamAssessment;
 
 use App\Services\AI\Pipeline\ModuleAgentPipeline;
+use App\Services\AI\Pipeline\SharedPipelineStore;
 use App\Services\Lms\ChapterQuestionBankFiller;
 use App\Services\Lms\ChapterTypeBatchGenerator;
 use App\Services\Lms\ContentAgentService;
@@ -678,41 +679,91 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
     }
 
     /**
-     * Reconcile completed queue chapters' `papers` counts against real DB rows in question_paper.
+     * Reconcile queue chapter `papers` counts and completion states against real DB rows in question_paper.
      *
      * @param list<array<string,mixed>> $chapters
      */
     private function reconcileQueueChapterPapers(int $inst, array &$chapters): bool
     {
-        $doneRows = [];
+        $checkRows = [];
         foreach ($chapters as $idx => $c) {
-            if (($c['state'] ?? '') === 'done' && (int) ($c['id'] ?? 0) > 0) {
-                $doneRows[$idx] = $c;
+            if (in_array($c['state'] ?? '', ['done', 'pending'], true) && (int) ($c['id'] ?? 0) > 0) {
+                $checkRows[$idx] = $c;
             }
         }
-        if ($doneRows === []) {
+        if ($checkRows === []) {
             return false;
         }
 
-        $counts = $this->matchedPaperTypesByChapter($inst, array_values($doneRows));
+        $targetTypes = count(app(QuestionPaperAssemblyService::class)->paperTypes($inst));
+        $counts = $this->matchedPaperTypesByChapter($inst, array_values($checkRows));
         $changed = false;
-        foreach ($doneRows as $idx => $c) {
+        foreach ($checkRows as $idx => $c) {
             $cid = (int) $c['id'];
             $actual = (int) ($counts[$cid] ?? 0);
             $recorded = (int) ($c['papers'] ?? 0);
             if ($actual > $recorded) {
                 $chapters[$idx]['papers'] = $actual;
                 $note = (string) ($chapters[$idx]['note'] ?? '');
-                if ($note === '' || str_starts_with($note, '0 question paper(s) saved') || str_contains($note, 'already has its paper: nothing to build')) {
-                    $chapters[$idx]['note'] = "{$actual} question paper(s) saved in the Exam module for {$c['name']}, " . self::PAPER_QUESTIONS . ' questions each.';
-                } elseif (preg_match('/^\d+\s+question paper\(s\)\s+saved\b/i', $note)) {
+                if ($note === '' || str_starts_with($note, '0 question paper(s) saved') || str_contains($note, 'already has its paper: nothing to build') || preg_match('/^\d+\s+question paper\(s\)\s+saved\b/i', $note)) {
                     $chapters[$idx]['note'] = "{$actual} question paper(s) saved in the Exam module for {$c['name']}, " . self::PAPER_QUESTIONS . ' questions each.';
                 }
+                $changed = true;
+            }
+            if (($c['state'] ?? '') === 'pending' && $targetTypes > 0 && $actual >= $targetTypes) {
+                $chapters[$idx]['state'] = 'done';
+                $chapters[$idx]['papers'] = $actual;
+                $chapters[$idx]['note'] = "{$actual} question paper(s) saved in the Exam module for {$c['name']}, " . self::PAPER_QUESTIONS . ' questions each.';
                 $changed = true;
             }
         }
 
         return $changed;
+    }
+
+    /**
+     * Hydrate initial chapter states from existing `question_paper` rows so restarting the loop never resets
+     * already-completed chapters to Pending/0 and resumes directly at the first incomplete chapter.
+     *
+     * @param list<array<string,mixed>> $chapters
+     * @return array{chapters:list<array<string,mixed>>,first_pending:int,done_count:int,papers_total:int}
+     */
+    private function hydrateCompletedChapters(int $inst, array $chapters): array
+    {
+        $targetTypes = count(app(QuestionPaperAssemblyService::class)->paperTypes($inst));
+        $counts = $chapters === [] ? [] : $this->matchedPaperTypesByChapter($inst, $chapters);
+
+        $firstPending = null;
+        $doneCount = 0;
+        $papersTotal = 0;
+
+        foreach ($chapters as $idx => $c) {
+            $cid = (int) ($c['id'] ?? 0);
+            $actual = (int) ($counts[$cid] ?? 0);
+            if ($actual > (int) ($c['papers'] ?? 0)) {
+                $chapters[$idx]['papers'] = $actual;
+            }
+            if ($targetTypes > 0 && $actual >= $targetTypes) {
+                $chapters[$idx]['state'] = 'done';
+                $chapters[$idx]['note'] = "{$actual} question paper(s) saved in the Exam module for {$c['name']}, " . self::PAPER_QUESTIONS . ' questions each.';
+                $doneCount++;
+            } else {
+                if ($actual > 0) {
+                    $chapters[$idx]['note'] = "{$actual} of {$targetTypes} paper type(s) already saved; remaining types will be built without duplicates.";
+                }
+                if ($firstPending === null && ($chapters[$idx]['state'] ?? 'pending') === 'pending') {
+                    $firstPending = $idx;
+                }
+            }
+            $papersTotal += (int) ($chapters[$idx]['papers'] ?? 0);
+        }
+
+        return [
+            'chapters' => $chapters,
+            'first_pending' => $firstPending ?? count($chapters),
+            'done_count' => $doneCount,
+            'papers_total' => $papersTotal,
+        ];
     }
 
     /** No chapter chosen: every chapter's readiness, then stop so a person chooses. */
@@ -1210,7 +1261,7 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
     /** @return array<string,mixed>|null */
     private function queueRaw(int $inst): ?array
     {
-        $s = Cache::get($this->queueKey($inst));
+        $s = SharedPipelineStore::get($this->queueKey($inst));
 
         return is_array($s) ? $s : null;
     }
@@ -1218,7 +1269,7 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
     private function queueSave(int $inst, array $s): void
     {
         $s['updated_at'] = Carbon::now()->toIso8601String();
-        Cache::put($this->queueKey($inst), $s, 604800);
+        SharedPipelineStore::put($this->queueKey($inst), $s);
     }
 
     /** @return array<int,array<string,mixed>> */
@@ -1430,6 +1481,21 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
             if ($this->reconcileQueueChapterPapers($inst, $s['chapters'])) {
                 $changed = true;
             }
+            if (($s['status'] ?? '') === 'running') {
+                $curIdx = (int) ($s['index'] ?? 0);
+                while ($curIdx < count($s['chapters']) && ! in_array($s['chapters'][$curIdx]['state'] ?? 'pending', ['pending', 'running'], true)) {
+                    $curIdx++;
+                }
+                if ($curIdx !== (int) ($s['index'] ?? 0)) {
+                    $s['index'] = $curIdx;
+                    if ($curIdx >= count($s['chapters'])) {
+                        $s['status'] = 'completed';
+                        $s['current_agent'] = null;
+                        $s['current_activity'] = 'All chapters and paper types completed.';
+                    }
+                    $changed = true;
+                }
+            }
             $s['papers_synced_at'] = time();
             $changed = true;
         }
@@ -1437,14 +1503,14 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
             $this->queueSave($inst, $s);
         }
 
-        $priorityRequest = Cache::get($this->queuePriorityKey($inst));
+        $priorityRequest = SharedPipelineStore::get($this->queuePriorityKey($inst));
         if (is_array($priorityRequest['priority'] ?? null)) {
             $s['priority'] = $priorityRequest['priority'];
             if (! in_array($s['status'] ?? null, ['running', 'completed'], true)) {
                 $s['priority']['state'] = 'cancelled';
                 $s['priority']['note'] = 'The chapter loop ended before this priority request could run.';
                 $s['priority']['finished_at'] = Carbon::now()->toIso8601String();
-                Cache::forget($this->queuePriorityKey($inst));
+                SharedPipelineStore::forget($this->queuePriorityKey($inst));
             }
         }
 
@@ -1476,7 +1542,7 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
         }
 
         $backfill = $s['backfill'] ?? null;
-        $backfillRequest = Cache::get($this->queueBackfillRequestKey($inst));
+        $backfillRequest = SharedPipelineStore::get($this->queueBackfillRequestKey($inst));
         if (is_array($backfillRequest) && ($backfill['status'] ?? null) !== 'running') {
             $backfillChapters = array_map(static fn (array $chapter) => $chapter + [
                 'state' => 'pending',
@@ -1557,7 +1623,7 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
     {
         $cur = $this->queueRaw($inst);
         if (($cur !== null && $cur['status'] === 'running')
-            || Cache::has($this->queueBackfillRequestKey($inst))
+            || SharedPipelineStore::has($this->queueBackfillRequestKey($inst))
             || ($cur['backfill']['status'] ?? null) === 'running') {
             throw new \RuntimeException('A run is already in progress for this school. Stop it first, or wait for it to finish.');
         }
@@ -1593,20 +1659,31 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
             throw new \RuntimeException('None of the chosen chapters belongs to this school.');
         }
 
+        $hydrated = $this->hydrateCompletedChapters($inst, $chapters);
+        $chapters = $hydrated['chapters'];
+        $firstPending = (int) $hydrated['first_pending'];
+        $allAlreadyDone = $firstPending >= count($chapters);
+        $activity = $hydrated['done_count'] > 0
+            ? ($allAlreadyDone
+                ? "All {$hydrated['done_count']} chapter(s) already have {$hydrated['papers_total']} saved paper(s)."
+                : "Resumed with {$hydrated['done_count']} completed chapter(s) ({$hydrated['papers_total']} paper(s) already saved); starting from {$chapters[$firstPending]['name']}.")
+            : 'Starting automatic execution across ' . count($chapters) . ' chapter(s)…';
+
         $this->queueSave($inst, [
-            'status' => 'running',
+            'status' => $allAlreadyDone ? 'completed' : 'running',
             'ctx' => ['user' => $base->userId, 'role' => $base->role, 'profile' => $base->userProfileId, 'client' => $base->clientId, 'term' => $base->termId, 'admin' => $base->isAdmin],
             'options' => ['easy_pct' => max(0, min(100, (int) ($options['easy_pct'] ?? 30))), 'hard_pct' => max(0, min(100, (int) ($options['hard_pct'] ?? 20)))],
             'auto_approve' => true,
-            'chapters' => $chapters, 'index' => 0, 'approvals' => [], 'waiting' => null, 'batches' => [], 'current_agent' => null, 'run_id' => null,
+            'chapters' => $chapters, 'index' => $firstPending, 'approvals' => [], 'waiting' => null, 'batches' => [], 'current_agent' => null, 'run_id' => null,
             'agent_statuses' => $this->buildAgentStatuses(),
-            'current_activity' => 'Starting automatic execution across ' . count($chapters) . ' chapter(s)…',
+            'current_activity' => $activity,
             'consecutive_failures' => 0,
+            'papers_synced_at' => time(),
             'started_at' => Carbon::now()->toIso8601String(), 'note' => null,
         ]);
-        $index = Cache::get(self::QUEUE_INDEX, []);
+        $index = SharedPipelineStore::get(self::QUEUE_INDEX, []);
         $index = is_array($index) ? $index : [];
-        Cache::forever(self::QUEUE_INDEX, array_values(array_unique(array_merge($index, [$inst]))));
+        SharedPipelineStore::put(self::QUEUE_INDEX, array_values(array_unique(array_merge($index, [$inst]))));
 
         return $this->queueState($inst);
     }
@@ -1621,7 +1698,7 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
         if (in_array($queue['priority']['state'] ?? null, ['queued', 'running'], true)) {
             throw new \RuntimeException('Wait for the selected chapter run to finish before adding missing papers.');
         }
-        if (Cache::has($this->queueBackfillRequestKey($inst)) || ($queue['backfill']['status'] ?? null) === 'running') {
+        if (SharedPipelineStore::has($this->queueBackfillRequestKey($inst)) || ($queue['backfill']['status'] ?? null) === 'running') {
             throw new \RuntimeException('A missing-paper pass is already queued or running.');
         }
 
@@ -1637,13 +1714,13 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
             'options' => (array) ($queue['options'] ?? ['easy_pct' => 30, 'hard_pct' => 20]),
             'requested_at' => Carbon::now()->toIso8601String(),
         ];
-        if (! Cache::add($this->queueBackfillRequestKey($inst), $request, 604800)) {
+        if (! SharedPipelineStore::add($this->queueBackfillRequestKey($inst), $request, 604800)) {
             throw new \RuntimeException('A missing-paper pass was just queued. Refresh the queue to see its progress.');
         }
 
-        $index = Cache::get(self::QUEUE_INDEX, []);
+        $index = SharedPipelineStore::get(self::QUEUE_INDEX, []);
         $index = is_array($index) ? $index : [];
-        Cache::forever(self::QUEUE_INDEX, array_values(array_unique(array_merge($index, [$inst]))));
+        SharedPipelineStore::put(self::QUEUE_INDEX, array_values(array_unique(array_merge($index, [$inst]))));
 
         return $this->queueState($inst) ?? throw new \RuntimeException('The chapter queue could not be read after queuing the missing-paper pass.');
     }
@@ -1652,7 +1729,7 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
     public function prioritizeQueue(int $inst, int $chapterId): array
     {
         $queue = $this->queueRaw($inst);
-        if ($queue === null || ! in_array($queue['status'] ?? null, ['running', 'waiting'], true)) {
+        if ($queue === null || ! in_array($queue['status'] ?? null, ['running', 'waiting', 'completed'], true)) {
             throw new \RuntimeException('A chapter can only be prioritized while the chapter loop is running.');
         }
 
@@ -1681,18 +1758,18 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
             throw new \RuntimeException('The chapter loop ended before the priority request could be queued.');
         }
 
-        $lock = Cache::lock($this->queuePriorityLockKey($inst), 10);
+        $lock = SharedPipelineStore::lock($this->queuePriorityLockKey($inst), 10);
         if (! $lock->get()) {
             throw new \RuntimeException('Another priority chapter request is being processed. Try again shortly.');
         }
 
         try {
             $queue = $this->queueRaw($inst);
-            if ($queue === null || ! in_array($queue['status'] ?? null, ['running', 'waiting'], true)) {
+            if ($queue === null || ! in_array($queue['status'] ?? null, ['running', 'waiting', 'completed'], true)) {
                 throw new \RuntimeException('The chapter loop is no longer running. Start a new run instead.');
             }
 
-            $pending = Cache::get($this->queuePriorityKey($inst));
+            $pending = SharedPipelineStore::get($this->queuePriorityKey($inst));
             $activePriority = (array) ($queue['priority'] ?? []);
             if (is_array($pending) || in_array($activePriority['state'] ?? null, ['queued', 'running'], true)) {
                 throw new \RuntimeException('A priority chapter is already queued or running. Wait for it to finish first.');
@@ -1712,7 +1789,7 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
                 'agents' => [],
                 'batches' => [],
             ];
-            Cache::put($this->queuePriorityKey($inst), ['priority' => $priority, 'chapter' => $chapter], 604800);
+            SharedPipelineStore::put($this->queuePriorityKey($inst), ['priority' => $priority, 'chapter' => $chapter], 604800);
         } finally {
             optional($lock)->release();
         }
@@ -1726,7 +1803,7 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
     public function stopQueue(int $inst): ?array
     {
         $s = $this->queueRaw($inst);
-        $backfillRequested = Cache::has($this->queueBackfillRequestKey($inst));
+        $backfillRequested = SharedPipelineStore::has($this->queueBackfillRequestKey($inst));
         if ($s !== null && (in_array($s['status'], ['running', 'waiting'], true)
             || ($s['backfill']['status'] ?? null) === 'running'
             || $backfillRequested)) {
@@ -1769,12 +1846,12 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
                     unset($backfillChapter);
                 }
             }
-            Cache::forget($this->queueBackfillRequestKey($inst));
+            SharedPipelineStore::forget($this->queueBackfillRequestKey($inst));
             $this->queueSave($inst, $s);
 
-            $priorityLock = Cache::lock($this->queuePriorityLockKey($inst), 10);
+            $priorityLock = SharedPipelineStore::lock($this->queuePriorityLockKey($inst), 10);
             if ($priorityLock->get()) {
-                Cache::forget($this->queuePriorityKey($inst));
+                SharedPipelineStore::forget($this->queuePriorityKey($inst));
                 $priorityLock->release();
             }
         }
@@ -1785,20 +1862,20 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
     /** Apply a queued priority chapter only at a safe boundary between chapter runs. */
     private function applyQueuedPriority(int $inst, array $s): array
     {
-        $lock = Cache::lock($this->queuePriorityLockKey($inst), 10);
+        $lock = SharedPipelineStore::lock($this->queuePriorityLockKey($inst), 10);
         if (! $lock->get()) {
             return $s;
         }
 
         try {
-            $request = Cache::get($this->queuePriorityKey($inst));
+            $request = SharedPipelineStore::get($this->queuePriorityKey($inst));
             if (! is_array($request) || ! is_array($request['chapter'] ?? null) || ! is_array($request['priority'] ?? null)) {
                 return $s;
             }
 
             $latest = $this->queueRaw($inst);
             if ($latest === null || ! in_array($latest['status'] ?? null, ['running', 'completed'], true)) {
-                Cache::forget($this->queuePriorityKey($inst));
+                SharedPipelineStore::forget($this->queuePriorityKey($inst));
                 $latest ??= $s;
                 $latest['priority'] = array_merge($request['priority'], [
                     'state' => 'cancelled',
@@ -1823,7 +1900,7 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
             $s['started_at'] = $request['priority']['requested_at'];
             $s['current_activity'] = 'Original chapter loop paused; running priority chapter ' . $request['priority']['chapter_name'] . '.';
             $this->queueSave($inst, $s);
-            Cache::forget($this->queuePriorityKey($inst));
+            SharedPipelineStore::forget($this->queuePriorityKey($inst));
 
             return $s;
         } finally {
@@ -1848,7 +1925,7 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
 
     private function initializePaperBackfillRequest(int $inst, array &$s): void
     {
-        $request = Cache::pull($this->queueBackfillRequestKey($inst));
+        $request = SharedPipelineStore::pull($this->queueBackfillRequestKey($inst));
         if (! is_array($request)) {
             return;
         }
@@ -2010,7 +2087,7 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
     /** Processes the current chapter continuously across all 4 agents (and all batches) without pausing for manual approval. */
     public function advanceQueue(int $inst): void
     {
-        $lock = Cache::lock("ea-queue-run:{$inst}", 1500);
+        $lock = SharedPipelineStore::lock("ea-queue-run:{$inst}", 1500);
         if (! $lock->get()) {
             return;
         }
@@ -2021,8 +2098,8 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
                 return;
             }
             $s = $this->resumeWaitingIfNeeded($inst, $s);
-            $hasPriorityRequest = Cache::has($this->queuePriorityKey($inst));
-            $hasBackfillRequest = Cache::has($this->queueBackfillRequestKey($inst));
+            $hasPriorityRequest = SharedPipelineStore::has($this->queuePriorityKey($inst));
+            $hasBackfillRequest = SharedPipelineStore::has($this->queueBackfillRequestKey($inst));
             $backfillRunning = ($s['backfill']['status'] ?? null) === 'running';
             if ($s['status'] !== 'running' && ! ($s['status'] === 'completed' && $hasPriorityRequest)
                 && ! $hasBackfillRequest && ! $backfillRunning) {
@@ -2030,7 +2107,7 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
             }
             $s = $this->applyQueuedPriority($inst, $s);
             $priorityRunning = in_array($s['priority']['state'] ?? null, ['queued', 'running'], true);
-            if (! $priorityRunning && Cache::has($this->queueBackfillRequestKey($inst))) {
+            if (! $priorityRunning && SharedPipelineStore::has($this->queueBackfillRequestKey($inst))) {
                 $this->initializePaperBackfillRequest($inst, $s);
             }
             if (! $priorityRunning && ($s['backfill']['status'] ?? null) === 'running') {
@@ -2048,8 +2125,13 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
             if ($enriched['changed']) {
                 $s['chapters'] = $enriched['chapters'];
             }
+            $this->reconcileQueueChapterPapers($inst, $s['chapters']);
 
             $i = (int) $s['index'];
+            while ($i < count($s['chapters']) && ($s['chapters'][$i]['state'] ?? 'pending') !== 'pending') {
+                $i++;
+            }
+            $s['index'] = $i;
             if ($i >= count($s['chapters'])) {
                 $s['status'] = 'completed';
                 $s['current_agent'] = null;
@@ -2068,7 +2150,7 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
                 $s['priority']['note'] = 'The selected chapter is now running; the original chapter loop will resume afterward.';
             }
             $s['agent_statuses'] = $this->buildAgentStatuses();
-            $chapterDeadline = time() + 180;
+            $chapterDeadline = time() + 600;
 
             while (true) {
                 $now = $this->queueRaw($inst);
@@ -2202,6 +2284,25 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
                     break;
                 }
 
+                if ($continueChapter && SharedPipelineStore::has($this->queuePriorityKey($inst))) {
+                    if (isset($s['chapters'][$i]) && ($s['chapters'][$i]['state'] ?? null) === 'running') {
+                        $s['chapters'][$i]['state'] = 'pending';
+                    }
+                    $this->queueSave($inst, $s);
+                    $s = $this->applyQueuedPriority($inst, $s);
+                    $i = (int) $s['index'];
+                    $ch = $s['chapters'][$i];
+                    $s['chapters'][$i]['state'] = 'running';
+                    if (($s['priority']['chapter_id'] ?? null) === ($ch['id'] ?? null) && ($s['priority']['state'] ?? null) === 'queued') {
+                        $s['priority']['state'] = 'running';
+                        $s['priority']['note'] = 'The selected chapter is now running; the original chapter loop will resume afterward.';
+                    }
+                    $s['agent_statuses'] = $this->buildAgentStatuses();
+                    $chapterDeadline = time() + 600;
+                    $this->queueSave($inst, $s);
+                    continue;
+                }
+
                 if (! $continueChapter || time() >= $chapterDeadline) {
                     break;
                 }
@@ -2294,17 +2395,26 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
         $s = self::restorePausedQueueAfterPriority($s);
     }
 
+    /** Whether one school's queue has active or queued work (including priority or backfill requests). */
+    public function hasRunningQueueFor(int $inst): bool
+    {
+        $s = $this->queueRaw($inst);
+        if ($s === null) {
+            return false;
+        }
+        $status = $s['status'] ?? '';
+        $priorityPending = SharedPipelineStore::has($this->queuePriorityKey($inst)) && in_array($status, ['running', 'waiting', 'completed'], true);
+        $backfillPending = SharedPipelineStore::has($this->queueBackfillRequestKey($inst)) || ($s['backfill']['status'] ?? null) === 'running';
+
+        return in_array($status, ['running', 'waiting'], true) || $priorityPending || $backfillPending;
+    }
+
     /** Whether a queue is active or has a priority request waiting at a safe checkpoint. */
     public function hasRunningQueues(): bool
     {
-        $index = Cache::get(self::QUEUE_INDEX, []);
+        $index = SharedPipelineStore::get(self::QUEUE_INDEX, []);
         foreach (is_array($index) ? $index : [] as $inst) {
-            $inst = (int) $inst;
-            $s = $this->queueRaw($inst);
-            $status = $s['status'] ?? '';
-            $priorityPending = Cache::has($this->queuePriorityKey($inst)) && in_array($status, ['running', 'waiting', 'completed'], true);
-            $backfillPending = Cache::has($this->queueBackfillRequestKey($inst)) || ($s['backfill']['status'] ?? null) === 'running';
-            if ($s !== null && (in_array($status, ['running', 'waiting'], true) || $priorityPending || $backfillPending)) {
+            if ($this->hasRunningQueueFor((int) $inst)) {
                 return true;
             }
         }
@@ -2362,15 +2472,15 @@ class ExamAssessmentSequencePipeline extends ModuleAgentPipeline
     public function tickActive(int $graceSeconds = 0): int
     {
         $active = parent::tickActive($graceSeconds);
-        $index = Cache::get(self::QUEUE_INDEX, []);
+        $index = SharedPipelineStore::get(self::QUEUE_INDEX, []);
         foreach (is_array($index) ? $index : [] as $inst) {
             $s = $this->queueRaw((int) $inst);
             if ($s === null) {
                 continue;
             }
             $s = $this->resumeWaitingIfNeeded((int) $inst, $s);
-            $hasPriorityRequest = Cache::has($this->queuePriorityKey((int) $inst));
-            $backfillPending = Cache::has($this->queueBackfillRequestKey((int) $inst)) || ($s['backfill']['status'] ?? null) === 'running';
+            $hasPriorityRequest = SharedPipelineStore::has($this->queuePriorityKey((int) $inst));
+            $backfillPending = SharedPipelineStore::has($this->queueBackfillRequestKey((int) $inst)) || ($s['backfill']['status'] ?? null) === 'running';
             if ($s['status'] !== 'running' && ! ($s['status'] === 'completed' && $hasPriorityRequest) && ! $backfillPending) {
                 continue;
             }

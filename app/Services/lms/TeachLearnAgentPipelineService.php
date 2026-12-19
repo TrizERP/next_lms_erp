@@ -1173,6 +1173,17 @@ class TeachLearnAgentPipelineService
                     }
                 }
 
+                if ($pendingResources !== [] && \App\Services\AI\Pipeline\BackgroundTick::usesAsyncAiQueue()) {
+                    $pendingChapterIds = array_values(array_unique(array_filter(array_map(
+                        static fn ($item) => (int) ($item['chapter_id'] ?? 0),
+                        $pendingResources
+                    ))));
+                    \App\Services\AI\Pipeline\BackgroundTick::dispatchPriorityScope(
+                        $subInstituteId,
+                        $pendingChapterIds !== [] ? $pendingChapterIds : $targetChapterIds,
+                        'all'
+                    );
+                }
             }
 
             // Never report a passed gate when generation was needed but nothing was stored.

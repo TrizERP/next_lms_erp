@@ -4,6 +4,7 @@ namespace App\Services\Mcp;
 
 use App\Http\Controllers\lms\questionpaperController;
 use App\Models\lms\questionpaperModel;
+use App\Services\AI\Pipeline\SharedPipelineStore;
 use App\Services\Lms\ChapterQuestionBankFiller;
 use App\Services\Lms\ContentAgentService;
 use App\Services\QuestionPapers\PaperChapterResolver;
@@ -118,7 +119,7 @@ final class QuestionPaperAssemblyService
             return ToolResult::failure(self::TOOL_CREATE, 'The selection changed after it was reviewed, so nothing was created. Review it again.', 'selection_changed');
         }
 
-        $lock = Cache::lock("question-paper-create:{$context->selectedInstituteId}:{$r['chapter']->id}", 120);
+        $lock = SharedPipelineStore::lock("question-paper-create:{$context->selectedInstituteId}:{$r['chapter']->id}", 120);
         if (! $lock->get()) {
             return ToolResult::failure(self::TOOL_CREATE, 'A question paper for this chapter is being created right now. Wait a moment and look in the Exam module.', 'in_progress');
         }

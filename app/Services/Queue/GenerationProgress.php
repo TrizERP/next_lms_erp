@@ -510,8 +510,30 @@ final class GenerationProgress
         try {
             $table = (string) config('queue.connections.' . GenerateStudyDocumentJob::CONNECTION . '.table', 'jobs');
             $queue = (string) config('queue.connections.' . GenerateStudyDocumentJob::CONNECTION . '.queue', 'ai-docs');
+            $jobId = (int) $run->queue_job_id;
+            $tenant = (int) ($run->sub_institute_id ?? 0);
+            $chapterId = (int) ($run->chapter_id ?? 0);
 
-            return (int) DB::table($table)->where('queue', $queue)->whereNull('reserved_at')->where('id', '<', (int) $run->queue_job_id)->count();
+            if ($tenant > 0 && $chapterId > 0 && \App\Services\AI\Pipeline\BackgroundTick::isPriorityChapter($tenant, $chapterId)) {
+                $priorityChapters = \App\Services\AI\Pipeline\BackgroundTick::activePriorityChapterIds($tenant);
+                $rows = DB::table($table)
+                    ->where('queue', $queue)
+                    ->whereNull('reserved_at')
+                    ->where('id', '<', $jobId)
+                    ->get(['payload']);
+
+                $ahead = 0;
+                foreach ($rows as $row) {
+                    $meta = AiJobRecovery::parseScope((string) $row->payload);
+                    if ($meta !== null && $meta['tenant'] === $tenant && in_array($meta['chapter'], $priorityChapters, true)) {
+                        $ahead++;
+                    }
+                }
+
+                return $ahead;
+            }
+
+            return (int) DB::table($table)->where('queue', $queue)->whereNull('reserved_at')->where('id', '<', $jobId)->count();
         } catch (Throwable) {
             return null;
         }
